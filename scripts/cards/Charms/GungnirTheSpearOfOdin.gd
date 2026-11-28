@@ -14,7 +14,7 @@ func _init() -> void:
 	is_legendary = false
 	targets = false
 	flavor_text = ""
-	ability_text = "When one of your Norse Warriors attacks, destroy its attack target."
+	ability_text = "When one of your Norse creatures attacks, destroy its attack target."
 	artist = "Lorinda Tomko"
 	art_path = ART_PATH
 
@@ -34,7 +34,7 @@ func can_respond_to_action(action: CardAction, game_manager: GameManager = null)
 		return false
 	if action.attacker.get_controller() != card_owner:
 		return false
-	if not _is_norse_warrior(action.attacker):
+	if not _is_norse_creature(action.attacker):
 		return false
 	if get_priority_targets(game_manager, action).is_empty():
 		return false
@@ -44,14 +44,14 @@ func resolve(game_manager: GameManager, _target = null) -> void:
 	if game_manager == null:
 		return
 
-	# Find the triggering Norse Warrior attack on the stack.
+	# Find the triggering Norse creature attack on the stack.
 	var combat_target: Card = null
 	for action in game_manager.action_stack:
 		if action.type != CardAction.Type.ATTACK:
 			continue
 		if action.attacker == null or action.attacker.get_controller() != card_owner:
 			continue
-		if not _is_norse_warrior(action.attacker):
+		if not _is_norse_creature(action.attacker):
 			continue
 		combat_target = _get_combat_target(action)
 		break
@@ -71,10 +71,8 @@ func resolve(game_manager: GameManager, _target = null) -> void:
 	)
 	game_manager.request_send_to_graveyard(combat_target, Callable(), false, true, false, self)
 
-func _is_norse_warrior(card: Card) -> bool:
+func _is_norse_creature(card: Card) -> bool:
 	if card == null or card.card_type != Card.CardType.CREATURE:
-		return false
-	if not card.has_type("Warrior"):
 		return false
 	return card.culture == "Norse"
 

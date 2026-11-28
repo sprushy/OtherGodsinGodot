@@ -148,6 +148,7 @@ const GOD_INDICATOR_Z_INDEX := 3
 const PRIORITY_RESPONSE_GLOW_COLOR := Color(0.28, 0.92, 0.50, 0.95)
 const AVAILABLE_ABILITY_BADGE_GLOW_COLOR := Color(0.28, 0.92, 0.50, 0.58)
 const LEGAL_ABILITY_ZONE_TINT := Color(0.31, 1.0, 0.70)
+const DECEPTIVE_SPEED_TARGET_AURA_TINT := Color(0.31, 1.0, 0.70, 1.0)
 # Keep hovered board cards above the hand fan overlay, but below the larger
 # transient previews and modal UI promoted by CombatMockGame.
 const HOVER_BOARD_Z_INDEX := 2260
@@ -3270,6 +3271,15 @@ func _add_target_aura(overlay: Control, tint: Color = Color.WHITE) -> void:
 	_fade_card_option_visual(aura)
 	overlay.add_child(aura)
 
+func _get_pending_target_aura_tint(is_pending_target: bool) -> Color:
+	if not is_pending_target:
+		return Color.WHITE
+	var scene_root := _get_targeting_scene_root()
+	var source := _get_pending_target_source(scene_root)
+	if source != null and source.card_name == "Hermes":
+		return DECEPTIVE_SPEED_TARGET_AURA_TINT
+	return Color.WHITE
+
 func _get_card_target_icon_entries(card: Card) -> Array[Dictionary]:
 	var entries: Array[Dictionary] = []
 	var equipment_action_entry := _get_equipment_target_action_icon_entry(card)
@@ -5795,7 +5805,7 @@ func _refresh_display() -> void:
 			if is_attack_target:
 				_add_attack_target_aura(card_overlay)
 			elif is_stack_target or is_pending_target:
-				_add_target_aura(card_overlay)
+				_add_target_aura(card_overlay, _get_pending_target_aura_tint(is_pending_target))
 			if is_target_icon_candidate:
 				_add_attack_target_icon(card_overlay, card)
 			elif is_stack_target or is_pending_target:

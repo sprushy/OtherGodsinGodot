@@ -81,6 +81,7 @@ static func serialize(gm: GameManager, viewer_player_index: int = -1, visible_pl
 			player_name = player.player_name,
 			mana = player.mana,
 			followers = player.followers,
+			followers_lost = player.followers_lost,
 			guard = player.guard,
 			deck_count = player.deck_zone.cards.size(),
 			deck         = deck_cards,
@@ -525,6 +526,7 @@ static func apply_to_manager(data: Dictionary, gm: GameManager) -> void:
 		player.starting_deck_has_heroic_stand = bool(pdata.get("starting_deck_has_heroic_stand", false))
 		player.mana = pdata.get("mana", 0)
 		player.followers = pdata.get("followers", 100)
+		player.followers_lost = pdata.get("followers_lost", 0)
 		player.guard = pdata.get("guard", 0)
 		player.has_summoned_this_turn = pdata.get("has_summoned_this_turn", false)
 		player.has_summoned_structure_this_turn = pdata.get("has_summoned_structure_this_turn", false)

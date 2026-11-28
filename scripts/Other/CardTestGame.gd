@@ -221,6 +221,7 @@ func _reset_player_test_state(player: Player) -> void:
 
 func _reset_test_match_state() -> void:
 	_detach_test_discard_bot()
+	_dismiss_zone_overlay()
 	_reset_player_test_state(player1)
 	_reset_player_test_state(player2)
 	game_manager.restore_metamorphosis_auras()
@@ -253,7 +254,73 @@ func _setup_test_board() -> void:
 	load_featured_card_test_scenario()
 
 func load_featured_card_test_scenario() -> void:
-	load_hermes_psychopompus_wings_test_scenario()
+	_reset_test_match_state()
+	var manifestations: Array[Card] = [
+		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
+	]
+	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
+	_show_card_selection_overlay(
+		"Choose an Active God to test",
+		manifestations,
+		func(chosen: Card) -> void:
+			load_active_god_test_scenario(gods[manifestations.find(chosen)]),
+		Callable(), "", "", true, false
+	)
+
+func load_active_god_test_scenario(god: GodCard) -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, god)
+	_add_test_god(player2, Thor.new())
+	_add_test_power(player1, 0, TakeTheField.new())
+	_place_test_board_card(player1, player1.frontline_zones[0], BrownBear.new())
+	var opposing_creature := HariiWarrior.new()
+	_place_test_board_card(player2, player2.frontline_zones[1], opposing_creature)
+	_place_test_board_card(player2, player2.frontline_zones[3], BrownBear.new(), Card.CreatureMode.DEFENSIVE)
+	_place_test_hidden_creature(player2, player2.reserve_zones[4], BrownBear.new())
+
+	var instructions := "Choose Mana during upkeep, then unlock Take the Field. "
+	for player in [player1, player2]:
+		player.spend_mana(player.mana)
+		player.gain_mana(20)
+		player.followers = 100
+		player.followers_lost = 0
+		player.has_summoned_this_turn = false
+	if god is AphroditeAreia:
+		opposing_creature.strength = 28
+		instructions += "Attack the 28 STR Harii Warrior with Aphrodite. She should die in combat and the Warrior should join P1. In a fresh test, attack P1's Followers on P2's turn and decline interception to test Dominion of Love."
+	elif god is Cernunnos:
+		_place_test_board_card(player1, player1.reserve_zones[0], HildskjalfThroneOfOdin.new())
+		_place_test_board_card(player2, player2.reserve_zones[0], EriduCityOfSages.new())
+		_equip_test_card(player2, opposing_creature.current_zone, BeardedAxe.new(), opposing_creature)
+		_add_test_deck_card(player1, Huginn.new())
+		_add_test_deck_card(player1, BrownBear.new())
+		_add_test_deck_card(player1, UriskGrovekeepers.new())
+		instructions += "Reclaimed by Nature destroys two Structures and the equipped axe. Choose two cards within the combined level limit."
+	elif god is ManannanMacLir:
+		_place_test_board_card(player1, player1.reserve_zones[0], HildskjalfThroneOfOdin.new())
+		instructions += "The Returning Tide sends face-up creatures on both sides back to hand. Check the hidden Bear in P2's reserve and the Throne in P1's reserve."
+	elif god is Odin:
+		player1.followers = 74
+		player1.followers_lost = 34
+		_add_test_hand_card(player1, BrownBear.new())
+		_add_test_hand_card(player1, HeavySnow.new())
+		_add_test_hand_card(player1, DivineLightning.new())
+		_add_test_hand_card(player1, HariiWarrior.new())
+		_add_test_deck_card(player1, Huginn.new())
+		_add_test_deck_card(player1, Muninn.new())
+		_add_test_deck_card(player1, RavenStorm.new())
+		instructions += "Choose three discards. Odin starts at 34 STR and RES. Spend one mana per Raven you choose for The Unkindness."
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = instructions
+	update_ui()
 
 func load_tactic_token_test_scenario() -> void:
 	_reset_test_match_state()

@@ -75,6 +75,8 @@ const KNOWN_COMMAND_TYPES := [
 	"gugalanna_celestial_charge_choice",
 	"freyja_active_open_sessrumnir_choice",
 	"tiamat_active_summon_choice",
+	"reclaimed_by_nature_choice",
+	"odin_unkindness_choice",
 	"giant_master_architect_choice",
 	"pai_long_autumn_king_choice",
 	"nergal_lion_choice",
@@ -128,7 +130,7 @@ static func get_required_player(command: Dictionary, game_manager: GameManager, 
 			return _controller_from_uid(command, game_manager, "source_uid")
 		"activate_power", "unlock_power", "activate_divine_caprice", "apply_advanced_building_techniques":
 			return _controller_from_uid(command, game_manager, "power_uid")
-		"tonal_extraction_choice":
+		"tonal_extraction_choice", "reclaimed_by_nature_choice", "odin_unkindness_choice":
 			return _controller_from_uid(command, game_manager, "source_uid")
 		"cast_charm", "play_charm_response":
 			return _controller_from_uid(command, game_manager, "charm_uid")
@@ -274,6 +276,10 @@ static func get_ui_interaction_type(command_type: String) -> String:
 			return "freyja_active_open_sessrumnir"
 		"tiamat_active_summon_choice":
 			return "tiamat_active_summon"
+		"reclaimed_by_nature_choice":
+			return "reclaimed_by_nature"
+		"odin_unkindness_choice":
+			return "odin_unkindness"
 		"giant_master_architect_choice":
 			return "giant_master_architect_impact"
 		"pai_long_autumn_king_choice":

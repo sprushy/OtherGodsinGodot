@@ -15,9 +15,9 @@ const EARLY_QUARANTINE_WIN_RATE_DENOMINATOR := 20
 # its next result.
 const QUARANTINE_RELEASE_WIN_RATE_NUMERATOR := 3
 const QUARANTINE_RELEASE_WIN_RATE_DENOMINATOR := 5
-# Self-play pairings spend 30% of matches on exploration instead of always
+# Self-play pairings spend 25% of matches on exploration instead of always
 # using the rating-weighted pair.
-const EXPLORATION_CHANCE := 0.30
+const EXPLORATION_CHANCE := 0.25
 const DECK_NAME_KEY_PREFIX := "D|"
 const ASSIGNED_NAMES_VERSION := 2
 # Bumped when the star math changes so saved per-format pools full-replay

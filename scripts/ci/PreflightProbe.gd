@@ -41,6 +41,12 @@ class BadgeTestAccountStore extends AccountStore:
 	func _get_storage_path() -> String:
 		return storage_path
 
+class AphroditeTimingDefender extends CreatureCard:
+	var controller_when_defending: Player
+
+	func on_defend(_game: GameManager, _attacker: Card) -> void:
+		controller_when_defending = get_controller()
+
 func _ready() -> void:
 	var success := run()
 	get_tree().quit(0 if success else 1)
@@ -61,6 +67,7 @@ func run() -> bool:
 	_check_match_command_registry_coverage(failures)
 	_check_command_authority(failures)
 	_check_combat_rounding(failures)
+	_check_aphrodite_damage_and_dominion(failures)
 	_check_heroic_stand_combat_count(failures)
 	_check_bot_locked_board_forecast(failures)
 	_check_reveal_before_tactical_retreat(failures)
@@ -95,6 +102,7 @@ func run() -> bool:
 	_check_new_rubric_bot_batch(failures)
 	_check_bot_sideboarding(failures)
 	_check_ranked_bot_manifestations(failures)
+	_check_bot_new_active_gods(failures)
 	_check_bot_power_followthrough(failures)
 	_check_bot_follower_valuation(failures)
 	_check_bot_summon_and_intercept(failures)
@@ -1844,10 +1852,11 @@ func _check_ranked_bot_manifestations(failures: PackedStringArray) -> void:
 						and card.culture == god.culture and not god.is_own_active_god_card(card)
 					if candidates.any(func(candidate: Card) -> bool: return candidate.card_name == card.card_name) != allowed:
 						failures.append("Unexpected ranked deck eligibility for %s under %s" % [card.card_name, god.card_name])
-	var freyja_powers := factory._get_power_candidates(Freyja.new(), {}, true)
-	if not freyja_powers.any(func(card: Card) -> bool: return card is TakeTheField):
-		failures.append("Take the Field was unavailable to a ranked god with a matching Active God")
-	for god in [Thor.new(), GuanYu.new(), TezcatlipocaTheSmokingMirror.new(), Odin.new()]:
+	for god in [AphroditeAreia.new(), AphroditeSkotia.new(), Freyja.new(), ManannanMacLir.new(), Odin.new()]:
+		var powers := factory._get_power_candidates(god, {}, true)
+		if not powers.any(func(card: Card) -> bool: return card is TakeTheField):
+			failures.append("Take the Field was unavailable in the ranked power pool for %s" % god.card_name)
+	for god in [Thor.new(), GuanYu.new(), TezcatlipocaTheSmokingMirror.new()]:
 		var powers := factory._get_power_candidates(god, {}, true)
 		if powers.any(func(card: Card) -> bool: return card is TakeTheField):
 			failures.append("Take the Field was offered in the ranked power pool for %s" % god.card_name)
@@ -1990,6 +1999,82 @@ func _check_ranked_bot_manifestations(failures: PackedStringArray) -> void:
 			return card is ActiveGodCard and god.is_own_active_god_card(card)
 		):
 			failures.append("Ranked bot failed to summon the matching Active God for %s" % god.card_name)
+		bot.detach()
+
+func _check_bot_new_active_gods(failures: PackedStringArray) -> void:
+	var factory := PracticeAutofillDeckFactory.new()
+	var odin_name := Odin.new().card_name
+	for ranked in [false, true]:
+		var deck := factory.build_random_deck(94717, odin_name, ranked)
+		if factory._count_matching(deck.get("cards", {}), ["Raven"]) < 2:
+			failures.append("Odin autofill did not include enough Ravens for The Unkindness.")
+	for god: GodCard in [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]:
+		var game := _new_fixture_game()
+		var player := _new_fixture_player()
+		var opponent := _new_fixture_player()
+		game.players.assign([player, opponent])
+		game.setup_game()
+		god.card_owner = player
+		player.god_zone.add_card(god)
+		var power := TakeTheField.new()
+		power.card_owner = player
+		player.power_zones[0].add_card(power)
+		game.start_turn()
+		game.player_chooses_upkeep_only()
+		player.mana = 14
+		var manager := _new_fixture_match(game)
+		var bot := _new_fixture_bot()
+		bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+		var enemy := BrownBear.new()
+		enemy.strength = 28
+		enemy.card_owner = opponent
+		enemy.creature_mode = Card.CreatureMode.AGGRESSIVE
+		opponent.frontline_zones[0].add_card(enemy)
+		if god is Cernunnos:
+			var building := EriduCityOfSages.new()
+			building.card_owner = opponent
+			opponent.reserve_zones[0].add_card(building)
+			var candidates: Array[Card] = [Huginn.new(), BrownBear.new(), UriskGrovekeepers.new()]
+			for card in candidates:
+				card.card_owner = player
+				player.deck_zone.add_card(card)
+			var pair := BotCardStrategyScript.best_reclaimed_pair(bot, candidates, 4, 3)
+			if pair != candidates.slice(0, 2):
+				failures.append("Cernunnos bot did not select the legal Acquire pair.")
+		elif god is Odin:
+			player.followers_lost = 50
+			for card: Card in [Huginn.new(), Muninn.new(), RavenStorm.new()]:
+				card.card_owner = player
+				player.deck_zone.add_card(card)
+			for card: Card in [BrownBear.new(), BrownBear.new(), HeavySnow.new()]:
+				card.card_owner = player
+				player.hand_zone.add_card(card)
+			var ravens := BotCardStrategyScript.unkindness_plan(bot, player.deck_zone.cards, 3, 1)
+			if ravens["uids"].size() != 1:
+				failures.append("Odin bot did not cap its Raven selection to available mana.")
+		var plan := bot._plan_power_unlock(34)
+		var command: Dictionary = plan.get("command", {})
+		if command.get("power_uid", "") != power.uid:
+			failures.append("Bot did not plan to manifest %s without an immediate attack." % god.card_name)
+		elif god is Odin and command.get("discard_uids", []).size() != 3:
+			failures.append("Odin bot did not submit three chosen discards.")
+		if god is AphroditeAreia:
+			var aphrodite := power.get_unlock_manifestation() as AphroditeActive
+			player.frontline_zones[0].add_card(aphrodite)
+			aphrodite.creature_mode = Card.CreatureMode.AGGRESSIVE
+			var attack := CardAction.new()
+			attack.type = CardAction.Type.ATTACK
+			attack.attacker = aphrodite
+			attack.target = enemy
+			var trade := bot._estimate_projected_attack_economy(attack, {})
+			if aphrodite not in trade["casualties"] or enemy not in trade.get("converted_creatures", []) \
+					or int(trade.get("subjugation_value", 0)) <= 0:
+				failures.append("Bot did not credit Subjugation when Aphrodite dies in combat.")
+			attack.attacker = enemy
+			attack.target = player
+			var direct_attack := bot._estimate_projected_attack_economy(attack, {})
+			if direct_attack["bot_followers_lost"] != 0:
+				failures.append("Bot forecast Follower damage through Dominion of Love.")
 		bot.detach()
 
 func _check_bot_power_followthrough(failures: PackedStringArray) -> void:
@@ -2155,6 +2240,44 @@ func _check_bot_locked_board_forecast(failures: PackedStringArray) -> void:
 	if bot._strategy_posture().get("posture", "") != "locked_ahead":
 		failures.append("Strategic posture did not use the computed board lock")
 	bot.detach()
+
+func _check_aphrodite_damage_and_dominion(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.setup_game()
+	var aphrodite := AphroditeActive.new()
+	aphrodite.card_owner = player
+	player.frontline_zones[0].add_card(aphrodite)
+	var defender := AphroditeTimingDefender.new()
+	defender.card_owner = opponent
+	defender.creature_mode = Card.CreatureMode.DEFENSIVE
+	defender.resilience = aphrodite.strength
+	opponent.frontline_zones[0].add_card(defender)
+	game.resolve_combat_with_continuation(aphrodite, defender)
+	if defender.controller_when_defending != opponent or defender.get_controller() != player or opponent.followers != 100:
+		failures.append("Subjugation must convert a surviving opponent after combat.")
+	player.lose_followers(10)
+	if player.followers != 100 or game.convert_followers(player, opponent, 10) != 0:
+		failures.append("Dominion of Love failed to prevent follower loss or conversion.")
+	aphrodite.is_face_down = true
+	player.lose_followers(10)
+	aphrodite.is_face_down = false
+	aphrodite.is_muted = true
+	player.lose_followers(10)
+	if player.followers != 80:
+		failures.append("Dominion of Love remained active while Aphrodite was face down or muted.")
+	aphrodite.is_muted = false
+	aphrodite.creature_mode = Card.CreatureMode.AGGRESSIVE
+	var stronger_defender := AphroditeTimingDefender.new()
+	stronger_defender.card_owner = opponent
+	stronger_defender.strength = aphrodite.strength + 7
+	stronger_defender.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(stronger_defender)
+	game.resolve_combat_with_continuation(aphrodite, stronger_defender)
+	if aphrodite.current_zone != player.graveyard_zone or stronger_defender.get_controller() != player:
+		failures.append("Subjugation must preserve Aphrodite's death and still convert the survivor.")
 
 func _check_combat_rounding(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()

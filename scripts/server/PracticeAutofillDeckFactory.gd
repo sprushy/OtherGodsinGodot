@@ -94,6 +94,11 @@ func build_random_deck(seed_value: int, forced_god_name: String = "", ranked: bo
 		if god is HermesPsychopompus:
 			_seed_psychopompus_ghosts(deck_cards, god, rng, ranked)
 			preloaded_regular_count = _count_regular_cards(deck_cards)
+		elif god is Odin:
+			# Raven Storm needs a Norse Warrior or Lupine in ranked lists.
+			deck_cards["Harii Warrior"] = 1
+			_seed_creature_subtype(deck_cards, god, rng, ranked, "Raven", 2)
+			preloaded_regular_count = _count_regular_cards(deck_cards)
 		if not _fill_regular_cards_for_god(deck_cards, god, rng, ranked, preloaded_regular_count):
 			continue
 		if god is Cernunnos:
@@ -224,13 +229,19 @@ func _seed_psychopompus_ghosts(
 	rng: RandomNumberGenerator,
 	ranked: bool
 ) -> int:
+	var seeded := _seed_creature_subtype(deck_cards, god, rng, ranked, "Ghost", HERMES_PSYCHOPOMPUS_MIN_GHOSTS)
+	if seeded < HERMES_PSYCHOPOMPUS_MIN_GHOSTS:
+		push_warning("[PracticeAutofillDeckFactory] Psychopompus autofill seeded only %d Ghosts" % seeded)
+	return seeded
+
+func _seed_creature_subtype(deck_cards: Dictionary, god: GodCard, rng: RandomNumberGenerator, ranked: bool, subtype: String, count: int) -> int:
 	var seeded := 0
-	while seeded < HERMES_PSYCHOPOMPUS_MIN_GHOSTS:
+	while seeded < count:
 		var candidates: Array[Card] = []
 		for template in _all_cards:
 			if template == null or template.card_type != Card.CardType.CREATURE or template.is_god:
 				continue
-			if not template.has_type("Ghost"):
+			if not template.has_type(subtype):
 				continue
 			if not _is_safe_regular_card(template, god, deck_cards, false, ranked):
 				continue
@@ -240,8 +251,6 @@ func _seed_psychopompus_ghosts(
 		var chosen: Card = candidates[rng.randi_range(0, candidates.size() - 1)]
 		deck_cards[chosen.card_name] = int(deck_cards.get(chosen.card_name, 0)) + 1
 		seeded += 1
-	if seeded < HERMES_PSYCHOPOMPUS_MIN_GHOSTS:
-		push_warning("[PracticeAutofillDeckFactory] Psychopompus autofill seeded only %d Ghosts" % seeded)
 	return seeded
 
 # Repairs god-specific ranked deck minimums by swapping the worst
@@ -1258,7 +1267,7 @@ func _has_deckbuilding_requirements(card: Card, cards: Dictionary, god: GodCard)
 		"Hringhorni": return _count_other_matching(cards, card, ["Norse", "Warrior"]) > 0
 		"Harii Jarl": return _count_other_matching(cards, card, ["Harii"]) > 0
 		"Harii Shaman": return _count_matching(cards, ["Norse", "Warrior"]) + _count_matching(cards, ["Animal"]) > 0
-		"Gungnir, the Spear of Odin": return _count_matching(cards, ["Norse", "Warrior"]) > 0
+		"Gungnir, the Spear of Odin": return _count_culture_creatures(cards, "Norse") > 0
 		"Gambanteinn": return _restricted_equipment_has_bearers(card, cards)
 		"Breidablik": return _count_matching(cards, ["Priest"]) > 0
 		"Tonal Extraction":
@@ -1362,17 +1371,21 @@ func _count_matching_any(cards: Dictionary, tags: Array) -> int:
 				break
 	return total
 
-# Ancient-culture creatures (Tablet of Life's resurrection pool).
-func _count_ancient_creatures(cards: Dictionary) -> int:
+# Culture-matched creatures; culture lives on `culture`, not in `card_types`.
+func _count_culture_creatures(cards: Dictionary, culture_name: String) -> int:
 	var total := 0
 	for name in cards:
 		var candidate: Card = _cards_by_name.get(str(name), null)
 		if candidate == null or candidate.card_type != Card.CardType.CREATURE or candidate.is_god:
 			continue
-		if str(candidate.culture).strip_edges() != "Ancient":
+		if str(candidate.culture).strip_edges() != culture_name:
 			continue
 		total += int(cards[name])
 	return total
+
+# Ancient-culture creatures (Tablet of Life's resurrection pool).
+func _count_ancient_creatures(cards: Dictionary) -> int:
+	return _count_culture_creatures(cards, "Ancient")
 
 # Key of Solomon needs Animals to sacrifice and Demons in the grave/abyss to
 # return, so only add it once the deck has enough of both.
@@ -1492,6 +1505,10 @@ func _choose_power_for_god(candidates: Array[Card], god: GodCard, rng: RandomNum
 	if god is TezcatlipocaTheSmokingMirror:
 		for power in candidates:
 			if power is TonalExtraction:
+				return power
+	if god is AphroditeAreia or god is AphroditeSkotia or god is Cernunnos or god is ManannanMacLir or god is Odin:
+		for power in candidates:
+			if power is TakeTheField and rng.randf() < 0.30:
 				return power
 	return candidates[rng.randi_range(0, candidates.size() - 1)]
 

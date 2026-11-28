@@ -4,6 +4,8 @@ class_name TakeTheField
 const CardCatalogScript = preload("res://scripts/cards/CardCatalog.gd")
 const ART_PATH := "res://images/card_art/powers/Take the Field(web).jpg"
 
+var _manifestation_discards: Array[Card] = []
+
 func _init() -> void:
 	super._init()
 	card_name = "Take the Field"
@@ -19,7 +21,7 @@ func _init() -> void:
 func can_unlock(game_manager: GameManager) -> bool:
 	if not super.can_unlock(game_manager):
 		return false
-	var manifestation := _peek_manifestation_candidate()
+	var manifestation := get_unlock_manifestation()
 	if manifestation == null:
 		return false
 	if _find_open_summon_zone() == null:
@@ -28,18 +30,21 @@ func can_unlock(game_manager: GameManager) -> bool:
 
 func get_unlock_failure_reason(game_manager: GameManager) -> String:
 	var base_reason := super.get_unlock_failure_reason(game_manager)
-	if base_reason != card_name + " cannot unlock right now.":
+	if game_manager == null or base_reason != card_name + " cannot unlock right now.":
 		return base_reason
 	if _get_manifest_god_name().is_empty():
 		return card_name + " needs your normal god to identify which Active God to summon."
-	if _peek_manifestation_candidate() == null:
+	var manifestation := get_unlock_manifestation()
+	if manifestation == null:
 		return card_name + " found no matching Active God to summon."
 	if _find_open_summon_zone() == null:
 		return card_name + " needs an open lane for your Active God."
-	return card_name + " cannot pay that Active God's summon cost right now."
+	var mana_required := game_manager.get_creature_summon_mana_cost(card_owner, manifestation, self, false)
+	var payment_failure := manifestation.get_cost_payment_failure_reason(card_owner, mana_required)
+	return payment_failure if not payment_failure.is_empty() else base_reason
 
 func get_unlock_display_mana_cost(game_manager: GameManager = null) -> int:
-	var manifestation := _peek_manifestation_candidate()
+	var manifestation := get_unlock_manifestation()
 	if manifestation == null:
 		return super.get_unlock_display_mana_cost(game_manager)
 	if game_manager == null or card_owner == null:
@@ -50,7 +55,7 @@ func get_unlock_display_cost_shorthand(
 	game_manager: GameManager = null,
 	force_show_mana: bool = false
 ) -> String:
-	var manifestation := _peek_manifestation_candidate()
+	var manifestation := get_unlock_manifestation()
 	if manifestation == null:
 		return super.get_unlock_display_cost_shorthand(game_manager, force_show_mana)
 	var display_mana_cost := get_unlock_display_mana_cost(game_manager)
@@ -58,7 +63,7 @@ func get_unlock_display_cost_shorthand(
 	return manifestation.get_cost_shorthand(display_mana_cost, should_force_show_mana)
 
 func get_unlock_display_cost_lines(game_manager: GameManager = null) -> Array[String]:
-	var manifestation := _peek_manifestation_candidate()
+	var manifestation := get_unlock_manifestation()
 	if manifestation == null:
 		return super.get_unlock_display_cost_lines(game_manager)
 
@@ -80,7 +85,7 @@ func get_unlock_display_cost_lines(game_manager: GameManager = null) -> Array[St
 	return lines
 
 func get_hover_summoned_active_gods(_viewer: Player = null) -> Array[Card]:
-	var manifestation := _peek_manifestation_candidate()
+	var manifestation := get_unlock_manifestation()
 	var summoned_active_gods: Array[Card] = []
 	if manifestation != null:
 		summoned_active_gods.append(manifestation)
@@ -89,13 +94,18 @@ func get_hover_summoned_active_gods(_viewer: Player = null) -> Array[Card]:
 func get_hover_summoned_active_gods_title(_viewer: Player = null) -> String:
 	return "Take the Field summons"
 
+func unlock_with_manifestation_discards(game_manager: GameManager, discards: Array[Card]) -> void:
+	_manifestation_discards = discards.duplicate()
+	unlock(game_manager)
+	_manifestation_discards.clear()
+
 func on_unlock(game_manager: GameManager) -> void:
 	if game_manager == null or card_owner == null:
 		relock()
 		return
 
 	var normal_god := _get_current_normal_god()
-	var manifestation := _resolve_manifestation_candidate()
+	var manifestation := get_unlock_manifestation()
 	var summon_zone := _find_open_summon_zone()
 	if manifestation == null or summon_zone == null:
 		relock()
@@ -105,6 +115,8 @@ func on_unlock(game_manager: GameManager) -> void:
 	var active_god := manifestation as ActiveGodCard
 	if active_god != null:
 		active_god.set_stored_normal_god(normal_god)
+	manifestation.set_pending_chosen_discards(_manifestation_discards)
+	_manifestation_discards.clear()
 
 	var summoned := game_manager.summon_creature_by_effect(
 		card_owner,
@@ -118,6 +130,7 @@ func on_unlock(game_manager: GameManager) -> void:
 		false,
 		true
 	)
+	manifestation.clear_pending_chosen_discards()
 	if not summoned:
 		relock()
 		game_manager.note_player_feedback(card_name + " fizzles: the Active God could not be summoned.")
@@ -157,10 +170,7 @@ func _get_manifest_god_name() -> String:
 			return active_god.get_linked_god_name()
 	return ""
 
-func _peek_manifestation_candidate() -> Card:
-	return _find_manifestation_candidate(true)
-
-func _resolve_manifestation_candidate() -> Card:
+func get_unlock_manifestation() -> Card:
 	return _find_manifestation_candidate(true)
 
 func _find_manifestation_candidate(allow_fallback: bool) -> Card:
@@ -211,7 +221,7 @@ func _matches_manifestation(card: Card, god_name: String) -> bool:
 	var normal_god := _get_current_normal_god_card()
 	if normal_god != null:
 		return normal_god.is_own_active_god_card(active_god)
-	return active_god.get_linked_god_name() == god_name
+	return active_god.matches_linked_god_name(god_name)
 
 func _get_reserved_manifestation_candidate(god_name: String) -> Card:
 	var normal_god := _get_current_normal_god_card()

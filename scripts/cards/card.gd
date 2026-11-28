@@ -836,8 +836,14 @@ func get_effective_level(level_delta: int = 0) -> int:
 		total += buff.get("lvl", 0)
 	return max(1, total)
 
+func get_base_strength() -> int:
+	return strength
+
+func get_base_resilience() -> int:
+	return resilience
+
 func get_effective_strength(strength_delta: int = 0) -> int:
-	var total := strength + strength_delta
+	var total := get_base_strength() + strength_delta
 	for equip in equipment:
 		total += equip.strength_modifier
 	for buff in _get_effective_buffs():
@@ -845,17 +851,12 @@ func get_effective_strength(strength_delta: int = 0) -> int:
 	return max(0, total)
 
 func get_effective_resilience(resilience_delta: int = 0) -> int:
-	var total := resilience + resilience_delta
-	for equip in equipment:
-		total += equip.resilience_modifier
-	for buff in _get_effective_buffs():
-		total += buff.get("res", 0)
-	return max(0, total)
+	return maxi(0, get_unclamped_effective_resilience() + resilience_delta)
 
 # Effective resilience without the floor-at-zero clamp. Used to detect lethal
 # stat damage (e.g. poison) that should destroy a creature at 0 or below.
 func get_unclamped_effective_resilience() -> int:
-	var total := resilience
+	var total := get_base_resilience()
 	for equip in equipment:
 		total += equip.resilience_modifier
 	for buff in _get_effective_buffs():
@@ -876,8 +877,8 @@ func get_buff_tooltip(stat: String) -> String:
 func get_full_stat_breakdown(stat: String) -> String:
 	var base: int
 	match stat:
-		"str": base = strength
-		"res": base = resilience
+		"str": base = get_base_strength()
+		"res": base = get_base_resilience()
 		"spd": base = speed
 		"lvl": base = level
 		_: return ""
@@ -1990,7 +1991,7 @@ func get_cost_payment_failure_reason(player: Player, mana_required: int) -> Stri
 		return "No hand is available to pay this card's costs."
 	if player.mana < mana_required:
 		return "Not enough mana."
-	if player.hand_zone.get_card_count() < discard_cost:
+	if discard_cost > 0 and get_valid_play_discards(player).size() < discard_cost:
 		return "%s requires %d discard(s)." % [card_name, discard_cost]
 	if player.hand_zone.get_card_count() < shelve_cost:
 		return "%s requires %d card(s) in hand to shelve." % [card_name, shelve_cost]
@@ -2008,7 +2009,7 @@ func can_pay_costs_with_mana_cost(player: Player, mana_required: int) -> bool:
 	# Check if player can afford all costs
 	if player.mana < mana_required:
 		return false
-	if player.hand_zone.get_card_count() < discard_cost:
+	if discard_cost > 0 and get_valid_play_discards(player).size() < discard_cost:
 		return false
 	if player.hand_zone.get_card_count() < shelve_cost:
 		return false
@@ -2087,6 +2088,12 @@ func get_valid_play_discards(player: Player) -> Array[Card]:
 
 func set_pending_chosen_discards(cards: Array[Card]) -> void:
 	_pending_chosen_discards = cards.duplicate()
+
+func get_pending_chosen_discard_uids() -> Array[String]:
+	var uids: Array[String] = []
+	for card in _pending_chosen_discards:
+		uids.append(card.uid)
+	return uids
 
 func clear_pending_chosen_discards() -> void:
 	_pending_chosen_discards.clear()

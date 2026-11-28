@@ -17,6 +17,7 @@ signal defeated(player: Player)
 var player_name: String
 var mana: int = 0
 var followers: int = 100
+var followers_lost: int = 0
 var followers_enabled: bool = true
 var guard: int = 0
 var is_defeated: bool = false
@@ -195,9 +196,11 @@ func lose_followers(amount: int, source_card: Card = null) -> void:
 		return
 	if game_manager != null and not game_manager.can_player_lose_followers_now(self):
 		return
+	var actual_loss := clampi(followers, 0, amount)
 	if game_manager != null:
-		game_manager.record_match_follower_loss(self, mini(followers, amount), source_card)
-	followers = max(0, followers - amount)
+		game_manager.record_match_follower_loss(self, actual_loss, source_card)
+	followers_lost += actual_loss
+	followers = maxi(0, followers - actual_loss)
 	followers_changed.emit(followers)
 	if followers <= 0 and not is_defeated:
 		is_defeated = true

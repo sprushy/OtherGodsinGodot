@@ -40,6 +40,10 @@ func get_play_failure_reason(game_manager: GameManager, player: Player) -> Strin
 func get_linked_god_name() -> String:
 	return linked_god_name
 
+func matches_linked_god_name(god_name: String) -> bool:
+	return not linked_god_name.is_empty() \
+		and (linked_god_name == god_name or linked_god_name == god_name.split(",")[0].strip_edges())
+
 func set_stored_normal_god(god_card: Card) -> void:
 	stored_normal_god = god_card
 

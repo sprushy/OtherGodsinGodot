@@ -1855,6 +1855,8 @@ func _is_state_refresh_ui_interaction(interaction_type: String, interaction_data
 		or interaction_type.strip_edges() == "muninn_perish_prime" \
 		or interaction_type.strip_edges() == "nusku_well_of_fire" \
 		or interaction_type.strip_edges() == "gala_tura_destroyed" \
+		or interaction_type.strip_edges() == "reclaimed_by_nature" \
+		or interaction_type.strip_edges() == "odin_unkindness" \
 		or bool(interaction_data.get("_queue_priority_after_choice", false))
 
 func _log_authoritative_flow_state(context: String) -> void:
@@ -2599,16 +2601,16 @@ func _resolve_creature_combat_now(
 	var partner := action.united_front_partner
 	var has_committed_snapshot := partner == null \
 		and game_manager.has_committed_combat_snapshot(attacker, target)
+	var committed_attackers := _get_active_attackers(action)
 
 	var finish := func() -> void:
 		var active: Array[Card] = []
-		if partner != null:
-			active = game_manager._get_active_united_front_attackers(attacker, partner)
-		elif attacker.current_zone != null and attacker.current_zone.is_board_zone():
-			active = [attacker]
-		for combatant in active:
+		for combatant in committed_attackers:
+			if combatant.current_zone == null or not combatant.current_zone.is_board_zone():
+				continue
 			combatant.spend_attack_creature_action()
 			combatant.mark_attacked_this_turn()
+			active.append(combatant)
 		var combat_text := ""
 		var target_name := target.get_public_combat_log_display_name()
 		if not active.is_empty():
@@ -5412,6 +5414,12 @@ func _process_command_impl(command: Dictionary) -> bool:
 			if card == null or zone == null:
 				move_failed.emit("play_creature: invalid card or zone")
 				return false
+			var chosen_discards: Array[Card] = []
+			if card.discard_cost > 0 and command.has("discard_uids"):
+				chosen_discards = _get_command_discards(command, card.get_valid_play_discards(acting_player), card.discard_cost)
+				if chosen_discards.size() != card.discard_cost:
+					move_failed.emit("Choose %d cards to discard for %s." % [card.discard_cost, card.card_name])
+					return false
 			var prepaid_sacrifice_uids := _get_pending_summon_sacrifice_uids(str(card.uid))
 			var original_sacrifice_cost := card.sacrifice_cost
 			var using_altar_void := not altar_void_cards.is_empty()
@@ -5453,6 +5461,13 @@ func _process_command_impl(command: Dictionary) -> bool:
 				return false
 			card.sacrifice_cost = original_sacrifice_cost
 			var finish_creature_play := func() -> void:
+				if not chosen_discards.is_empty():
+					for discard in chosen_discards:
+						if discard.current_zone != acting_player.hand_zone:
+							_clear_pending_summon_sacrifice_payments(str(card.uid))
+							move_failed.emit("A chosen discard is no longer in hand.")
+							return
+					card.set_pending_chosen_discards(chosen_discards)
 				var summon_original_sacrifice_cost := card.sacrifice_cost
 				if summon_original_sacrifice_cost > 0:
 					card.sacrifice_cost = 0
@@ -5462,6 +5477,7 @@ func _process_command_impl(command: Dictionary) -> bool:
 					null, true, true, true
 				)
 				card.sacrifice_cost = summon_original_sacrifice_cost
+				card.clear_pending_chosen_discards()
 				if not success:
 					_clear_pending_summon_sacrifice_payments(str(card.uid))
 					move_failed.emit("Summon failed for " + card.card_name)
@@ -6059,7 +6075,15 @@ func _process_command_impl(command: Dictionary) -> bool:
 					move_failed.emit("unlock_power: invalid Tonal Extraction target")
 					return false
 				tonal_card.set_pending_unlock_target_uid(unlock_target_uid)
-			up_card.unlock(game_manager)
+			if up_card is TakeTheField and command.has("discard_uids"):
+				var manifestation: Card = up_card.get_unlock_manifestation()
+				var payment := _get_command_discards(command, manifestation.get_valid_play_discards(acting_player), manifestation.discard_cost)
+				if payment.size() != manifestation.discard_cost:
+					move_failed.emit("Choose %d cards to discard for %s." % [manifestation.discard_cost, manifestation.card_name])
+					return false
+				up_card.unlock_with_manifestation_discards(game_manager, payment)
+			else:
+				up_card.unlock(game_manager)
 			move_validated.emit(command)
 			return true
 		"activate_card_ability":
@@ -6743,6 +6767,68 @@ func _process_command_impl(command: Dictionary) -> bool:
 				move_validated.emit(command)
 				return true
 			active_god.resolve_from_command(game_manager, command)
+			move_validated.emit(command)
+			return true
+		"reclaimed_by_nature_choice":
+			var source_uid := str(command.get("source_uid", ""))
+			var source := game_manager.get_card_by_uid(source_uid) as CernunnosActive
+			var prompt := _get_pending_ui_interaction_by_id(_active_command_pending_prompt_id)
+			var player := prompt.get("player") as Player
+			var data: Dictionary = prompt.get("data", {})
+			if source == null or player == null or player != source.get_controller() or source_uid != data.get("source_uid", ""):
+				move_failed.emit("Reclaimed by Nature has no matching choice.")
+				return false
+			var chosen_uids = command.get("chosen_uids", [])
+			if not (chosen_uids is Array) or chosen_uids.size() not in [0, 2]:
+				move_failed.emit("Choose two cards for Reclaimed by Nature or skip.")
+				return false
+			var chosen_cards: Array[Card] = []
+			var combined_level := 0
+			for chosen_uid in chosen_uids:
+				var chosen := game_manager.get_card_by_uid(str(chosen_uid))
+				if str(chosen_uid) not in data.get("target_uids", []) or chosen in chosen_cards \
+						or not CernunnosActive.is_acquire_candidate(chosen, player):
+					move_failed.emit("Reclaimed by Nature requires two different eligible deck cards.")
+					return false
+				combined_level += chosen.get_effective_level()
+				chosen_cards.append(chosen)
+			if not chosen_cards.is_empty() and (combined_level > int(data.get("level_budget", 0)) \
+					or not game_manager.can_player_add_to_hand_now(player)):
+				move_failed.emit("Reclaimed by Nature cannot acquire that pair.")
+				return false
+			for chosen in chosen_cards:
+				player.move_card(chosen, player.hand_zone)
+			player.deck_zone.shuffle_deck()
+			game_manager.note_player_feedback("Reclaimed by Nature added two cards to hand." if not chosen_cards.is_empty() \
+				else "Reclaimed by Nature added no cards to hand.")
+			move_validated.emit(command)
+			return true
+		"odin_unkindness_choice":
+			var source_uid := str(command.get("source_uid", ""))
+			var odin := game_manager.get_card_by_uid(source_uid) as OdinActive
+			var prompt := _get_pending_ui_interaction_by_id(_active_command_pending_prompt_id)
+			var player := prompt.get("player") as Player
+			var data: Dictionary = prompt.get("data", {})
+			if odin == null or player == null or player != odin.get_controller() or source_uid != data.get("source_uid", ""):
+				move_failed.emit("The Unkindness has no matching choice.")
+				return false
+			var chosen_uids = command.get("chosen_uids", [])
+			var limit := mini(int(data.get("summon_limit", 0)), odin.get_unkindness_limit(player))
+			if not (chosen_uids is Array) or chosen_uids.size() > limit:
+				move_failed.emit("The Unkindness can summon up to %d Ravens." % limit)
+				return false
+			var ravens: Array[Card] = []
+			for chosen_uid in chosen_uids:
+				var raven := game_manager.get_card_by_uid(str(chosen_uid))
+				if str(chosen_uid) not in data.get("target_uids", []) or raven in ravens \
+						or not OdinActive.is_unkindness_raven(raven, player):
+					move_failed.emit("Choose distinct Ravens from your deck for The Unkindness.")
+					return false
+				ravens.append(raven)
+			var feedback := "The Unkindness was skipped." if ravens.is_empty() \
+				else odin.summon_unkindness_ravens(game_manager, player, ravens)
+			command["public_log_message"] = feedback
+			game_manager.note_player_feedback(feedback)
 			move_validated.emit(command)
 			return true
 		"tiamat_active_summon_choice":

@@ -189,6 +189,9 @@ static func value(bot, card: Card) -> int:
 	if card.is_god and _would_destroying_god_cause_god_death(bot, card):
 		var owner := card.get_controller()
 		score += bot._score_follower_loss(owner, GameManager.GOD_DEATH_FOLLOWER_LOSS) + MANA_VALUE
+	if card is AphroditeActive and card.current_zone != null and card.current_zone.is_board_zone() \
+			and card.protects_followers(card.get_controller()):
+		score += roundi(CARD_VALUE * 0.65)
 	if expires_after_combat(card):
 		return roundi(score * 0.65)
 	return score
@@ -2690,6 +2693,101 @@ static func cleanse_score(bot, source: Card, target: Card) -> int:
 static func blot_summon_gain(bot, card: Card) -> int:
 	@warning_ignore("integer_division")
 	return bot._get_card_economic_value(card) - CARD_VALUE / 2 + (bot._get_play_cost(card, false) + card.sacrifice_cost * 2) * MANA_VALUE
+
+static func has_manifestation_strategy(card: Card) -> bool:
+	return card is AphroditeActive or card is CernunnosActive or card is ManannanMacLirActive or card is OdinActive
+
+static func best_reclaimed_pair(bot, candidates: Array[Card], budget: int, mana: int) -> Array[Card]:
+	var scores := {}
+	for card in candidates:
+		scores[card] = bot._deck_card_hand_value(card, mana)
+	var best: Array[Card] = []
+	var best_score := 0
+	for i in range(candidates.size()):
+		var first := candidates[i]
+		for j in range(i + 1, candidates.size()):
+			var second := candidates[j]
+			if first.get_effective_level() + second.get_effective_level() > budget:
+				continue
+			var score := int(scores[first]) + int(scores[second])
+			if score > best_score:
+				best.assign([first, second])
+				best_score = score
+	return best
+
+static func unkindness_plan(bot, ravens: Array[Card], limit: int, mana: int) -> Dictionary:
+	var ranked := ravens.duplicate()
+	var scores := {}
+	for raven in ranked:
+		# Raven bodies enter immediately and bypass their normal summon costs.
+		scores[raven] = value(bot, raven) + 300 * raven.sacrifice_cost
+	ranked.sort_custom(func(a: Card, b: Card) -> bool:
+		return scores[a] > scores[b] if scores[a] != scores[b] else a.uid < b.uid
+	)
+	var chosen: Array[String] = []
+	var score := 0
+	for raven in ranked:
+		if chosen.size() >= mini(mana, limit):
+			break
+		var next_count := chosen.size() + 1
+		var marginal_cost := mana_penalty(bot, next_count, mana) - mana_penalty(bot, chosen.size(), mana)
+		var gain := int(scores[raven]) - marginal_cost
+		if gain <= 0:
+			break
+		chosen.append(raven.uid)
+		score += gain
+	return {"uids": chosen, "score": score}
+
+static func manifestation_payoff(bot, card: Card, mana_left: int, danger: int) -> int:
+	var player: Player = bot.bot_player
+	var game: GameManager = bot.game_manager
+	if card is AphroditeActive:
+		var protection := maxi(0, danger) * FOLLOWER_VALUE
+		if danger >= player.followers and player.followers > 0:
+			protection += CARD_VALUE * 2
+		var conversion := 0
+		if open_spaces(player) > 1:
+			for creature in game.get_field_cards(bot.opponent, false):
+				if creature.is_creature_card() and visible(bot, creature) and not game.is_immune_to_source(creature, card, false):
+					conversion = maxi(conversion, roundi(value(bot, creature) * 0.35))
+		return protection + conversion
+	if card is OdinActive:
+		var ravens: Array[Card] = []
+		for raven in player.deck_zone.cards:
+			if OdinActive.is_unkindness_raven(raven, player):
+				ravens.append(raven)
+		return int(unkindness_plan(bot, ravens, open_spaces(player) - 1, mana_left)["score"])
+	var affected: Array[Card] = []
+	var budget := 0
+	for field_card in game.get_field_cards():
+		if field_card == card or not visible(bot, field_card) or game.is_immune_to_source(field_card, card, false):
+			continue
+		if card is CernunnosActive:
+			if field_card.card_type not in [Card.CardType.EQUIPMENT, Card.CardType.STRUCTURE] \
+					or game._is_turn_destruction_ward_protected(field_card, card) or destruction_guard(field_card):
+				continue
+			budget += field_card.get_effective_level()
+		elif card is ManannanMacLirActive:
+			if not field_card.is_creature_card() or field_card.is_face_down \
+					or not game.can_player_add_to_hand_now(field_card.card_owner):
+				continue
+		else:
+			return 0
+		affected.append(field_card)
+	var score := 0
+	for victim in affected:
+		var impact := value(bot, victim)
+		if card is ManannanMacLirActive and not victim.is_token:
+			impact = roundi(impact * 0.65)
+		score += impact if victim.get_controller() == bot.opponent else -impact
+	if card is CernunnosActive and budget >= 2 and game.can_player_add_to_hand_now(player):
+		var candidates: Array[Card] = []
+		for target in player.deck_zone.cards:
+			if CernunnosActive.is_acquire_candidate(target, player):
+				candidates.append(target)
+		for target in best_reclaimed_pair(bot, candidates, budget, mana_left):
+			score += bot._deck_card_hand_value(target, mana_left)
+	return score
 
 static func budget_choices(bot, uids: Array, budget: int, count_limit: int, harmful: bool = false, blot: bool = false) -> Array[String]:
 	# A small knapsack over level and board-space budgets beats choosing one

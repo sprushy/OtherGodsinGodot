@@ -113,6 +113,19 @@ static func build_command(bot, type: String, data: Dictionary) -> Dictionary:
 					command["target_uid"] = ""
 		return command
 	match type:
+		"odin_unkindness", "reclaimed_by_nature":
+			var candidates: Array[Card] = []
+			for target_uid in data.get("target_uids", []):
+				var card: Card = bot.game_manager.get_card_by_uid(str(target_uid))
+				if card != null and card.current_zone == bot.bot_player.deck_zone and card not in candidates:
+					candidates.append(card)
+			if type == "odin_unkindness":
+				var limit := mini(Strategy.open_spaces(bot.bot_player), int(data.get("summon_limit", 0)))
+				var plan := Strategy.unkindness_plan(bot, candidates, limit, bot.bot_player.mana)
+				command.merge({"type": "odin_unkindness_choice", "chosen_uids": plan["uids"]})
+			else:
+				var pair := Strategy.best_reclaimed_pair(bot, candidates, int(data.get("level_budget", 0)), bot.bot_player.mana)
+				command.merge({"type": "reclaimed_by_nature_choice", "chosen_uids": pair.map(func(card: Card) -> String: return card.uid)})
 		"blessed_knights_ward":
 			command.merge({"type": "blessed_knights_choice", "ward_kind": "creature_abilities"})
 		"byggvir_reveal":

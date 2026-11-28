@@ -13153,13 +13153,17 @@ func _get_power_unlock_cost_label(power: PowerCard) -> String:
 		return "Free"
 	return unlock_cost_text
 
-func _complete_power_unlock(power: PowerCard) -> void:
+func _complete_power_unlock(power: PowerCard, discard_payer: Card = null) -> void:
 	if power == null:
 		return
 	if game_input == null:
 		_set_action_label_text("No match command transport is available.")
 		return
-	game_input.submit_action({type = "unlock_power", power_uid = power.uid})
+	var command := {"type": "unlock_power", "power_uid": power.uid}
+	if discard_payer != null:
+		command["discard_uids"] = discard_payer.get_pending_chosen_discard_uids()
+		discard_payer.clear_pending_chosen_discards()
+	game_input.submit_action(command)
 	return
 
 func _is_tiamat_power_slot(zone: Zone) -> bool:
@@ -13486,6 +13490,10 @@ func _on_power_pressed(power: PowerCard) -> void:
 		if power is TonalExtraction:
 			_begin_tonal_extraction_unlock_selection(power as TonalExtraction)
 			return
+		if power is TakeTheField:
+			var manifestation := (power as TakeTheField).get_unlock_manifestation()
+			if _prompt_chosen_hand_discards(manifestation, _complete_power_unlock.bind(power, manifestation)):
+				return
 		if power.requires_chosen_hand_discards() and not power.has_pending_chosen_discards_for_cost():
 			var on_confirm_power_unlock := func() -> void:
 				_complete_power_unlock(power)
@@ -18296,7 +18304,10 @@ func _on_god_card_pressed(card: Card) -> void:
 	else:
 		awaiting_god_ability_target = true
 		god_ability_source = card
-		_set_action_label_text(card.card_name + " - click a valid target.")
+		if card.card_name == "Hermes":
+			_set_action_label_text(card.card_name + " - click a face-up creature.")
+		else:
+			_set_action_label_text(card.card_name + " - click a valid target.")
 		update_ui()
 
 func _on_god_ability_badge_clicked(card: Card) -> void:
@@ -19396,6 +19407,9 @@ func _execute_drag_sacrifice(zone: Zone) -> void:
 	_select_pending_creature_sacrifice(sacrificed)
 
 func _do_place_creature(card: Card, zone: Zone, mode: String) -> void:
+	if card.requires_chosen_hand_discards() and not card.has_pending_chosen_discards_for_cost():
+		_prompt_chosen_hand_discards(card, _do_place_creature.bind(card, zone, mode))
+		return
 	var summon_mode: Card.CreatureMode = Card.CreatureMode.DEFENSIVE
 	if mode == "aggressive":
 		summon_mode = Card.CreatureMode.AGGRESSIVE
@@ -19409,7 +19423,7 @@ func _do_place_creature(card: Card, zone: Zone, mode: String) -> void:
 	for target in _altar_void_targets_chosen:
 		if target != null and is_instance_valid(target):
 			altar_void_uids.append(target.uid)
-	var success := game_input.submit_action({
+	var command := {
 		type = "play_creature",
 		card_uid = card_uid,
 		player_index = game_manager.players.find(zone.zone_owner),
@@ -19419,7 +19433,11 @@ func _do_place_creature(card: Card, zone: Zone, mode: String) -> void:
 		stealth = stealth,
 		sacrifice_uids = sacrifice_uids,
 		altar_void_uids = altar_void_uids,
-	})
+	}
+	if card.requires_chosen_hand_discards():
+		command["discard_uids"] = card.get_pending_chosen_discard_uids()
+		card.clear_pending_chosen_discards()
+	var success := game_input.submit_action(command)
 	if not _is_networked_client:
 		if not success:
 			_set_action_label_text("Cannot summon " + card.card_name + " right now.")
@@ -20367,6 +20385,58 @@ func _queue_nergal_lion_impact_prompt(card: NergalLion, prompt_targets: Array = 
 		on_cancel_target
 	)
 	update_ui()
+
+func _show_odin_unkindness_prompt(data: Dictionary) -> void:
+	var cards := _resolve_prompt_payload_targets(data)
+	var limit := int(data.get("summon_limit", 0))
+	var submit := func(chosen: Array) -> void:
+		var chosen_uids: Array[String] = []
+		for card: Card in chosen:
+			chosen_uids.append(card.uid)
+		if not _submit_prompt_choice_command({
+			"type": "odin_unkindness_choice",
+			"source_uid": str(data.get("source_uid", "")),
+			"chosen_uids": chosen_uids,
+			"_prompt_id": int(data.get("_prompt_id", -1)),
+		}):
+			_show_odin_unkindness_prompt.call_deferred(data)
+	var skip := func() -> void:
+		submit.call([])
+	_show_card_selection_overlay(
+		"The Unkindness (%d Ravens max, 1 mana each)" % limit,
+		cards, Callable(), skip, "", "Skip", true, false,
+		false, "", true, limit, "Summon selected Ravens", submit
+	)
+
+func _show_reclaimed_by_nature_prompt(data: Dictionary) -> void:
+	var cards := _resolve_prompt_payload_targets(data)
+	var budget := int(data.get("level_budget", 0))
+	var submit := func(chosen_uids: Array) -> void:
+		if not _submit_prompt_choice_command({
+			"type": "reclaimed_by_nature_choice",
+			"source_uid": str(data.get("source_uid", "")),
+			"chosen_uids": chosen_uids,
+			"_prompt_id": int(data.get("_prompt_id", -1)),
+		}):
+			_set_action_label_text("Could not submit the Reclaimed by Nature choice.")
+			_show_reclaimed_by_nature_prompt(data)
+	var choose_first := func(first: Card) -> void:
+		var partners := CernunnosActive.get_acquire_partners(cards, first, budget)
+		var choose_second := func(second: Card) -> void:
+			submit.call([first.uid, second.uid])
+		_show_card_selection_overlay(
+			"Choose a second card with %d levels left" % (budget - first.get_effective_level()),
+			partners, choose_second, _show_reclaimed_by_nature_prompt.bind(data),
+			"", "Choose again", true, false
+		)
+	var skip := func() -> void:
+		submit.call([])
+	if cards.size() < 2:
+		return
+	_show_card_selection_overlay(
+		"Reclaimed by Nature: Choose two cards with up to %d combined levels" % budget,
+		cards, choose_first, skip, "", "Skip", true, false
+	)
 
 func _queue_giant_master_architect_impact_prompt(card: GiantMasterArchitect, prompt_targets: Array = []) -> void:
 	if card == null or game_manager == null:
@@ -29200,6 +29270,9 @@ func _on_match_move_validated(move: Dictionary) -> void:
 				_set_action_label_text(response_card.card_name + " responds!")
 			if not _is_networked_client:
 				_schedule_priority_recovery_check()
+		"reclaimed_by_nature_choice", "odin_unkindness_choice":
+			_apply_prompt_choice_feedback()
+			return
 		"durinn_secondborn_choice", "first_sage_adapa_choice", "third_sage_enmedugga_choice", "fourth_sage_enmegalamma_choice", "sixth_sage_an_enlilda_choice", "seventh_sage_utuabzu_choice", "lailoken_reveal_choice", "masmassu_priest_reveal_choice", "rally_the_troops_choice", "terror_impact_choice", "fenrir_devour_choice", "gawain_healing_hands_choice", "tatzelwurm_dragon_heart_choice", "byggvir_reveal_choice", "harii_jarl_impact_choice", "gala_tura_destroyed_choice", "kur_jara_tree_of_life_choice", "hunting_tactics_choice", "foolish_optimism_choice", "blessed_knights_choice", "compelled_attack_choice", "tezcatlipoca_active_titlacauan_choice", "freyja_active_open_sessrumnir_choice", "tiamat_active_summon_choice", "mummu_entropy_choice", "nusku_active_core_flame_choice", "nusku_well_of_fire_choice", "apollyons_demiurge_choice", "habrok_breakout_choice":
 			_clear_reveal_auto_submit_for_command(move)
 			_apply_prompt_choice_feedback()
@@ -29354,6 +29427,10 @@ func _on_match_ui_interaction(player_index: int, type: String, data: Dictionary)
 				_begin_gugalanna_impact_targeting(card, prompt_targets)
 		"freyja_active_open_sessrumnir":
 			_show_freyja_active_prompt_from_data(data)
+		"reclaimed_by_nature":
+			_show_reclaimed_by_nature_prompt(data)
+		"odin_unkindness":
+			_show_odin_unkindness_prompt(data)
 		"giant_master_architect_impact":
 			var card := game_manager.get_card_by_uid(data.get("source_uid", "")) as GiantMasterArchitect
 			if card != null:
@@ -31848,6 +31925,10 @@ func _apply_ui_interaction(event_data: Dictionary) -> void:
 				_begin_gugalanna_impact_targeting(card, prompt_targets)
 		"freyja_active_open_sessrumnir":
 			_show_freyja_active_prompt_from_data(payload)
+		"reclaimed_by_nature":
+			_show_reclaimed_by_nature_prompt(payload)
+		"odin_unkindness":
+			_show_odin_unkindness_prompt(payload)
 		"giant_master_architect_impact":
 			var card := game_manager.get_card_by_uid(payload.get("source_uid", "")) as GiantMasterArchitect
 			if card != null:

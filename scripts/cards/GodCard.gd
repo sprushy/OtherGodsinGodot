@@ -71,13 +71,7 @@ func is_own_active_god_card(active_god: ActiveGodCard) -> bool:
 	var stored_god := active_god.get_stored_normal_god()
 	if stored_god == self:
 		return true
-	var linked_name := active_god.get_linked_god_name()
-	if linked_name == card_name:
-		return true
-	if linked_name.is_empty():
-		return false
-	var base_name := card_name.split(",")[0].strip_edges()
-	return linked_name == base_name
+	return active_god.matches_linked_god_name(card_name)
 
 func get_active_god_deck_role(active_god: ActiveGodCard) -> String:
 	if active_god == null:

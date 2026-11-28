@@ -740,6 +740,9 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 			if sage != null and chosen != null:
 				return "%s channels %s." % [_card_label_for_viewer(sage, viewer), _card_label_for_viewer(chosen, viewer)]
 			return ("%s resolves Channel Ally." % _card_label_for_viewer(sage, viewer)) if sage != null else "Channel Ally resolves."
+		"reclaimed_by_nature_choice":
+			return "Reclaimed by Nature added two cards to hand." if not move.get("chosen_uids", []).is_empty() \
+				else "Reclaimed by Nature added no cards to hand."
 		"tiamat_active_summon_choice":
 			var tiamat := game_manager.get_card_by_uid(move.get("source_uid", ""))
 			var chosen := game_manager.get_card_by_uid(move.get("target_uid", ""))

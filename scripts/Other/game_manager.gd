@@ -432,9 +432,16 @@ func has_turn_follower_loss_prevention(player: Player) -> bool:
 	return expires_turn >= turn_number
 
 func can_player_lose_followers_now(player: Player) -> bool:
+	return player != null and not has_turn_follower_loss_prevention(player) and not has_dominion_of_love(player)
+
+func has_dominion_of_love(player: Player, excluded: Array = []) -> bool:
 	if player == null:
 		return false
-	return not has_turn_follower_loss_prevention(player)
+	for zone in player.frontline_zones + player.reserve_zones:
+		for card in zone.cards:
+			if card is AphroditeActive and card not in excluded and card.protects_followers(player):
+				return true
+	return false
 
 func grant_turn_opponent_targeting_immunity(player: Player, source_card: Card = null, expires_turn: int = -1) -> void:
 	if player == null:
@@ -637,6 +644,9 @@ func _apply_follower_damage_reductions(
 	elif halvings > 0:
 		calculation += " = %d, rounded down" % adjusted
 	var label := "Follower damage after Guard" if guard_absorbed > 0 else "Follower damage"
+	if remaining > 0 and not can_player_lose_followers_now(damaged_player):
+		note_player_feedback("%s (%s). Follower loss prevented." % [label, calculation])
+		return 0
 	note_player_feedback("%s (%s)." % [label, calculation])
 	return remaining
 
@@ -966,6 +976,7 @@ func setup_game() -> void:
 	_pending_defeated_players.clear()
 	for player in players:
 		player.game_manager = self
+		player.followers_lost = 0
 		var starting_cards := player.current_deck if not player.current_deck.is_empty() else player.deck_zone.cards
 		player.starting_deck_has_heroic_stand = starting_cards.any(func(card: Card) -> bool: return card is HeroicStand)
 		player.record_starting_creature_typings(starting_cards)
@@ -2541,6 +2552,30 @@ func check_for_intercept(attacker: Card, defending_player: Player) -> Card:
 	print("	-> No intercepts, attacking followers directly")
 	return null
 
+func _get_combat_damage_followups(attackers: Array[Card], defender: Card) -> Array[Callable]:
+	var followups: Array[Callable] = []
+	for attacker in attackers:
+		_add_combat_damage_followup(followups, attacker, defender)
+		_add_combat_damage_followup(followups, defender, attacker)
+	return followups
+
+func _add_combat_damage_followup(followups: Array[Callable], source: Card, opposing_creature: Card) -> void:
+	if not source.has_method("get_combat_damage_followup") or not source.is_creature_card() \
+			or not opposing_creature.is_creature_card() or source.current_zone == null \
+			or not source.current_zone.is_board_zone() or source.abilities_suppressed():
+		return
+	var followup: Callable = source.get_combat_damage_followup(self, opposing_creature)
+	if followup.is_valid():
+		followups.append(followup)
+
+func _finish_combat_cleanup(defender: Card, damage_followups: Array[Callable], continue_callback: Callable) -> void:
+	_clear_combat_engagement_state(defender)
+	_temporary_combat_follower_damage_reversed = false
+	for followup in damage_followups:
+		followup.call()
+	if continue_callback.is_valid():
+		continue_callback.call()
+
 func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable = Callable()) -> bool:
 	if attacker == null or defender == null:
 		return false
@@ -2566,13 +2601,11 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 	_begin_declared_combat(attacker, defender)
 	var attacker_controller := attacker.get_controller()
 	var defender_controller := defender.get_controller()
+	var damage_followups: Array[Callable] = []
 	var finish := func() -> void:
 		_notify_after_combat(attacker, defender)
 		_destroy_tokens_after_combat([attacker, defender])
-		_clear_combat_engagement_state(defender)
-		_temporary_combat_follower_damage_reversed = false
-		if continue_callback.is_valid():
-			continue_callback.call()
+		_finish_combat_cleanup(defender, damage_followups, continue_callback)
 	attacker.reveal_from_combat(self)
 	attacker.mark_combat_resilience_inferable()
 	defender.reveal_from_combat(self)
@@ -2589,6 +2622,7 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 		return true
 	if defender.has_method("on_defend") and not defender.abilities_suppressed():
 		defender.on_defend(self, attacker)
+	damage_followups.append_array(_get_combat_damage_followups([attacker], defender))
 	var attacker_str = attacker.get_effective_strength()
 
 	print("=== COMBAT: " + attacker.card_name + " (STR:" + str(attacker_str) + ") vs " + defender.card_name + " ===")
@@ -2729,13 +2763,11 @@ func resolve_united_front_combat(
 	var defender_controller := defender.get_controller()
 	var attack_damage_recipient := attacker_controller if _temporary_combat_follower_damage_reversed else defender_controller
 	var defense_damage_recipient := defender_controller if _temporary_combat_follower_damage_reversed else attacker_controller
+	var damage_followups: Array[Callable] = []
 	var finish := func() -> void:
 		_notify_after_united_front_combat(attacker, partner, defender)
 		_destroy_tokens_after_combat([primary, support, defender])
-		_clear_combat_engagement_state(defender)
-		_temporary_combat_follower_damage_reversed = false
-		if continue_callback.is_valid():
-			continue_callback.call()
+		_finish_combat_cleanup(defender, damage_followups, continue_callback)
 	for combatant in active_attackers:
 		combatant.reveal_from_combat(self)
 		combatant.mark_combat_resilience_inferable()
@@ -2745,6 +2777,7 @@ func resolve_united_front_combat(
 		_notify_attack_declared(combatant, defender)
 	if defender.has_method("on_defend") and not defender.abilities_suppressed():
 		defender.on_defend(self, primary)
+	damage_followups.append_array(_get_combat_damage_followups(active_attackers, defender))
 	var primary_strength := primary.get_effective_strength()
 	var support_strength := support.get_effective_strength()
 	var combined_strength := primary_strength + support_strength
@@ -2924,13 +2957,11 @@ func resolve_combat_with_continuation(
 	_begin_declared_combat(attacker, defender)
 	var attacker_controller := attacker.get_controller()
 	var defender_controller := defender.get_controller()
+	var damage_followups: Array[Callable] = []
 	var finish := func() -> void:
 		_notify_after_combat(attacker, defender)
 		_destroy_tokens_after_combat([attacker, defender])
-		_clear_combat_engagement_state(defender)
-		_temporary_combat_follower_damage_reversed = false
-		if continue_callback.is_valid():
-			continue_callback.call()
+		_finish_combat_cleanup(defender, damage_followups, continue_callback)
 	attacker.reveal_from_combat(self)
 	attacker.mark_combat_resilience_inferable()
 	defender.reveal_from_combat(self)
@@ -2950,6 +2981,7 @@ func resolve_combat_with_continuation(
 		var defense_damage_recipient := defender_controller if _temporary_combat_follower_damage_reversed else attacker_controller
 		if defender.has_method("on_defend") and not defender.abilities_suppressed():
 			defender.on_defend(self, attacker)
+		damage_followups.append_array(_get_combat_damage_followups([attacker], defender))
 		var attacker_str := attacker.get_effective_strength()
 		print("=== COMBAT: " + attacker.card_name + " (STR:" + str(attacker_str) + ") vs " + defender.card_name + " ===")
 		if defender.is_petrified() or defender.card_type == Card.CardType.STRUCTURE:
@@ -3097,6 +3129,7 @@ func _resolve_committed_combat_snapshot(
 	_committed_combat_snapshots.erase(snapshot_key)
 	if snapshot.is_empty():
 		return false
+	var damage_followups := _get_combat_damage_followups([attacker], defender)
 	var attacker_controller: Player = snapshot.get("attacker_controller", null)
 	var defender_controller: Player = snapshot.get("defender_controller", null)
 	var attack_damage_recipient := attacker_controller if _temporary_combat_follower_damage_reversed else defender_controller
@@ -3108,10 +3141,7 @@ func _resolve_committed_combat_snapshot(
 	var finish := func() -> void:
 		_notify_after_combat(attacker, defender)
 		_destroy_tokens_after_combat([attacker, defender])
-		_clear_combat_engagement_state(defender)
-		_temporary_combat_follower_damage_reversed = false
-		if continue_callback.is_valid():
-			continue_callback.call()
+		_finish_combat_cleanup(defender, damage_followups, continue_callback)
 	var kill_if_present := func(killer: Card, victim: Card, next: Callable) -> void:
 		if victim == null or victim.current_zone == null or not victim.current_zone.is_board_zone():
 			next.call()

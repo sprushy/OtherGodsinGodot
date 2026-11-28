@@ -876,8 +876,8 @@ static func build_keywords_panel(keywords: Array[String]) -> Control:
 static func _build_board_creature_stats_text(card: Card) -> String:
 	var stat_parts: Array[String] = []
 	for stat_info in [
-		["STR", card.get_effective_strength(), card.strength],
-		["RES", card.get_effective_resilience(), card.resilience],
+		["STR", card.get_effective_strength(), card.get_base_strength()],
+		["RES", card.get_effective_resilience(), card.get_base_resilience()],
 		["SPD", card.get_effective_speed(), card.speed]
 	]:
 		var label_text = stat_info[0] + ":" + str(stat_info[1])

@@ -83,8 +83,8 @@ func create_eidolon(creature: Card) -> CreatureCard:
 	eidolon.mana_cost = creature.mana_cost
 	eidolon.sacrifice_cost = creature.sacrifice_cost
 	eidolon.can_be_used_for_creature_sacrifice = creature.can_be_used_for_creature_sacrifice
-	eidolon.strength = creature.strength
-	eidolon.resilience = creature.resilience
+	eidolon.strength = creature.get_base_strength()
+	eidolon.resilience = creature.get_base_resilience()
 	eidolon.speed = creature.speed
 	eidolon.art_path = creature.art_path
 	eidolon.artist = creature.artist

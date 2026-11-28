@@ -2110,6 +2110,10 @@ func _set_collection_card_overlay_state(root: Control, hovered: bool) -> void:
 		_fade_illegal_card_hover_state(root, hovered)
 
 func _fade_illegal_card_hover_state(root: Control, hovered: bool) -> void:
+	if root.has_meta("illegal_hover_tween"):
+		var previous_tween := root.get_meta("illegal_hover_tween") as Tween
+		previous_tween.kill()
+		root.remove_meta("illegal_hover_tween")
 	var overlay_alpha := 1.0 if hovered else 0.0
 	var body_alpha := 0.55 if hovered else 1.0
 	var targets: Array[CanvasItem] = []
@@ -2122,10 +2126,7 @@ func _fade_illegal_card_hover_state(root: Control, hovered: bool) -> void:
 	if targets.is_empty() and not fade_body:
 		return
 
-	var previous_tween: Variant = root.get_meta("illegal_hover_tween", null)
-	if previous_tween is Tween:
-		(previous_tween as Tween).kill()
-	var tween := create_tween()
+	var tween := root.create_tween()
 	tween.set_parallel(true)
 	for target in targets:
 		tween.tween_property(target, "modulate:a", overlay_alpha, ILLEGAL_CARD_FADE_DURATION)
