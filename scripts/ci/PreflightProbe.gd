@@ -106,6 +106,7 @@ func run() -> bool:
 	_check_bot_power_followthrough(failures)
 	_check_bot_follower_valuation(failures)
 	_check_bot_summon_and_intercept(failures)
+	_check_bot_stone_monkey_defensive_summon(failures)
 	_check_bot_berserker_rage_combo(failures)
 	_check_bot_interception_forecasts(failures)
 	_check_bot_prepare_and_reflect(failures)
@@ -117,6 +118,7 @@ func run() -> bool:
 	_check_bot_doorway_grave_denial(failures)
 	_check_bot_fenrir_summon(failures)
 	_check_bot_fenrir_creature_lethal(failures)
+	_check_bot_frontline_attack_with_hidden_defender(failures)
 	_check_bot_wolf_master(failures)
 	_check_bot_main_phase_combat_order(failures)
 	_check_bot_turn_line_projection(failures)
@@ -2586,6 +2588,58 @@ func _check_bot_summon_and_intercept(failures: PackedStringArray) -> void:
 		failures.append("Bot chose a losing interception that still allowed lethal follower damage")
 	bot.detach()
 
+func _check_bot_stone_monkey_defensive_summon(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 5
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = 5
+	opponent.mana = 5
+	var tez := TezcatlipocaTheSmokingMirror.new()
+	tez.card_owner = player
+	player.god_zone.add_card(tez)
+	var monkey := StoneMonkey.new()
+	var thiazi := Thiazi.new()
+	var nagual := Nagual.new()
+	for recruit: Card in [thiazi, nagual, monkey]:
+		recruit.card_owner = player
+		player.hand_zone.add_card(recruit)
+	for i in range(3):
+		var attacker := CreatureCard.new()
+		attacker.card_owner = opponent
+		attacker.strength = 30
+		attacker.speed = 3
+		attacker.card_types = ["Demon"]
+		attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+		opponent.frontline_zones[i].add_card(attacker)
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var zone := player.frontline_zones[0]
+	var danger := bot._forecast_incoming_follower_loss()
+	var defense := {"summon": monkey, "zone": zone, "stance": monkey, "defensive": true}
+	if danger <= 30 or bot._forecast_incoming_follower_loss(defense) != 0:
+		failures.append("Bot did not forecast Stone Monkey intercepting repeated attacks with Stone Skin")
+	if bot._forecast_incoming_follower_loss(defense.merged({"defensive": false}, true)) <= 0:
+		failures.append("Bot assumed Aggressive Stone Monkey also prevents all follower damage")
+	var command: Dictionary = bot._plan_creature_summon(danger).get("command", {})
+	if command.get("card_uid") != monkey.uid or command.get("mode") != Card.CreatureMode.DEFENSIVE or command.get("stealth", true):
+		failures.append("Tez bot did not prefer face-up Defensive Stone Monkey over Thiazi and Nagual under pressure")
+	var asag := AsagTheDestroyer.new()
+	asag.card_owner = opponent
+	opponent.reserve_zones[0].add_card(asag)
+	if bot._forecast_incoming_follower_loss(defense) <= 0:
+		failures.append("Bot assumed Stone Skin protects a projected summon from Class Rend")
+	opponent.reserve_zones[0].remove_card(asag)
+	if not bot._take_main_phase_action() or monkey.current_zone not in player.frontline_zones + player.reserve_zones \
+			or monkey.creature_mode != Card.CreatureMode.DEFENSIVE or monkey.is_face_down:
+		failures.append("Tez bot did not deploy face-up Defensive Stone Monkey through its main phase")
+	bot.detach()
+
 func _check_bot_berserker_rage_combo(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
@@ -3345,19 +3399,52 @@ func _check_bot_fenrir_creature_lethal(failures: PackedStringArray) -> void:
 		if fenrir.get_effective_strength() != 46 or fenrir.get_effective_resilience() != 46 \
 				or prey.current_zone != opponent.graveyard_zone or not bool(attack.get("lethal", false)):
 			failures.append("Fenrir's resolved Devour did not yield the projected creature-target lethal")
-		# The same hidden reply must still veto an ordinary, non-lethal swing.
+		# The reserve defender can cover Followers, so the bot must still account for it.
 		opponent.followers = 200
 		var saw_nonlethal_candidate := false
 		for candidate: Dictionary in bot._get_combat_candidates():
-			if candidate["target"] != garm:
+			if candidate["target"] != opponent:
 				continue
 			saw_nonlethal_candidate = true
-			if not bot._project_attack(candidate).is_empty():
+			if not candidate["replies"].has(hidden) or not bot._project_attack(candidate).is_empty():
 				failures.append("Bot treated a hidden interceptor as harmless for a non-lethal attack")
 			break
 		if not saw_nonlethal_candidate:
-			failures.append("Bot did not project Fenrir's non-lethal attack on Garm")
+			failures.append("Bot did not project Fenrir's non-lethal attack on Followers")
 	bot.detach()
+
+func _check_bot_frontline_attack_with_hidden_defender(failures: PackedStringArray) -> void:
+	for attacker: Card in [ThorActive.new(), PaiLongAutumnKing.new()]:
+		var game := _new_fixture_game()
+		var player := _new_fixture_player()
+		var opponent := _new_fixture_player()
+		game.players.assign([player, opponent])
+		game.current_player = player
+		game.other_player = opponent
+		game.turn_number = 6
+		game._upkeep_resolved_turn = game.turn_number
+		attacker.card_owner = player
+		attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+		player.frontline_zones[0].add_card(attacker)
+		var soldier := SoldierOfTheBlackEmperor.new()
+		soldier.card_owner = opponent
+		soldier.creature_mode = Card.CreatureMode.AGGRESSIVE
+		opponent.frontline_zones[0].add_card(soldier)
+		var hidden := SulakTheUnclean.new()
+		hidden.card_owner = opponent
+		hidden.creature_mode = Card.CreatureMode.DEFENSIVE
+		hidden.is_face_down = true
+		hidden.is_stealth = true
+		opponent.reserve_zones[0].add_card(hidden)
+		var manager := _new_fixture_match(game)
+		var bot := _new_fixture_bot()
+		bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+		if bot._take_main_phase_action():
+			for _step in range(8):
+				manager.advance_priority()
+		if soldier.current_zone != opponent.graveyard_zone:
+			failures.append("Bot skipped %s's winning attack on a frontline Soldier because of an unrelated hidden defender" % attacker.card_name)
+		bot.detach()
 
 func _check_bot_wolf_master(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()

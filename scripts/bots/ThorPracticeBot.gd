@@ -1824,17 +1824,19 @@ func _stance_casualty_savings(creature: Card, mode: Card.CreatureMode) -> int:
 	return _estimate_targeted_casualty_cost(creature, creature, {}) \
 		- _estimate_targeted_casualty_cost(creature, creature, {}, mode)
 
-# Mirror of the casualty skip in _add_combat_casualty: true when this
-# attacker's combat destruction cannot actually take the creature off the
-# board (Stone Skin's self replacement, a combat ward, or a destruction
-# guard).
-func _survives_combat_destruction_by(attacker: Card, creature: Card) -> bool:
+func _survives_combat_destruction_by(attacker: Card, creature: Card, projected_creature: Card = null) -> bool:
 	if CardStrategy.destruction_guard(creature) or game_manager.is_warded_from_combat_destruction(creature, attacker):
 		return true
 	if attacker.can_destroy_combat_protected_creatures(creature):
 		return false
-	var replacement: Zone = creature.get_self_graveyard_replacement_zone(game_manager, true, true, false) if creature is BaseCard else null
-	return replacement != null and replacement == creature.current_zone
+	# Stone Skin checks the creature's zone. Use its projected board form to
+	# evaluate the replacement while keeping the original card in combat results.
+	var field_creature := projected_creature if projected_creature != null else creature
+	if not field_creature is BaseCard:
+		return false
+	var replacement: Zone = field_creature.get_self_graveyard_replacement_zone(game_manager, true, true, false)
+	return replacement != null and replacement == field_creature.current_zone and not creature.abilities_suppressed_by_effects() \
+		and not game_manager._should_class_rend(attacker, field_creature) and not game_manager._is_watchbeast_active()
 
 # A creature the visible enemy cannot remove from combat but can beat in an
 # aggressive fight is a repeatable follower farm while it stays aggressive:
@@ -3043,7 +3045,7 @@ func _estimate_projected_summon_casualty_cost(
 		action.type = CardAction.Type.ATTACK
 		action.attacker = attacker
 		action.target = creature
-		var result := _estimate_raw_attack_economy(action, stats, target.creature_mode)
+		var result := _estimate_raw_attack_economy(action, stats, target.creature_mode, target)
 		if creature not in result.get("casualties", []):
 			continue
 		var loss := _score_projected_summon_attack_loss(result)
@@ -3555,7 +3557,9 @@ func _estimate_defensive_summon_value(card: Card, zone: Zone, stealth: bool = fa
 				action.interceptor = existing
 				best_existing_score = maxi(best_existing_score, _score_attack_economy(_estimate_projected_attack_economy(action, stats)))
 			action.interceptor = card
-			var result := _estimate_projected_attack_economy(action, stats, true, Card.CreatureMode.DEFENSIVE, stealth)
+			var result := _estimate_projected_attack_economy(
+				action, stats, true, Card.CreatureMode.DEFENSIVE, stealth, false, interceptor
+			)
 			# The opponent can decline a losing attack. Credit what the
 			# interceptor saves, without assuming the attacker takes the loss.
 			best_gain = maxi(best_gain, mini(0, _score_attack_economy(result)) - mini(0, best_existing_score))
@@ -7152,7 +7156,10 @@ func _forecast_opponent_turn(change: Dictionary, this_turn: bool, recruits: Dict
 			action.target = target
 			var target_stance := target as Card if target in summons else stance
 			var target_defensive: bool = (defensive and target == stance) or (defensive_summons and target in summons) or target in defensive_recruits
-			var replies := {target: _forecast_incoming_combat(action, target_stance, target_defensive, summon_stealth and target == summon, removed, stats)}
+			var replies := {target: _forecast_incoming_combat(
+				action, target_stance, target_defensive, summon_stealth and target == summon,
+				removed, stats, summoned_forms.get(target)
+			)}
 			for interceptor in defenders:
 				if interceptor == target or interceptor in removed or interceptor in sleeping \
 						or _status_persists_to_next_turn(interceptor, "cannot_intercept", removed):
@@ -7174,7 +7181,10 @@ func _forecast_opponent_turn(change: Dictionary, this_turn: bool, recruits: Dict
 					action.interceptor = interceptor
 					var interceptor_stance := interceptor if interceptor in summons else stance
 					var interceptor_defensive := (defensive and interceptor == stance) or (defensive_summons and interceptor in summons) or interceptor in defensive_recruits
-					intercepted_outcomes[interceptor] = _forecast_incoming_combat(action, interceptor_stance, interceptor_defensive, summon_stealth and interceptor == summon, removed, stats)
+					intercepted_outcomes[interceptor] = _forecast_incoming_combat(
+						action, interceptor_stance, interceptor_defensive, summon_stealth and interceptor == summon,
+						removed, stats, summoned_forms.get(interceptor)
+					)
 				replies[interceptor] = intercepted_outcomes[interceptor]
 			attack_lines.append({"attacker": attacker, "target": target, "replies": replies, "barriers": barriers, "cost": cost})
 	var exposure := 0 if this_turn else _aphrodite_exposure_pulse(removed)
@@ -7410,12 +7420,15 @@ func _status_persists_to_next_turn(card: Card, status_name: String, removed: Arr
 			return true
 	return false
 
-func _forecast_incoming_combat(action: CardAction, stance: Card, defensive: bool, projected_stealth: bool, removed: Array, stats: Dictionary = {}) -> Dictionary:
+func _forecast_incoming_combat(
+	action: CardAction, stance: Card, defensive: bool, projected_stealth: bool,
+	removed: Array, stats: Dictionary = {}, projected_defender: Card = null
+) -> Dictionary:
 	var defender := _get_attack_defender_card(action)
 	var mode := -1
 	if defender != null and defender == stance:
 		mode = Card.CreatureMode.DEFENSIVE if defensive else Card.CreatureMode.AGGRESSIVE
-	var result := _estimate_raw_attack_economy(action, stats, mode)
+	var result := _estimate_raw_attack_economy(action, stats, mode, projected_defender)
 	if defender is Askelladen and _can_askelladen_retreat(defender, action.attacker, stats):
 		return {"damage": 0, "casualties": [defender, action.attacker]}
 	var damage := _forecast_raw_follower_damage(action, result, defender, "bot")
@@ -7495,6 +7508,7 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 	elif modified_card != null:
 		stats[modified_card] = Vector3i(0, 0, speed_delta)
 	var structures := game_manager._get_active_structures()
+	var opposing_creatures := _get_board_creatures(opponent)
 	for target in targets:
 		if target is Card:
 			if not projected_summon and (attacker_form.current_zone == null or not attacker_form.current_zone.is_board_zone() \
@@ -7517,18 +7531,22 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 		action.target = target
 		var base := _estimate_projected_attack_economy(action, stats)
 		var replies := {}
-		var interceptors := match_manager._get_possible_interceptors(attacker_form, target, attack_speed)
-		for interceptor in interceptors:
-			if CardStrategy.visible(self, interceptor):
-				action.interceptor = interceptor
-				replies[interceptor] = _estimate_projected_attack_economy(action, stats)
-			else:
-				replies[interceptor] = {}
+		var interceptors: Array[Card] = []
+		if not attacker_form.prevents_interception():
+			for defender in opposing_creatures:
+				if CardStrategy.visible(self, defender):
+					if match_manager._can_intercept(defender, attacker_form, target, null, 0, attack_speed):
+						interceptors.append(defender)
+						action.interceptor = defender
+						replies[defender] = _estimate_projected_attack_economy(action, stats)
+				elif defender != target and not defender.is_sleeping and not defender.has_status_effect("cannot_intercept"):
+					# Reach is inactive face-down. Use the public rows and stance, leaving hidden Speed unknown.
+					var minimum_distance := 2 if defender.creature_mode == Card.CreatureMode.AGGRESSIVE else 1
+					if match_manager._get_intercept_row_distance(defender, target) >= minimum_distance:
+						replies[defender] = {}
 		# A prepared response can fire against the original target or the chosen interceptor.
 		action.attacker = attacker_form
 		for defender: Card in [null] + interceptors:
-			if defender != null and not CardStrategy.visible(self, defender):
-				continue
 			action.interceptor = defender
 			for response in _get_known_attack_response_cards(action):
 				if response in replies:
@@ -7536,10 +7554,6 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 				var result := _estimate_known_attack_response(response, action, attacker)
 				if not result.is_empty():
 					replies[response] = result
-		if not attacker_form.prevents_interception():
-			for hidden in _get_board_creatures(opponent):
-				if not CardStrategy.visible(self, hidden) and not hidden.has_status_effect("cannot_intercept") and not hidden.is_sleeping:
-					replies[hidden] = {}
 		candidates.append({
 			"attacker": attacker, "partner": partner, "target": target, "base": base, "replies": replies,
 			"barriers": barriers, "speed": attack_speed,
@@ -10892,8 +10906,11 @@ func _estimate_attack_economy(action: CardAction, modified_card: Card, str_delta
 	var stats := {} if modified_card == null else {modified_card: Vector3i(str_delta, res_delta, speed_delta)}
 	return _estimate_projected_attack_economy(action, stats, include_retreat, projected_defender_mode, projected_defender_stealth)
 
-func _estimate_projected_attack_economy(action: CardAction, stats: Dictionary, include_retreat: bool = true, projected_defender_mode: int = -1, projected_defender_stealth: bool = false, reverse_follower_damage: bool = false) -> Dictionary:
-	var result := _estimate_raw_attack_economy(action, stats, projected_defender_mode)
+func _estimate_projected_attack_economy(
+	action: CardAction, stats: Dictionary, include_retreat: bool = true, projected_defender_mode: int = -1,
+	projected_defender_stealth: bool = false, reverse_follower_damage: bool = false, projected_defender: Card = null
+) -> Dictionary:
+	var result := _estimate_raw_attack_economy(action, stats, projected_defender_mode, projected_defender)
 	var attack_halvings := 0
 	var defense_halvings := 0
 	var defender := _get_attack_defender_card(action)
@@ -11365,7 +11382,7 @@ func _estimate_retreat_economy(action: CardAction, fight: Dictionary, stats: Dic
 			result = retreat
 	return result
 
-func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, projected_defender_mode: int = -1) -> Dictionary:
+func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, projected_defender_mode: int = -1, projected_defender: Card = null) -> Dictionary:
 	var result := {
 		"casualties": [],
 		"bot_cards_lost": 0,
@@ -11414,7 +11431,7 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 		return result
 	if defender.is_petrified() or defender.card_type == Card.CardType.STRUCTURE:
 		if attacker_strength > defender.get_effective_resilience(defender_stats.y):
-			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards)
+			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
 		return result
 	if defender.card_type != Card.CardType.CREATURE:
 		return result
@@ -11424,7 +11441,7 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 	if defender_mode == Card.CreatureMode.AGGRESSIVE:
 		var defender_strength := _get_vision_adjusted_strength(defender, defender_stats.x, attacker)
 		if attacker_strength > defender_strength:
-			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards)
+			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
 			var defender_damage_strength := game_manager._get_giants_disdain_damage_stat(defender, attackers, defender_strength)
 			_add_follower_loss_to_economy(result, defender.get_controller(), attacker_strength - defender_damage_strength, damage_source)
 		elif defender_strength > attacker_strength:
@@ -11436,14 +11453,14 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 		else:
 			_add_combat_casualty(result, defender, attacker, her_attack, projected_guards)
 			_add_combat_casualty(result, defender, partner, her_attack, projected_guards)
-			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards)
+			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
 		return result
 
 	var attack_strength_vs_defense := _get_vision_adjusted_strength_vs_defense(attacker, attacker_stats.x, defender)
 	attack_strength_vs_defense += _get_vision_adjusted_strength_vs_defense(partner, partner_stats.x, defender)
 	var defender_resilience := defender.get_effective_resilience(defender_stats.y)
 	if attack_strength_vs_defense > defender_resilience:
-		_add_combat_casualty(result, attacker, defender, her_attack, projected_guards)
+		_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
 	else:
 		if attack_strength_vs_defense < defender_resilience:
 			_add_follower_loss_to_economy(result, acting_player, defender_resilience - attack_strength_vs_defense)
@@ -11465,15 +11482,11 @@ func _add_combat_casualty(
 	killer: Card,
 	victim: Card,
 	her_attack: bool = false,
-	projected_guards: Array = []
+	projected_guards: Array = [],
+	projected_victim: Card = null
 ) -> void:
-	if victim == null or victim in projected_guards or CardStrategy.destruction_guard(victim) \
-			or game_manager.is_warded_from_combat_destruction(victim, killer):
+	if victim == null or victim in projected_guards or _survives_combat_destruction_by(killer, victim, projected_victim):
 		return
-	if not killer.can_destroy_combat_protected_creatures(victim):
-		var replacement: Zone = victim.get_self_graveyard_replacement_zone(game_manager, true, true, false) if victim is BaseCard else null
-		if replacement != null and replacement == victim.current_zone:
-			return
 	if killer.get_controller() == bot_player and victim.get_controller() == opponent \
 			and victim.card_type == Card.CardType.CREATURE and not victim.is_petrified():
 		result["enemy_creature_destroyed"] = true
