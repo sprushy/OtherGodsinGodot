@@ -13,20 +13,20 @@ const EARLY_QUARANTINE_WIN_RATE_DENOMINATOR := 20
 # A quarantined bot can leave weak matchmaking once it has recovered to a
 # 60% win rate over at least three matches. Draws count as matches, not wins.
 const QUARANTINE_RELEASE_MIN_GAMES := 3
-const QUARANTINE_RULES_VERSION := 1
+const QUARANTINE_RULES_VERSION := 2
 const QUARANTINE_RELEASE_WIN_RATE_NUMERATOR := 3
 const QUARANTINE_RELEASE_WIN_RATE_DENOMINATOR := 5
 # Self-play pairings spend 25% of matches on exploration instead of always
 # using the rating-weighted pair.
 const EXPLORATION_CHANCE := 0.25
 const DECK_NAME_KEY_PREFIX := "D|"
-const ASSIGNED_NAMES_VERSION := 2
+const ASSIGNED_NAMES_VERSION := 3
 # Bumped when the star math changes so saved per-format pools full-replay
 # instead of resuming from records computed under the old rules.
 const STAR_RULES_VERSION := 3
 # How many of the worst bots per god are kept as quarantined bad bots for
 # forced matchmaking (Iron III and post-loss Iron/Bronze pairing).
-const QUARANTINED_PER_GOD := 1
+const QUARANTINED_PER_GOD := 7
 # Opponents are drawn from the target league and the leagues directly above and
 # below it (e.g. Iron, Bronze, or Silver for a Bronze player). When the band has
 # no candidates, pairing falls back to the closest available league.
@@ -147,9 +147,7 @@ const NAME_POOLS := {
 }
 const DEFAULT_NAMES := ["Bloodaxe", "Moon", "Iron Crown", "Ember", "Oathkeeper", "Nightfall", "Stormcall", "Northwind"]
 const NAME_EPITHETS := [
-	"of the First Dawn", "of the Hidden Road", "of the Long Winter", "of the Silver Oath",
-	"of the Far Shore", "of the Quiet Flame", "of the Last Star", "of the Deep Rune",
-	"of the Red Horizon", "of the Hollow Crown", "of the High Branch", "of the Still Sea",
+	"of iron",
 ]
 
 var _by_god: Dictionary = {}
@@ -1102,6 +1100,7 @@ func load_state(path: String) -> bool:
 	if int(loaded.get("quarantine_rules_version", 0)) < QUARANTINE_RULES_VERSION:
 		_recheck_saved_quarantine()
 	_audit_active_lists()
+	_trim_quarantined_lists()
 	return true
 
 func _recheck_saved_quarantine() -> void:
@@ -1166,6 +1165,27 @@ func _audit_active_lists() -> void:
 			active_lists.append(challenger)
 		for list in active_lists:
 			_audit_active_list(list)
+
+func _trim_quarantined_lists() -> void:
+	for god_name in _by_god:
+		var pool: Dictionary = _by_god[god_name]
+		var qlists: Array = (pool.get("quarantined_lists", []) as Array).duplicate()
+		if qlists.size() <= QUARANTINED_PER_GOD:
+			continue
+		var kept_ids := {}
+		var kept: Array = []
+		for i in range(mini(qlists.size(), QUARANTINED_PER_GOD)):
+			kept.append(qlists[i])
+			kept_ids[str(qlists[i].get("list_id", ""))] = true
+		pool["quarantined_lists"] = kept
+		var qids: Array = []
+		for id in pool.get("quarantined_ids", []):
+			if kept_ids.has(str(id)):
+				qids.append(id)
+		pool["quarantined_ids"] = qids
+		if not kept_ids.has(str(pool.get("quarantined_id", ""))):
+			pool["quarantined_id"] = ""
+		_state_changed = true
 
 func _audit_active_list(list: Dictionary) -> void:
 	if not _deck_auditor.is_valid() or list.is_empty() or bool(list.get("is_community_bot", false)):
@@ -1441,11 +1461,16 @@ func _hold_retired_list(pool: Dictionary, list: Dictionary) -> void:
 	var list_id := str(list.get("list_id", ""))
 	if list_id.is_empty():
 		return
+	var qlists: Array = pool.get("quarantined_lists", []).duplicate()
+	# Keep only the configured number of quarantined bots per god; archive the
+	# rest instead of holding them in weak matchmaking.
+	if qlists.size() >= QUARANTINED_PER_GOD and not qlists.any(func(held): return str(held.get("list_id", "")) == list_id):
+		_archive_list(pool, list)
+		return
 	var qids: Array = pool.get("quarantined_ids", []).duplicate()
 	if not (list_id in qids):
 		qids.append(list_id)
 		pool["quarantined_ids"] = qids
-	var qlists: Array = pool.get("quarantined_lists", []).duplicate()
 	var already_held := false
 	for held in qlists:
 		if str(held.get("list_id", "")) == list_id:
