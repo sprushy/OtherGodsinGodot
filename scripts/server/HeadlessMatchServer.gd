@@ -78,6 +78,7 @@ func _process(delta: float) -> void:
 				_shutdown_abandoned_match("Lobby supervisor exited.")
 				return
 			_write_status_file()
+			_send_volunteer_spectate_bounce()
 	_shutdown_if_match_was_abandoned()
 	_ranked_clock_check_elapsed += delta
 	if _ranked_clock_check_elapsed >= _RANKED_CLOCK_CHECK_INTERVAL_SECONDS:
@@ -234,10 +235,21 @@ func start_from_config(config: Dictionary) -> Error:
 	game_event_broadcaster = headless_match_host.game_event_broadcaster
 
 	_write_status_file(MatchSessionScript.STATUS_ACTIVE)
+	_send_volunteer_spectate_bounce()
 	startup_succeeded.emit(match_session.match_id, match_session.match_port)
 	if match_session.all_players_connected():
 		call_deferred("maybe_start_match_if_ready")
 	return OK
+
+func _send_volunteer_spectate_bounce() -> void:
+	if network_manager == null or match_session == null or match_session.volunteer_spectate_reflector_port <= 0:
+		return
+	network_manager.send_punch_bounce(
+		match_session.volunteer_spectate_reflector_ip,
+		match_session.volunteer_spectate_reflector_port,
+		match_session.match_id,
+		"host"
+	)
 
 func has_started_match() -> bool:
 	return _match_started

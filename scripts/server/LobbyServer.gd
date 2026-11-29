@@ -4077,8 +4077,10 @@ func _observe_room_for_session(session_id: String, room_id: String) -> void:
 	if _local_bot_matches_by_id.has(match_id):
 		_observe_local_bot_match(session_id, match_id)
 		return
-	if match_supervisor == null:
-		_send_error_to_session(session_id, "Match supervisor is unavailable.")
+	var tournament_work: Dictionary = _tournament_bot_work_by_room_id.get(normalized_room_id, {})
+	var volunteer_job_id := str(tournament_work.get("job_id", ""))
+	if not volunteer_job_id.is_empty() and str(tournament_work.get("result_match_id", "")) == match_id:
+		_observe_local_bot_match(session_id, volunteer_job_id)
 		return
 	var match_session = match_supervisor.get_match(match_id)
 	if match_session == null:
@@ -4113,18 +4115,29 @@ func _observe_room_for_session(session_id: String, room_id: String) -> void:
 			return
 	_send_to_session(session_id, LobbyProtocolScript.MATCH_ASSIGNED, match_session.to_spectator_match_info(session_id))
 
-## Broker a spectator into a client-side bot challenge: hand the challenger's
-## client the spectator's token and visibility, then point the spectator at
-## the challenger's spectate endpoint.
+func _get_client_hosted_spectate_entry(match_id: String) -> Dictionary:
+	var job: Dictionary = _client_bot_jobs.get(match_id, {})
+	var tournament_match: Dictionary = job.get("tournament_match", {})
+	if not tournament_match.is_empty():
+		var work: Dictionary = _tournament_bot_work_by_room_id.get(str(tournament_match.get("room_id", "")), {})
+		if str(work.get("job_id", "")) == match_id:
+			return work
+	return _local_bot_matches_by_id.get(match_id, {})
+
+func _get_spectate_host_session(entry: Dictionary) -> String:
+	return str(entry.get("volunteer_session_id", entry.get("human_session_id", "")))
+
+## Broker spectator credentials and reachability for a client-hosted bot match.
 func _observe_local_bot_match(session_id: String, match_id: String) -> void:
-	var entry_variant = _local_bot_matches_by_id.get(match_id, null)
-	if entry_variant == null or not (entry_variant is Dictionary):
+	var entry := _get_client_hosted_spectate_entry(match_id)
+	if entry.is_empty():
 		_send_error_to_session(session_id, "That match is no longer available.")
 		return
-	var entry: Dictionary = entry_variant
+	var host_session_id := _get_spectate_host_session(entry)
+	var is_tournament_worker := entry.has("volunteer_session_id")
 	_spectate_breadcrumb("observe_requested", {
 		"observer": session_id, "match": match_id,
-		"host": str(entry.get("human_session_id", "")),
+		"host": host_session_id,
 	})
 	var via_punch := bool(entry.get("spectate_via_punch", false))
 	var relay_enabled := bool(entry.get("spectate_relay_enabled", false))
@@ -4141,7 +4154,9 @@ func _observe_local_bot_match(session_id: String, match_id: String) -> void:
 			spectate_ip = PunchReflectorScript.normalize_ip(str(host_bounce.get("ip", spectate_ip)))
 			spectate_port = int(host_bounce.get("port", spectate_port))
 	if spectate_ip.is_empty() or spectate_port <= 0:
-		_send_error_to_session(session_id, "That bot challenge can't be watched live from the host's network.")
+		var error := "The volunteer's spectator connection is not available yet." if is_tournament_worker \
+			else "That bot challenge can't be watched live from the host's network."
+		_send_error_to_session(session_id, error)
 		return
 	var human_session_id := str(entry.get("human_session_id", ""))
 	var bot_session_id := str(entry.get("bot_session_id", ""))
@@ -4149,11 +4164,12 @@ func _observe_local_bot_match(session_id: String, match_id: String) -> void:
 		_send_error_to_session(session_id, "You are playing in this match.")
 		return
 	var player_session_ids: Array[String] = [human_session_id, bot_session_id]
+	if is_tournament_worker:
+		player_session_ids.assign(entry.get("player_session_ids", []))
 	var visible_player_indices := _get_friend_visible_player_indices(session_id, player_session_ids)
-	# The bot has no private hand, so its cards are always fair game to watch.
-	var bot_index := player_session_ids.find(bot_session_id)
-	if bot_index >= 0 and not visible_player_indices.has(bot_index):
-		visible_player_indices.append(bot_index)
+	for player_index in range(player_session_ids.size()):
+		if _is_server_bot_session(player_session_ids[player_index]) and player_index not in visible_player_indices:
+			visible_player_indices.append(player_index)
 	visible_player_indices.sort()
 	var observer_match_token := _generate_spectator_token()
 	var spectator_tokens: Dictionary = entry.get("spectator_match_tokens_by_session", {})
@@ -4163,16 +4179,16 @@ func _observe_local_bot_match(session_id: String, match_id: String) -> void:
 	entry["spectator_match_tokens_by_session"] = spectator_tokens
 	_punch_ready_last_msec_by_key.erase("%s|%s" % [match_id, session_id])
 	_spectate_breadcrumb("host_approval_requested", {
-		"observer": session_id, "match": match_id, "host": human_session_id,
+		"observer": session_id, "match": match_id, "host": host_session_id,
 	})
 
 	var approved := await _push_spectator_approval_to_host(
-		match_id, human_session_id, session_id, observer_match_token, visible_player_indices)
+		match_id, host_session_id, session_id, observer_match_token, visible_player_indices)
 	_spectate_breadcrumb("host_approval_result", {
 		"observer": session_id, "match": match_id, "approved": str(approved),
 	})
-	if not approved:
-		_send_error_to_session(session_id, "That bot challenge is not accepting spectators right now.")
+	if not approved or _get_client_hosted_spectate_entry(match_id).is_empty():
+		_send_error_to_session(session_id, "That bot match is not accepting spectators right now.")
 		return
 	# Arm the public UDP relay for cross-NAT spectators. The reflector only
 	# forwards packets for sessions the lobby approved, and only between the
@@ -4197,14 +4213,12 @@ func _observe_local_bot_match(session_id: String, match_id: String) -> void:
 		var identity: Dictionary = (identities as Dictionary).get(player_session_id, {})
 		player_names.append(str(identity.get("player_name", identity.get("username", "Player"))))
 		rank_badges.append(identity.get("rank_badge", {}))
-	var bot_submission: Dictionary = (entry.get("decks_by_session", {}) as Dictionary).get(bot_session_id, {})
-	if not (bot_submission is Dictionary):
-		bot_submission = {}
 	# Build bot_player_stars as an array (human=-1, bot=stars) to match the
 	# shape CombatMockGame expects, instead of a single int.
 	var spectator_bot_stars: Array = []
 	for psid in player_session_ids:
 		if _is_server_bot_session(str(psid)):
+			var bot_submission: Dictionary = (entry.get("decks_by_session", {}) as Dictionary).get(psid, {})
 			spectator_bot_stars.append(int(bot_submission.get("bot_stars", 0)))
 		else:
 			spectator_bot_stars.append(-1)
@@ -4228,7 +4242,10 @@ func _observe_local_bot_match(session_id: String, match_id: String) -> void:
 		"rank_badges": rank_badges,
 		"bot_player_stars": spectator_bot_stars,
 		"has_bot": true,
-		"is_bot_self_play": false,
+		"is_bot_self_play": is_tournament_worker,
+		"tournament_id": str(entry.get("tournament_id", "")),
+		"tournament_match_key": str(entry.get("tournament_match_key", "")),
+		"tournament_round_label": str(entry.get("tournament_round_label", "")),
 		"status": "active",
 		"server_mode": "in_process_host",
 		"is_ranked": bool(entry.get("is_ranked", false)),
@@ -4304,11 +4321,8 @@ func _handle_match_spectator_ack(peer_id: int, payload: Dictionary) -> void:
 	var observer_session_id := str(payload.get("observer_session_id", "")).strip_edges()
 	if match_id.is_empty() or observer_session_id.is_empty():
 		return
-	var entry_variant = _local_bot_matches_by_id.get(match_id, null)
-	if entry_variant == null or not (entry_variant is Dictionary):
-		return
-	var entry: Dictionary = entry_variant
-	if str(entry.get("human_session_id", "")) != session_id:
+	var entry := _get_client_hosted_spectate_entry(match_id)
+	if entry.is_empty() or _get_spectate_host_session(entry) != session_id:
 		return
 	var spectator_tokens = entry.get("spectator_match_tokens_by_session", {})
 	if not (spectator_tokens is Dictionary) or not (spectator_tokens as Dictionary).has(observer_session_id):
@@ -4321,11 +4335,8 @@ func _handle_local_bot_match_spectate_info(peer_id: int, payload: Dictionary) ->
 		return
 	var session_id := str(session.get("session_id", ""))
 	var match_id := str(payload.get("match_id", "")).strip_edges()
-	var entry_variant = _local_bot_matches_by_id.get(match_id, null)
-	if entry_variant == null or not (entry_variant is Dictionary):
-		return
-	var entry: Dictionary = entry_variant
-	if str(entry.get("human_session_id", "")) != session_id:
+	var entry := _get_client_hosted_spectate_entry(match_id)
+	if entry.is_empty() or _get_spectate_host_session(entry) != session_id:
 		return
 	var viable := bool(payload.get("viable", false))
 	var spectate_ip := str(payload.get("spectate_ip", "")).strip_edges()
@@ -4383,10 +4394,9 @@ func _handle_local_bot_match_punch_ready(peer_id: int, payload: Dictionary) -> v
 		return
 	var session_id := str(session.get("session_id", ""))
 	var match_id := str(payload.get("match_id", "")).strip_edges()
-	var entry_variant = _local_bot_matches_by_id.get(match_id, null)
-	if entry_variant == null or not (entry_variant is Dictionary):
+	var entry := _get_client_hosted_spectate_entry(match_id)
+	if entry.is_empty():
 		return
-	var entry: Dictionary = entry_variant
 	var spectator_tokens = entry.get("spectator_match_tokens_by_session", {})
 	if not (spectator_tokens is Dictionary) or not (spectator_tokens as Dictionary).has(session_id):
 		return
@@ -4421,15 +4431,18 @@ func _handle_local_bot_match_punch_ready(peer_id: int, payload: Dictionary) -> v
 		return
 	var first_relay := not _punch_ready_last_msec_by_key.has(rate_key)
 	_punch_ready_last_msec_by_key[rate_key] = now_msec
-	_send_to_session(str(entry.get("human_session_id", "")), LobbyProtocolScript.MATCH_SPECTATOR_PUNCH, {
-		"match_id": match_id,
-		"observer_session_id": session_id,
-		"punch_ip": punch_ip,
-		"punch_port": punch_port,
-	})
+	# Volunteer workers keep their own connection to the reflector. Other
+	# client-hosted matches can also try punching the observer directly.
+	if not entry.has("volunteer_session_id"):
+		_send_to_session(_get_spectate_host_session(entry), LobbyProtocolScript.MATCH_SPECTATOR_PUNCH, {
+			"match_id": match_id,
+			"observer_session_id": session_id,
+			"punch_ip": punch_ip,
+			"punch_port": punch_port,
+		})
 	_spectate_breadcrumb("host_punch_relayed", {
 		"observer": session_id, "match": match_id,
-		"host": str(entry.get("human_session_id", "")),
+		"host": _get_spectate_host_session(entry),
 		"endpoint": "%s:%d" % [punch_ip, punch_port], "first": str(first_relay),
 	})
 	if first_relay:
@@ -4829,6 +4842,8 @@ func _try_assign_pending_tournament_bot_work(peer_id: int, session: Dictionary) 
 		work["job_id"] = job_id
 		work["result_match_id"] = result_match_id
 		work["status"] = "assigned"
+		work["volunteer_session_id"] = str(session.get("session_id", ""))
+		work["spectate_via_punch"] = _punch_reflector_port > 0
 		_client_bot_jobs[job_id] = {
 			"account_id": str(session.get("account_id", "")),
 			"session_id": str(session.get("session_id", "")),
@@ -4906,6 +4921,7 @@ func _release_tournament_bot_job(job_id: String, job: Dictionary, reason: String
 	var work: Dictionary = work_variant
 	if str(work.get("job_id", "")).strip_edges() != job_id:
 		return
+	_cleanup_local_bot_spectate_state(job_id, work)
 	_client_bot_jobs.erase(job_id)
 	_tournament_bot_work_by_room_id.erase(room_id)
 	var room = rooms_by_id.get(room_id, null)
@@ -5977,6 +5993,7 @@ func _close_room(room_id: String, message: String = "") -> void:
 	if not tournament_work.is_empty():
 		var tournament_job_id := str(tournament_work.get("job_id", "")).strip_edges()
 		if not tournament_job_id.is_empty():
+			_cleanup_local_bot_spectate_state(tournament_job_id, tournament_work)
 			_client_bot_jobs.erase(tournament_job_id)
 		_tournament_bot_work_by_room_id.erase(room_id)
 	rooms_by_id.erase(room_id)

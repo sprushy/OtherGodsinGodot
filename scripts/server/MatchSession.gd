@@ -47,6 +47,8 @@ var disconnected_sessions: Dictionary = {}
 var spectator_peer_ids: Array[int] = []
 var spectator_visible_player_indices_by_session: Dictionary = {}
 var spectator_match_tokens_by_session: Dictionary = {}
+var volunteer_spectate_reflector_ip: String = ""
+var volunteer_spectate_reflector_port: int = 0
 var series_best_of: int = 1
 var games_to_win: int = 1
 var series_game_number: int = 1
@@ -505,6 +507,8 @@ func to_launch_config() -> Dictionary:
 		"reinforcement_ready_by_session": reinforcement_ready_by_session.duplicate(true),
 		"spectator_visible_player_indices_by_session": spectator_visible_player_indices_by_session.duplicate(true),
 		"spectator_match_tokens_by_session": spectator_match_tokens_by_session.duplicate(true),
+		"volunteer_spectate_reflector_ip": volunteer_spectate_reflector_ip,
+		"volunteer_spectate_reflector_port": volunteer_spectate_reflector_port,
 		"host_session_id": host_session_id,
 		"host_reachable_ip": host_reachable_ip,
 		"host_reachable_port": host_reachable_port,
@@ -560,6 +564,8 @@ static func from_launch_config(config: Dictionary) -> MatchSession:
 	var configured_spectator_tokens = config.get("spectator_match_tokens_by_session", {})
 	if configured_spectator_tokens is Dictionary:
 		session.spectator_match_tokens_by_session = (configured_spectator_tokens as Dictionary).duplicate(true)
+	session.volunteer_spectate_reflector_ip = str(config.get("volunteer_spectate_reflector_ip", ""))
+	session.volunteer_spectate_reflector_port = int(config.get("volunteer_spectate_reflector_port", 0))
 	session._ensure_player_match_tokens()
 	session._ensure_series_state()
 	session.host_session_id = str(config.get("host_session_id", "")).strip_edges()

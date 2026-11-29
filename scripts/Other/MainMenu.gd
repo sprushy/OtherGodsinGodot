@@ -170,10 +170,10 @@ var _tournament_smoke_failure: String = ""
 var _tournament_smoke_multi_round: bool = false
 var _tournament_deck_saved: bool = false
 var _tournament_smoke_ticker_running: bool = false
-# Smoke-only volunteer host for bot-vs-bot tournament pairings. The client runs
-# the match locally; the lobby records the reported winner into the bracket.
-var _tournament_local_bot_job_id: String = ""
-var _tournament_local_bot_work_request_unix: int = 0
+var _tournament_smoke_volunteering_started: bool = false
+var _tournament_smoke_cancelled_volunteer_job: String = ""
+var _tournament_smoke_watch_requested: bool = false
+var _tournament_smoke_watch_verified: bool = false
 var _tournament_driver = null
 var lobby_server: LobbyServer = null
 var lobby_client: LobbyClient = null
@@ -188,6 +188,7 @@ var _bot_league_section: VBoxContainer
 var _ladder_button: Button
 var _quarantined_bots_button: Button
 var _host_bot_match_button: Button
+var _host_tournament_bot_match_button: Button
 var _host_bo3_bot_matches_button: Button
 var _host_top_50_bot_matches_button: Button
 var _host_below_top_50_bot_matches_button: Button
@@ -200,10 +201,6 @@ var _host_new_bot_batch_button: Button
 var _god_bot_match_dialog: AcceptDialog
 var _god_bot_match_option: OptionButton
 var _god_bot_match_names: Array[String] = []
-var _custom_bot_ids_pending: Array[String] = []
-# God names for pending debug god-specific bot match requests, kept parallel
-# to _custom_bot_ids_pending.
-var _custom_bot_gods_pending: Array[String] = []
 # Debug controls for the bot league feature (debug builds only).
 var _seed_bot_league_button: Button
 var _finalize_bot_league_button: Button
@@ -220,6 +217,7 @@ var _my_bot_dialog: AcceptDialog
 var _my_bot_option: OptionButton
 var _choose_bot_gauntlet := false
 var _bot_match_hosting_enabled := false
+var _tournament_bot_hosting := false
 var _top_50_bot_hosting := false
 var _below_top_50_bot_hosting := false
 # True while volunteer bot-match hosting runs best-of-three series with bot
@@ -236,11 +234,7 @@ var _new_bot_batch_hosting := false
 # keeps exactly one bot match running and recurs when it finishes, but gives way
 # whenever the player needs the space to play or spectate.
 var _default_bot_hosting := false
-var _pending_local_bot_match_modes: Array[bool] = []
-# Series format (1 or 3) for each pending volunteer request, parallel to
-# _pending_local_bot_match_modes.
-var _pending_local_bot_match_best_of: Array[int] = []
-var _pending_new_bot_batch: Array[bool] = []
+var _pending_local_bot_match_requests: Array[Dictionary] = []
 var _local_bot_match_workers: Dictionary = {}
 var _local_bot_match_supervisor: MatchSupervisor
 var _local_bot_match_lease_timer: Timer
@@ -2175,6 +2169,12 @@ func _build_tournament_screen() -> void:
 	refresh_button.text = "Refresh"
 	refresh_button.pressed.connect(_refresh_tournament_screen)
 	header.add_child(refresh_button)
+	_host_tournament_bot_match_button = Button.new()
+	_host_tournament_bot_match_button.text = "Host Tournament Matches"
+	_host_tournament_bot_match_button.tooltip_text = "Run queued bot-vs-bot tournament matches on this computer."
+	_host_tournament_bot_match_button.disabled = true
+	_host_tournament_bot_match_button.pressed.connect(_on_host_bot_match_pressed.bind(false, true))
+	header.add_child(_host_tournament_bot_match_button)
 
 	var notice := Label.new()
 	notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2204,6 +2204,7 @@ func _on_tournaments_pressed() -> void:
 	_hide_main_menu_controls_for_lobby_screen(tournament_container)
 	_refresh_multiplayer_deck_options()
 	_refresh_auth_controls()
+	_update_host_bot_match_button()
 	_fit_tournament_screen()
 	_refresh_server_version_overlay_visibility()
 	_refresh_audio_mute_buttons()
@@ -2389,6 +2390,9 @@ func _cancel_pending_authenticated_lobby_connects() -> void:
 	_authenticated_lobby_connect_serial += 1
 
 func _suspend_lobby_for_practice() -> void:
+	if _bot_match_hosting_enabled or not _local_bot_match_workers.is_empty() \
+			or not _pending_local_bot_match_requests.is_empty() or not _local_bot_match_submitting.is_empty():
+		return
 	# Practice runs in-process. Stop lobby handshakes and reconnect timers until
 	# returning to the menu, which restores the saved lobby session as usual.
 	_lobby_suspended_for_practice = true
@@ -3465,14 +3469,17 @@ func _request_recent_match_activity() -> void:
 		return
 	lobby_client.request_bot_match_history()
 
-func _on_host_bot_match_pressed(top_50: bool = false) -> void:
+func _on_host_bot_match_pressed(top_50: bool = false, tournament_only: bool = false) -> void:
 	if top_50 and (lobby_client == null or not lobby_client.can_host_top_50_bot_matches):
 		return
-	if top_50 and _bot_match_hosting_enabled and _top_50_bot_hosting:
+	if _bot_match_hosting_enabled and (
+		(top_50 and _top_50_bot_hosting) or (tournament_only and _tournament_bot_hosting)
+	):
 		_on_stop_hosting_bot_matches_pressed()
 		return
 	_bot_match_hosting_enabled = true
-	_default_bot_hosting = false
+	_default_bot_hosting = tournament_only and _tournament_smoke_volunteering_started
+	_tournament_bot_hosting = tournament_only
 	_top_50_bot_hosting = top_50
 	_below_top_50_bot_hosting = false
 	_bo3_bot_hosting = false
@@ -3488,6 +3495,7 @@ func _on_host_below_top_50_bot_matches_pressed() -> void:
 		return
 	_bot_match_hosting_enabled = true
 	_default_bot_hosting = false
+	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = true
 	_bo3_bot_hosting = false
@@ -3503,6 +3511,7 @@ func _on_host_new_bot_batch_pressed() -> void:
 		return
 	_bot_match_hosting_enabled = true
 	_default_bot_hosting = false
+	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
 	_bo3_bot_hosting = false
@@ -3517,6 +3526,7 @@ func _on_host_bo3_bot_matches_pressed() -> void:
 		return
 	_bot_match_hosting_enabled = true
 	_default_bot_hosting = false
+	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
 	_bo3_bot_hosting = true
@@ -3564,7 +3574,9 @@ func _on_status_bot_league_pressed() -> void:
 	lobby_client.request_bot_league_status()
 
 func _request_continuous_bot_match(max_slots: int = -1) -> void:
-	if not _bot_match_hosting_enabled or (_default_bot_hosting and _has_pending_continuous_bot_match()):
+	if not _bot_match_hosting_enabled or (_default_bot_hosting and (
+		_has_pending_continuous_bot_match() or _has_active_continuous_bot_match()
+	)):
 		_update_host_bot_match_button()
 		return
 	# Fill every open hosting slot instead of maintaining a single match:
@@ -3575,7 +3587,7 @@ func _request_continuous_bot_match(max_slots: int = -1) -> void:
 	if effective_max < 0 and _default_bot_hosting:
 		effective_max = 1
 	var open_slots := _get_local_bot_match_capacity() \
-		- _get_local_bot_match_count() - _pending_local_bot_match_modes.size()
+		- _get_local_bot_match_count() - _pending_local_bot_match_requests.size()
 	if effective_max >= 0:
 		open_slots = mini(open_slots, effective_max)
 	for _slot in range(open_slots):
@@ -3600,7 +3612,7 @@ func _request_local_bot_match(continuous: bool, bot_id: String = "", god_name: S
 		_update_host_bot_match_button()
 		return
 	var maximum_matches := _get_local_bot_match_capacity()
-	if maximum_matches <= _get_local_bot_match_count() + _pending_local_bot_match_modes.size():
+	if maximum_matches <= _get_local_bot_match_count() + _pending_local_bot_match_requests.size():
 		status_label.text = "No additional bot match slots are available on this computer."
 		if continuous and _bot_match_hosting_enabled:
 			_schedule_continuous_bot_match_retry()
@@ -3609,25 +3621,26 @@ func _request_local_bot_match(continuous: bool, bot_id: String = "", god_name: S
 		lobby_client.bot_work_assignment_received.connect(_on_local_bot_work_assigned)
 	if not lobby_client.bot_work_result_received.is_connected(_on_local_bot_work_result):
 		lobby_client.bot_work_result_received.connect(_on_local_bot_work_result)
-	_pending_local_bot_match_modes.append(continuous)
-	_pending_local_bot_match_best_of.append(3 if _bo3_bot_hosting else 1)
-	_pending_new_bot_batch.append(_new_bot_batch_hosting)
-	_custom_bot_ids_pending.append(bot_id)
-	_custom_bot_gods_pending.append(god_name)
+	var best_of := 3 if _bo3_bot_hosting else 1
+	_pending_local_bot_match_requests.append({"continuous": continuous, "best_of": best_of, "bot_id": bot_id})
 	_update_host_bot_match_button()
 	if god_name.is_empty():
 		status_label.text = "Requesting a bot match for this computer..."
 	else:
 		status_label.text = "Requesting a %s bot match for this computer..." % god_name
 	var excluded: Array = _host_bot_gauntlet_opponents.keys() if not _host_bot_gauntlet_id.is_empty() else []
+	var tournament_only := continuous and _tournament_bot_hosting
+	if tournament_only and _tournament_smoke_volunteering_started:
+		_write_smoke_trace("tournament_flow:request_bot_work")
 	lobby_client.request_bot_work(
 		bot_id,
 		excluded,
 		continuous and _top_50_bot_hosting,
-		3 if _bo3_bot_hosting else 1,
+		best_of,
 		continuous and _below_top_50_bot_hosting,
 		god_name,
-		continuous and _new_bot_batch_hosting
+		continuous and _new_bot_batch_hosting,
+		tournament_only
 	)
 
 func _open_my_bot_picker(for_gauntlet: bool = false) -> void:
@@ -3765,6 +3778,7 @@ func _start_selected_god_bot_match() -> void:
 	_god_bot_hosting_name = _god_bot_match_names[_god_bot_match_option.selected]
 	_bot_match_hosting_enabled = true
 	_default_bot_hosting = false
+	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
 	_bo3_bot_hosting = false
@@ -3778,14 +3792,18 @@ func _update_host_bot_match_button() -> void:
 	var signed_in := lobby_client != null and lobby_client.is_authenticated()
 	var regular_hosting := _bot_match_hosting_enabled and not _default_bot_hosting \
 		and not _top_50_bot_hosting and not _below_top_50_bot_hosting and not _bo3_bot_hosting \
-		and not _god_bot_hosting and not _new_bot_batch_hosting
+		and not _god_bot_hosting and not _new_bot_batch_hosting and not _tournament_bot_hosting
 	var top_50_hosting := _bot_match_hosting_enabled and _top_50_bot_hosting
 	var below_top_50_hosting := _bot_match_hosting_enabled and _below_top_50_bot_hosting
 	var bo3_hosting := _bot_match_hosting_enabled and _bo3_bot_hosting
 	var capacity := _get_local_bot_match_capacity()
-	var local_match_count := _get_local_bot_match_count() + _pending_local_bot_match_modes.size()
+	var local_match_count := _get_local_bot_match_count() + _pending_local_bot_match_requests.size()
 	var has_capacity := local_match_count < capacity
 	_host_bot_match_button.disabled = not signed_in or capacity <= 0 or (regular_hosting and not has_capacity)
+	if is_instance_valid(_host_tournament_bot_match_button):
+		var tournament_hosting := _bot_match_hosting_enabled and _tournament_bot_hosting
+		_host_tournament_bot_match_button.text = "Stop Tournament Hosting" if tournament_hosting else "Host Tournament Matches"
+		_host_tournament_bot_match_button.disabled = not tournament_hosting and (not signed_in or capacity <= 0)
 	if is_instance_valid(_host_bo3_bot_matches_button):
 		_host_bo3_bot_matches_button.text = "Stop Bo3 Bot Hosting" if bo3_hosting else "Host Bo3 Bot Matches"
 		_host_bo3_bot_matches_button.disabled = not bo3_hosting and capacity <= 0
@@ -3857,7 +3875,7 @@ func _get_local_bot_match_count() -> int:
 	return _local_bot_match_workers.size()
 
 func _has_pending_continuous_bot_match() -> bool:
-	return _pending_local_bot_match_modes.has(true)
+	return _pending_local_bot_match_requests.any(func(request: Dictionary) -> bool: return request["continuous"])
 
 func _has_active_continuous_bot_match() -> bool:
 	for continuous in _continuous_bot_match_ids.values():
@@ -3868,30 +3886,34 @@ func _has_active_continuous_bot_match() -> bool:
 func _on_local_bot_work_assigned(job: Dictionary) -> void:
 	var tournament_job_id := str(job.get("tournament_id", "")).strip_edges()
 	var is_tournament_job := not tournament_job_id.is_empty()
-	if _pending_local_bot_match_modes.is_empty() and not is_tournament_job:
+	if _pending_local_bot_match_requests.is_empty():
 		if lobby_client != null:
 			lobby_client.cancel_bot_work(str(job.get("job_id", "")))
 		return
-	var continuous := false
-	if not is_tournament_job:
-		continuous = _pending_local_bot_match_modes.pop_front()
-	var request_best_of := 1
-	if not is_tournament_job and not _pending_local_bot_match_best_of.is_empty():
-		request_best_of = _pending_local_bot_match_best_of.pop_front()
-	var custom_bot_id: String = "" if is_tournament_job else (_custom_bot_ids_pending.pop_front() if not _custom_bot_ids_pending.is_empty() else "")
-	if not is_tournament_job and not _custom_bot_gods_pending.is_empty():
-		_custom_bot_gods_pending.pop_front()
+	# A tournament assignment can fill a normal volunteer request.
+	var request: Dictionary = _pending_local_bot_match_requests.pop_front()
+	var continuous: bool = request["continuous"]
+	var request_best_of: int = request["best_of"]
+	var custom_bot_id: String = request["bot_id"]
 	if (continuous and not _bot_match_hosting_enabled) or lobby_client == null or not lobby_client.is_authenticated():
 		if lobby_client != null:
 			lobby_client.cancel_bot_work(str(job.get("job_id", "")))
-		if is_tournament_job:
-			_tournament_local_bot_job_id = ""
 		_update_local_bot_hosting_state()
 		return
+	if _tournament_smoke_volunteering_started and tournament_job_id == _tournament_smoke_id:
+		var job_id := str(job.get("job_id", ""))
+		var match_key := str(job.get("tournament_match_key", ""))
+		if _tournament_smoke_cancelled_volunteer_job.is_empty():
+			_tournament_smoke_cancelled_volunteer_job = job_id
+			# Let the lobby remove the live pairing from its assignment queue.
+			await get_tree().create_timer(3.0).timeout
+			lobby_client.cancel_bot_work(job_id)
+			_write_smoke_trace("tournament_flow:volunteer_cancelled key=%s job=%s" % [match_key, job_id])
+			_schedule_continuous_bot_match_retry(2.0)
+			return
+		_write_smoke_trace("tournament_flow:volunteer_assigned key=%s job=%s" % [match_key, job_id])
 	if _get_local_bot_match_count() >= _get_local_bot_match_capacity():
 		lobby_client.cancel_bot_work(str(job.get("job_id", "")))
-		if is_tournament_job:
-			_tournament_local_bot_job_id = ""
 		if continuous:
 			_schedule_continuous_bot_match_retry()
 		_update_local_bot_hosting_state()
@@ -3900,12 +3922,10 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 	if decks.size() != 2:
 		_watch_next_local_bot_match_pending = false
 		lobby_client.cancel_bot_work(str(job.get("job_id", "")))
-		if is_tournament_job:
-			_tournament_local_bot_job_id = ""
 		_bot_match_hosting_enabled = false if continuous else _bot_match_hosting_enabled
 		_update_local_bot_hosting_state()
 		return
-	if not is_tournament_job and not _host_bot_gauntlet_id.is_empty():
+	if not is_tournament_job and not custom_bot_id.is_empty() and custom_bot_id == _host_bot_gauntlet_id:
 		var opponent_id := str((decks[1] as Dictionary).get("bot_list_id", ""))
 		if not opponent_id.is_empty():
 			_host_bot_gauntlet_opponents[opponent_id] = true
@@ -3920,7 +3940,8 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 			second_id = str(worker_ids[1])
 		else:
 			lobby_client.cancel_bot_work(str(job["job_id"]))
-			_tournament_local_bot_job_id = ""
+			if continuous:
+				_schedule_continuous_bot_match_retry()
 			_update_local_bot_hosting_state()
 			return
 	var players: Array[String] = [first_id, second_id]
@@ -3935,8 +3956,6 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 	if match_port <= 0:
 		_watch_next_local_bot_match_pending = false
 		lobby_client.cancel_bot_work(str(job["job_id"]))
-		if is_tournament_job:
-			_tournament_local_bot_job_id = ""
 		if continuous:
 			_schedule_continuous_bot_match_retry()
 		_update_local_bot_hosting_state()
@@ -3948,7 +3967,10 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 		session.tournament_match_key = str(job.get("tournament_match_key", "")).strip_edges()
 		session.tournament_round_label = str(job.get("tournament_round_label", "")).strip_edges()
 		session.server_mode = MatchSessionScript.SERVER_MODE_LOCAL_BOT_HOST
-		_tournament_local_bot_job_id = session.match_id
+		if not _lobby_connection_is_private() or _tournament_smoke_volunteering_started:
+			session.volunteer_spectate_reflector_ip = _get_punch_reflector_host()
+			if not session.volunteer_spectate_reflector_ip.is_empty():
+				session.volunteer_spectate_reflector_port = lobby_client.current_punch_reflector_port
 	session.configure_series_format(int(job.get("best_of", request_best_of)))
 	session.set_spectator_visible_player_indices("local_volunteer_host", [0, 1])
 	if _local_bot_match_supervisor == null:
@@ -3959,8 +3981,6 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 	if not _start_local_bot_match_worker(session):
 		_watch_next_local_bot_match_pending = false
 		lobby_client.cancel_bot_work(session.match_id)
-		if is_tournament_job:
-			_tournament_local_bot_job_id = ""
 		if continuous:
 			_schedule_continuous_bot_match_retry()
 		_update_local_bot_hosting_state()
@@ -3969,6 +3989,7 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 		"session": session,
 		"continuous": continuous,
 		"custom_bot_id": custom_bot_id,
+		"tournament_room_id": str(job.get("room_id", "")) if is_tournament_job else "",
 	}
 	if _local_bot_match_lease_timer == null:
 		_local_bot_match_lease_timer = Timer.new()
@@ -3987,7 +4008,24 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 		_get_local_bot_match_count(), "es" if _get_local_bot_match_count() != 1 else "",
 	]
 	lobby_client.report_bot_work_started(session.match_id)
+	if is_tournament_job and _lobby_connection_is_private() and not _tournament_smoke_volunteering_started:
+		var lan_ip := _get_lan_spectate_ip()
+		lobby_client.submit_local_bot_match_spectate_info(session.match_id, true, lan_ip, match_port, false, lan_ip, match_port)
 	_update_host_bot_match_button()
+	if _tournament_smoke_volunteering_started and tournament_job_id == _tournament_smoke_id:
+		var hosting_client := lobby_client
+		_open_multiplayer_screen()
+		_on_multiplayer_back_pressed()
+		_on_tournaments_pressed()
+		_on_tournament_back_pressed()
+		_suspend_lobby_for_practice()
+		if lobby_client != hosting_client or not _local_bot_match_workers.has(session.match_id):
+			_fail_smoke_if_enabled("tournament_volunteer_cancelled_by_navigation")
+			return
+		_write_smoke_trace("tournament_flow:volunteer_survived_navigation")
+		if not _tournament_smoke_watch_requested:
+			_tournament_smoke_watch_requested = true
+			call_deferred("_request_tournament_smoke_watch", session.match_id, str(job["room_id"]))
 
 func _start_local_bot_match_worker(session: MatchSession) -> bool:
 	return _local_bot_match_supervisor.start_local_bot_match(session)
@@ -4031,12 +4069,10 @@ func _on_local_bot_match_closed(match_id: String, _room_id: String, final_status
 	var winner_index := int(review.get("winner_index", -1))
 	var submitting := winner_index in [0, 1] and lobby_client != null and lobby_client.is_authenticated()
 	if submitting:
-		_local_bot_match_submitting[match_id] = continuous
+		_local_bot_match_submitting[match_id] = worker
 		lobby_client.submit_bot_work_result(match_id, winner_index, int(review.get("turns", 1)))
 	else:
 		_continuous_bot_match_ids.erase(match_id)
-		if match_id == _tournament_local_bot_job_id:
-			_tournament_local_bot_job_id = ""
 		if lobby_client != null:
 			lobby_client.cancel_bot_work(match_id)
 	_update_local_bot_hosting_state()
@@ -4054,17 +4090,12 @@ func _on_local_bot_work_result(job_id: String, success: bool, message: String) -
 		status_label.text = message
 		_watch_next_local_bot_match_pending = false
 		var continuous_request := false
-		if not _pending_local_bot_match_modes.is_empty():
-			continuous_request = _pending_local_bot_match_modes.pop_front()
-		if not _pending_local_bot_match_best_of.is_empty():
-			_pending_local_bot_match_best_of.pop_front()
-		if not _pending_new_bot_batch.is_empty():
-			_pending_new_bot_batch.pop_front()
-		if not _custom_bot_ids_pending.is_empty():
-			_custom_bot_ids_pending.pop_front()
-		if not _custom_bot_gods_pending.is_empty():
-			_custom_bot_gods_pending.pop_front()
-		if not _host_bot_gauntlet_id.is_empty():
+		var bot_id := ""
+		if not _pending_local_bot_match_requests.is_empty():
+			var request: Dictionary = _pending_local_bot_match_requests.pop_front()
+			continuous_request = request["continuous"]
+			bot_id = request["bot_id"]
+		if not bot_id.is_empty() and bot_id == _host_bot_gauntlet_id:
 			_host_bot_gauntlet_id = ""
 			_host_bot_gauntlet_remaining = 0
 		if continuous_request and _bot_match_hosting_enabled \
@@ -4073,7 +4104,18 @@ func _on_local_bot_work_result(job_id: String, success: bool, message: String) -
 		_update_host_bot_match_button()
 		return
 	status_label.text = message if success else "Local bot match result was not accepted."
-	if not _host_bot_gauntlet_id.is_empty():
+	var worker: Dictionary = _local_bot_match_submitting.get(job_id, {})
+	var session := worker.get("session") as MatchSession
+	var custom_bot_id := str(worker.get("custom_bot_id", ""))
+	_local_bot_match_submitting.erase(job_id)
+	_continuous_bot_match_ids.erase(job_id)
+	if session != null and not session.tournament_id.is_empty():
+		if _tournament_smoke_volunteering_started:
+			_write_smoke_trace("tournament_flow:volunteer_result key=%s success=%s" % [session.tournament_match_key, str(success)])
+		# A tournament match can take priority over a submitted bot request.
+		if not custom_bot_id.is_empty():
+			_request_local_bot_match(false, custom_bot_id)
+	elif not custom_bot_id.is_empty() and custom_bot_id == _host_bot_gauntlet_id:
 		if success:
 			_host_bot_gauntlet_remaining -= 1
 			if _host_bot_gauntlet_remaining > 0:
@@ -4088,10 +4130,6 @@ func _on_local_bot_work_result(job_id: String, success: bool, message: String) -
 			_host_bot_gauntlet_opponents.clear()
 	if not success and lobby_client != null:
 		lobby_client.cancel_bot_work(job_id)
-	if job_id == _tournament_local_bot_job_id:
-		_tournament_local_bot_job_id = ""
-	_local_bot_match_submitting.erase(job_id)
-	_continuous_bot_match_ids.erase(job_id)
 	_update_host_bot_match_button()
 	if success and lobby_client != null:
 		lobby_client.request_bot_match_history()
@@ -4242,6 +4280,7 @@ func _on_dump_bot_deck_results_result_received(result: Dictionary) -> void:
 func _stop_local_bot_match_worker() -> void:
 	_bot_match_hosting_enabled = false
 	_default_bot_hosting = false
+	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
 	_god_bot_hosting = false
@@ -4252,11 +4291,7 @@ func _stop_local_bot_match_worker() -> void:
 		_bot_match_retry_timer.stop()
 	if is_instance_valid(_local_bot_match_lease_timer):
 		_local_bot_match_lease_timer.stop()
-	_pending_local_bot_match_modes.clear()
-	_pending_local_bot_match_best_of.clear()
-	_pending_new_bot_batch.clear()
-	_custom_bot_ids_pending.clear()
-	_custom_bot_gods_pending.clear()
+	_pending_local_bot_match_requests.clear()
 	_bo3_bot_hosting = false
 	for match_id in _local_bot_match_submitting.keys():
 		if lobby_client != null:
@@ -4299,14 +4334,6 @@ func _maybe_start_default_bot_hosting() -> void:
 	_request_continuous_bot_match(1)
 	_update_host_bot_match_button()
 	status_label.text = "Hosting a bot match by default."
-
-## Free bot hosting space when the player needs it to play or spectate.
-func _yield_bot_hosting_for_play() -> void:
-	if not _bot_match_hosting_enabled:
-		return
-	_stop_local_bot_match_worker()
-	_refresh_seek_list()
-	status_label.text = "Giving up bot match space to play or spectate."
 
 func _on_bot_match_history_received(history: Dictionary) -> void:
 	_bot_match_live = history.get("live_matches", [])
@@ -4736,7 +4763,7 @@ func _on_watch_next_local_bot_match_requested() -> void:
 	_watch_next_local_bot_match_pending = true
 	if not _has_pending_continuous_bot_match() and not _has_active_continuous_bot_match():
 		if lobby_client == null or not lobby_client.is_authenticated() \
-				or _get_local_bot_match_count() + _pending_local_bot_match_modes.size() >= _get_local_bot_match_capacity():
+				or _get_local_bot_match_count() + _pending_local_bot_match_requests.size() >= _get_local_bot_match_capacity():
 			_watch_next_local_bot_match_pending = false
 			status_label.text = "No other hosted bot match is available right now."
 			return
@@ -4826,7 +4853,6 @@ func _on_create_seek_option_pressed(is_ranked: bool, best_of: int) -> void:
 	if not auth_error.is_empty():
 		status_label.text = auth_error
 		return
-	_yield_bot_hosting_for_play()
 	if _get_selected_multiplayer_deck().is_empty():
 		status_label.text = "Choose a saved legal deck before creating a seek."
 		return
@@ -4853,7 +4879,6 @@ func _on_join_seek_requested(room_id: String, has_bot: bool = false) -> void:
 	if not auth_error.is_empty():
 		status_label.text = auth_error
 		return
-	_yield_bot_hosting_for_play()
 	status_label.text = "Joining seek..."
 	_begin_match_loading(has_bot, true)
 	# Paint feedback before deck validation and lobby work begin.
@@ -4880,6 +4905,11 @@ func _on_join_seek_requested(room_id: String, has_bot: bool = false) -> void:
 	_connect_to_browseable_lobby("Connecting to lobby...")
 
 func _on_observe_match_requested(room_id: String, has_bot: bool) -> void:
+	for match_id in _local_bot_match_workers:
+		var worker: Dictionary = _local_bot_match_workers[match_id]
+		if not room_id.is_empty() and room_id == worker.get("tournament_room_id", ""):
+			_watch_local_bot_match(str(match_id))
+			return
 	var target_error := _validate_multiplayer_target()
 	if not target_error.is_empty():
 		_set_lobby_connection_status(target_error)
@@ -4888,7 +4918,6 @@ func _on_observe_match_requested(room_id: String, has_bot: bool) -> void:
 	if not auth_error.is_empty():
 		_set_lobby_connection_status(auth_error)
 		return
-	_yield_bot_hosting_for_play()
 	if not _current_room_snapshot.is_empty():
 		_set_lobby_connection_status("Leave your current seek before observing another match.")
 		return
@@ -10485,6 +10514,14 @@ func _on_match_spectator_approved(match_id: String, observer_session_id: String,
 ## Register a lobby-approved spectator on this client-hosted match and
 ## acknowledge it so the lobby can safely point the spectator at us.
 func _try_apply_match_spectator(match_id: String, observer_session_id: String, observer_match_token: String, visible_player_indices: Array) -> bool:
+	if _local_bot_match_workers.has(match_id):
+		if not _local_bot_match_supervisor.set_spectator_visible_player_indices(
+			match_id, observer_session_id, visible_player_indices, observer_match_token
+		):
+			return false
+		if _has_active_lobby_connection():
+			lobby_client.ack_match_spectator(match_id, observer_session_id)
+		return true
 	var mock_game = get_node_or_null("GameContainer/MockGame")
 	if mock_game == null or not mock_game.has_method("apply_match_spectator"):
 		return false
@@ -11011,6 +11048,9 @@ func _release_local_bot_spectate_mapping() -> void:
 	HostReachabilityProbeScript.remove_mapping(port_to_release)
 
 func _on_remote_match_assigned(match_info: Dictionary) -> void:
+	if _tournament_smoke_active and bool(match_info.get("observer_mode", false)):
+		_verify_tournament_smoke_watch(match_info)
+		return
 	var is_manual_rejoin_assignment := _is_manual_rejoin_assignment(match_info)
 	if _match_launch_queued and not is_manual_rejoin_assignment:
 		# A multi-round tournament can assign this client a later round after
@@ -11346,16 +11386,64 @@ func _get_hunting_tactics_local_player_index(mock_game) -> int:
 
 # --- Supervised tournament smoke ---------------------------------------------
 
-## The same smoke client volunteers to host bot-vs-bot bracket pairings on its
-## own machine. The lobby writes the authoritative result from this worker.
-func _maybe_request_tournament_bot_work() -> void:
-	if not _tournament_smoke_active or not _tournament_smoke_multi_round:
+func _request_tournament_smoke_watch(match_id: String, room_id: String) -> void:
+	var deadline := Time.get_ticks_msec() + 30000
+	while not _local_bot_match_supervisor.is_match_ready_for_clients(match_id, false):
+		if Time.get_ticks_msec() >= deadline:
+			_fail_smoke_if_enabled("tournament_spectate_worker_not_ready")
+			return
+		await get_tree().create_timer(0.25).timeout
+	# Exercise the lobby's spectator route even though this client owns the worker.
+	lobby_client.observe_room(room_id)
+	await get_tree().create_timer(25.0).timeout
+	if not _tournament_smoke_watch_verified:
+		_fail_smoke_if_enabled("tournament_spectator_did_not_receive_live_state")
+
+func _verify_tournament_smoke_watch(match_info: Dictionary) -> void:
+	var match_id := str(match_info["match_id"])
+	var observer_id := str(match_info["observer_session_id"])
+	var relay_ip := _get_punch_reflector_host()
+	var relay_port := int(match_info.get("spectate_relay_port", 0))
+	if relay_port <= 0:
+		_fail_smoke_if_enabled("tournament_spectator_relay_missing")
+		return
+	var report_ready := func() -> bool:
+		lobby_client.submit_match_spectator_punch_ready(match_id, observer_id)
+		return true
+	var route := await PunchReflectorScript.prime_spectator_socket(
+		get_tree(), str(match_info["server_ip"]), int(match_info["match_port"]), relay_ip, relay_port,
+		PunchReflectorScript.make_marker(PunchReflectorScript.BOUNCE_KIND_CLIENT, match_id, observer_id),
+		PackedByteArray(), report_ready, relay_ip, relay_port
+	)
+	if not bool(route.get("via_relay", false)):
+		_fail_smoke_if_enabled("tournament_spectator_relay_route_missing")
+		return
+	match_info["spectator_punch_local_port"] = int(route["local_port"])
+	var scope := Node.new()
+	add_child(scope)
+	var host := HeadlessMatchHost.new()
+	var transport := host.setup_transport(scope, false, true, relay_ip, relay_port, true, match_info, true)
+	var spectator := MatchClient.new(null, transport, true, true, match_info, relay_ip, relay_port)
+	var events: Array[String] = []
+	spectator.game_event_received.connect(func(event: String, _data: Dictionary) -> void: events.append(event))
+	var deadline := Time.get_ticks_msec() + 15000
+	while not events.has("full_state") and Time.get_ticks_msec() < deadline:
+		transport.send_punch_bounce(relay_ip, relay_port, match_id, "client", observer_id)
+		await get_tree().create_timer(0.25).timeout
+	spectator.shutdown()
+	scope.queue_free()
+	if not events.has("match_join_ok") or not events.has("full_state"):
+		_fail_smoke_if_enabled("tournament_spectator_join_failed")
+		return
+	_tournament_smoke_watch_verified = true
+	_write_smoke_trace("tournament_flow:volunteer_spectator_received_live_state")
+
+## Start the normal continuous host once a bot pairing is queued. Later
+## requests come from the normal result and retry callbacks.
+func _maybe_start_tournament_smoke_volunteer() -> void:
+	if not _tournament_smoke_multi_round or _tournament_smoke_volunteering_started:
 		return
 	if lobby_client == null or not lobby_client.is_authenticated():
-		return
-	if not _tournament_local_bot_job_id.is_empty():
-		return
-	if int(Time.get_unix_time_from_system()) - _tournament_local_bot_work_request_unix < 2:
 		return
 	var snapshot := lobby_client.current_tournament_snapshot
 	if str(snapshot.get("tournament_id", "")).strip_edges() != _tournament_smoke_id:
@@ -11375,15 +11463,10 @@ func _maybe_request_tournament_bot_work() -> void:
 		var b_kind := str(entrant_kinds.get(str(bracket_match.get("b_entrant_id", "")), ""))
 		if a_kind != "bot" or b_kind != "bot":
 			continue
-		_tournament_local_bot_work_request_unix = int(Time.get_unix_time_from_system())
-		_write_smoke_trace("tournament_flow:request_bot_work key=%s" % str(bracket_match.get("key", "")))
-		# Tournament smoke bypasses the normal bot-hosting button, so connect the
-		# worker callbacks here before volunteering for a bot-vs-bot pairing.
-		if not lobby_client.bot_work_assignment_received.is_connected(_on_local_bot_work_assigned):
-			lobby_client.bot_work_assignment_received.connect(_on_local_bot_work_assigned)
-		if not lobby_client.bot_work_result_received.is_connected(_on_local_bot_work_result):
-			lobby_client.bot_work_result_received.connect(_on_local_bot_work_result)
-		lobby_client.request_bot_work("", [], false, 1, false, "", false, true)
+		_tournament_smoke_volunteering_started = true
+		_on_tournaments_pressed()
+		_host_tournament_bot_match_button.pressed.emit()
+		_on_tournament_back_pressed()
 		return
 
 
@@ -11411,7 +11494,7 @@ func _queue_tournament_smoke_tick() -> void:
 func _on_tournament_smoke_tick() -> void:
 	if _smoke_finished:
 		return
-	_maybe_request_tournament_bot_work()
+	_maybe_start_tournament_smoke_volunteer()
 	if not _tournament_smoke_failure.is_empty():
 		var failure := _tournament_smoke_failure
 		_tournament_smoke_failure = ""
@@ -11555,6 +11638,10 @@ func _check_tournament_smoke_finished() -> void:
 	if str(snapshot.get("tournament_id", "")).strip_edges() != _tournament_smoke_id:
 		return
 	if str(snapshot.get("status", "")) != "finished":
+		return
+	if not _local_bot_match_submitting.is_empty():
+		return
+	if _tournament_smoke_multi_round and not _tournament_smoke_watch_verified:
 		return
 	var champion_id := str(snapshot.get("champion_entrant_id", "")).strip_edges()
 	if champion_id.is_empty():

@@ -315,7 +315,7 @@ func _on_match_join_requested(join_request: Dictionary, sender_info: Dictionary)
 		# Bot self-play matches are public entries in the live bot-match list and
 		# contain no human seats or private hands. Keep watching them read-only,
 		# even if a dynamically issued spectator token was not refreshed yet.
-		if not spectator_authenticated and match_session.is_bot_self_play():
+		if not spectator_authenticated and match_session.is_bot_self_play() and match_session.tournament_id.is_empty():
 			match_session.add_spectator_peer(peer_id)
 			spectator_authenticated = true
 		if not spectator_authenticated:

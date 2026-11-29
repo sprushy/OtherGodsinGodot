@@ -573,6 +573,7 @@ func on_match_assignment_released(room, reason: String) -> void:
 	bracket_match["state"] = TournamentScript.MATCH_ROOM_OPEN
 	bracket_match["server_match_id"] = ""
 	bracket_match["note"] = reason.strip_edges().substr(0, 200)
+	_pending_append(str(room.room_id))
 	_store(tournament)
 	broadcast_snapshot(tournament)
 

@@ -15,6 +15,7 @@ var _match_ids: Array[String] = []
 
 class VolunteerMenu extends "res://scripts/Other/MainMenu.gd":
 	var share_match_process := true
+	var observed_room := ""
 
 	func _ready() -> void:
 		pass
@@ -24,6 +25,15 @@ class VolunteerMenu extends "res://scripts/Other/MainMenu.gd":
 
 	func _get_local_bot_match_capacity() -> int:
 		return MATCH_COUNT
+
+	func _validate_multiplayer_target() -> String:
+		return ""
+
+	func _get_lobby_auth_input_error() -> String:
+		return ""
+
+	func _connect_to_browseable_lobby(_connect_status: String, _connect_serial: int = 0) -> void:
+		observed_room = _pending_observe_room_id
 
 	func _start_local_bot_match_worker(session: MatchSession) -> bool:
 		if share_match_process:
@@ -48,7 +58,8 @@ class VolunteerLobbyClient extends LobbyClient:
 		_best_of: int = 1,
 		_below_top_50: bool = false,
 		_god_name: String = "",
-		_new_bots_only: bool = false
+		_new_bots_only: bool = false,
+		_tournament_only: bool = false
 	) -> void:
 		pass
 
@@ -180,6 +191,16 @@ func _check_volunteer_matches(decks: Array[Dictionary], failures: PackedStringAr
 		while not _all_matches_started(supervisor) and Time.get_ticks_msec() < deadline:
 			await create_timer(0.1).timeout
 		if _all_matches_started(supervisor):
+			menu._bot_match_hosting_enabled = true
+			menu._on_observe_match_requested("WATCH1", false)
+			menu._bot_match_hosting_enabled = false
+			if menu.observed_room != "WATCH1":
+				failures.append("The watch request did not reach the lobby flow.")
+			menu._on_multiplayer_back_pressed()
+			menu._suspend_lobby_for_practice()
+			if menu.lobby_client != lobby_client or menu._get_local_bot_match_count() != MATCH_COUNT \
+					or not lobby_client.cancelled.is_empty():
+				failures.append("Leaving Multiplayer or entering practice interrupted ordinary volunteer jobs.")
 			await _check_volunteer_completion(menu, lobby_client, failures)
 		else:
 			failures.append("Both volunteer matches did not become active before timeout.")

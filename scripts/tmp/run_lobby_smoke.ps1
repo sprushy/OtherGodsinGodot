@@ -340,6 +340,26 @@ if ($Tournament) {
     }
 
     if ($TournamentMultiRound) {
+        $hostFlow = Get-SmokeStatus -Path $hostTrace
+        if ($hostFlow -notmatch '(?ms)^tournament_flow:volunteer_result [^\r\n]+ success=true\r?\n.*?^tournament_flow:request_bot_work\r?$') {
+            $verificationFailures += 'volunteer did not request more tournament work after submitting a result'
+        }
+        $cancelled = [regex]::Match($hostFlow, '(?m)^tournament_flow:volunteer_cancelled key=(?<key>\S+) job=(?<job>\S+)\r?$')
+        $assignments = [regex]::Matches($hostFlow, '(?m)^tournament_flow:volunteer_assigned key=(?<key>\S+) job=(?<job>\S+)\r?$')
+        $reassigned = @($assignments | Where-Object {
+            ($_.Index -gt $cancelled.Index) -and
+            ($_.Groups['key'].Value -eq $cancelled.Groups['key'].Value) -and
+            ($_.Groups['job'].Value -ne $cancelled.Groups['job'].Value)
+        })
+        if (-not $cancelled.Success -or $reassigned.Count -eq 0) {
+            $verificationFailures += 'cancelled tournament pairing was not reassigned under a fresh volunteer job'
+        }
+        if ($hostFlow -notmatch '(?m)^tournament_flow:volunteer_survived_navigation\r?$') {
+            $verificationFailures += 'volunteer hosting did not survive page navigation'
+        }
+        if ($hostFlow -notmatch '(?m)^tournament_flow:volunteer_spectator_received_live_state\r?$') {
+            $verificationFailures += 'spectator did not receive live volunteer match state'
+        }
         if ($null -eq $tournamentData) {
             $resultFileStatus = 'FAIL:tournament state file missing'
             $verificationFailures += 'tournament state file missing'

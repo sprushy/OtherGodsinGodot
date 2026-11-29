@@ -229,17 +229,19 @@ func get_max_hosted_human_matches() -> int:
 			return configured
 	return maxi(1, OS.get_processor_count() - HOST_LOBBY_CORE_RESERVE)
 
-func set_spectator_visible_player_indices(match_id: String, session_id: String, player_indices: Array) -> void:
+func set_spectator_visible_player_indices(match_id: String, session_id: String, player_indices: Array, match_token: String = "") -> bool:
 	var session = active_matches.get(match_id.strip_edges(), null)
 	if session == null:
-		return
+		return false
 	session.set_spectator_visible_player_indices(session_id, player_indices)
+	if not match_token.is_empty():
+		session.spectator_match_tokens_by_session[session_id] = match_token
 	if not session.is_dedicated_headless():
-		return
+		return true
 	var config_path := str(session.launch_config_path).strip_edges()
 	if config_path.is_empty():
-		return
-	JsonStoreScript.save_json(config_path, session.to_launch_config(), "MatchSupervisor")
+		return false
+	return JsonStoreScript.save_json(config_path, session.to_launch_config(), "MatchSupervisor")
 
 func refresh_match_status(match_id: String) -> void:
 	var resolved_match_id := match_id.strip_edges()

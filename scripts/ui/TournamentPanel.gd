@@ -1016,7 +1016,7 @@ func _rebuild_watch_options() -> void:
 			var bracket_match := match_variant as Dictionary
 			var room_id := str(bracket_match.get("lobby_room_id", "")).strip_edges()
 			var state := str(bracket_match.get("state", "")).strip_edges()
-			if room_id.is_empty() or state in ["done", "void"]:
+			if room_id.is_empty() or state != "assigned":
 				continue
 			var a_id := str(bracket_match.get("a_entrant_id", ""))
 			var b_id := str(bracket_match.get("b_entrant_id", ""))
