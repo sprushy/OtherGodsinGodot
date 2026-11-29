@@ -173,7 +173,7 @@ var _tournament_smoke_ticker_running: bool = false
 var _tournament_driver = null
 var lobby_server: LobbyServer = null
 var lobby_client: LobbyClient = null
-var tournament_container = null
+var tournament_container: PanelContainer
 var tournament_panel = null
 var _current_room_snapshot: Dictionary = {}
 var _open_seek_rooms: Array[Dictionary] = []
@@ -297,7 +297,6 @@ var _local_profile_id: String = ""
 var _selected_multiplayer_deck_id: String = ""
 var _multiplayer_deck_entries: Array[Dictionary] = []
 var _multiplayer_screen_hidden_menu_controls: Array[Control] = []
-var _tournament_screen_hidden_menu_controls: Array[Control] = []
 var _multiplayer_deck_change_button: Button = null
 var _deck_popup_anchor_button: Button = null
 var _deck_validator = DeckValidatorScript.new()
@@ -587,7 +586,7 @@ func _ready() -> void:
 	_build_resume_controls()
 	_build_active_match_rejoin_dialog()
 	_build_seek_format_controls()
-	_build_tournament_section()
+	_build_tournament_screen()
 	_startup_trace("_ready: misc controls built")
 	_apply_main_menu_text_sizing()
 	_startup_trace("_ready: text sizing applied")
@@ -1307,7 +1306,7 @@ func _refresh_audio_mute_buttons() -> void:
 	_sound_mute_button.modulate = Color(0.72, 0.76, 0.84, 0.96) if _all_sound_muted else Color(1, 1, 1, 0.96)
 	_music_mute_button.set_pressed_no_signal(_music_muted)
 	_music_mute_button.tooltip_text = "Unmute music" if _music_muted else "Mute music"
-	var main_menu_visible: bool = menu_container != null and menu_container.visible and not _is_multiplayer_screen_active()
+	var main_menu_visible: bool = menu_container != null and menu_container.visible and not _is_lobby_screen_active()
 	_audio_mute_buttons.visible = not _is_deck_builder_open() and (OS.is_debug_build() or not main_menu_visible)
 
 func _apply_main_menu_text_sizing() -> void:
@@ -1531,6 +1530,7 @@ func _center_main_menu_container() -> void:
 		clampf((viewport_size.x - menu_size.x) * 0.5, MENU_VIEWPORT_MARGIN, max_x),
 		clampf((viewport_size.y - menu_size.y) * 0.5, MENU_VIEWPORT_MARGIN, max_y)
 	).floor()
+	_layout_players_online_label(viewport_size)
 
 func _prepare_startup_menu_fade() -> void:
 	if menu_container == null:
@@ -1661,7 +1661,7 @@ func _fit_embedded_game_to_container(game: Node) -> void:
 func _fit_to_viewport() -> void:
 	position = Vector2.ZERO
 	size = get_viewport().get_visible_rect().size
-	_fit_tournament_scroll_to_viewport()
+	_fit_tournament_screen()
 	_center_main_menu_container()
 	_layout_recent_activity_panel()
 	_layout_startup_splash_background()
@@ -1671,16 +1671,6 @@ func _fit_to_viewport() -> void:
 			_fit_embedded_game_to_container(game)
 	if _deck_picker_popup != null and is_instance_valid(_deck_picker_popup) and _deck_picker_popup.visible:
 		_position_multiplayer_deck_popup()
-
-func _fit_tournament_scroll_to_viewport() -> void:
-	var scroll_node: Node = null
-	if tournament_container != null and is_instance_valid(tournament_container):
-		scroll_node = tournament_container.get_node_or_null("TournamentScroll")
-	if not (scroll_node is ScrollContainer):
-		return
-	var viewport_size := get_viewport().get_visible_rect().size
-	var available_height := minf(620.0, maxf(260.0, viewport_size.y - MENU_VIEWPORT_MARGIN * 2.0 - 56.0))
-	(scroll_node as ScrollContainer).custom_minimum_size.y = available_height
 
 func _build_server_version_overlay() -> void:
 	if _server_version_label != null and is_instance_valid(_server_version_label):
@@ -1741,12 +1731,11 @@ func _is_deck_builder_open() -> bool:
 func _refresh_server_version_overlay_visibility() -> void:
 	if _server_version_label == null or not is_instance_valid(_server_version_label):
 		return
-	var multiplayer_visible = multiplayer_container != null and multiplayer_container.visible
 	var game_visible = game_container != null and game_container.visible
 	_server_version_label.visible = (
 		menu_container != null
 		and menu_container.visible
-		and not multiplayer_visible
+		and not _is_lobby_screen_active()
 		and not game_visible
 		and not _is_deck_builder_open()
 	)
@@ -1976,15 +1965,16 @@ func _handle_escape_navigation() -> bool:
 		else:
 			deck_builder.request_exit()
 		return true
-	if menu_container != null and menu_container.visible and tournament_container != null and tournament_container.visible:
-		_on_tournament_back_pressed()
-		return true
+	if menu_container != null and menu_container.visible and _is_tournament_screen_active():
+		if not is_instance_valid(_auth_onboarding_overlay):
+			_on_tournament_back_pressed()
+			return true
+		return false
 	if menu_container != null and menu_container.visible and multiplayer_container != null and multiplayer_container.visible:
 		if _auth_onboarding_overlay == null or not is_instance_valid(_auth_onboarding_overlay):
 			_on_multiplayer_back_pressed()
 			return true
-	if menu_container != null and menu_container.visible and multiplayer_container != null and not multiplayer_container.visible \
-			and (tournament_container == null or not tournament_container.visible):
+	if menu_container != null and menu_container.visible and multiplayer_container != null and not multiplayer_container.visible:
 		_open_close_confirm_overlay()
 		return true
 	return false
@@ -2084,7 +2074,7 @@ func show_menu() -> void:
 	game_container.visible = false
 	_set_startup_splash_background_visible(true)
 	_apply_main_menu_text_sizing()
-	_reconcile_multiplayer_screen_for_menu()
+	_reconcile_lobby_screen_for_menu()
 	_hide_multiplayer_deck_popup()
 	_refresh_multiplayer_deck_options()
 	_refresh_multiplayer_action_state()
@@ -2131,146 +2121,116 @@ func _on_multiplayer_pressed() -> void:
 func _on_multiplayer_back_pressed() -> void:
 	multiplayer_container.visible = false
 	_hide_multiplayer_deck_popup()
-	_restore_main_menu_controls_after_multiplayer_screen()
+	_restore_main_menu_controls_after_lobby_screen()
 	status_label.text = "Refresh seeks to join a room or watch a live match."
 	_refresh_seek_list()
 	_refresh_multiplayer_action_state()
 	_fit_main_menu_container_to_contents()
 	_refresh_server_version_overlay_visibility()
 
-func _build_tournament_section() -> void:
-	if menu_container == null:
-		return
-	var tournaments_button = menu_container.get_node_or_null("TournamentsButton")
-	if tournaments_button == null:
-		tournaments_button = Button.new()
-		tournaments_button.name = "TournamentsButton"
-		tournaments_button.text = "Tournaments"
-		menu_container.add_child(tournaments_button)
-		var insert_index := multiplayer_button.get_index() if multiplayer_button != null else menu_container.get_child_count() - 1
-		menu_container.move_child(tournaments_button, insert_index)
-	if not tournaments_button.pressed.is_connected(_on_tournaments_pressed):
-		tournaments_button.pressed.connect(_on_tournaments_pressed)
+func _build_tournament_screen() -> void:
+	var tournaments_button := Button.new()
+	tournaments_button.name = "TournamentsButton"
+	tournaments_button.text = "Tournaments"
+	menu_container.add_child(tournaments_button)
+	menu_container.move_child(tournaments_button, multiplayer_button.get_index())
+	tournaments_button.pressed.connect(_on_tournaments_pressed)
 
-	if tournament_container == null:
-		tournament_container = menu_container.get_node_or_null("TournamentContainer")
-	if tournament_container == null:
-		tournament_container = VBoxContainer.new()
-		tournament_container.name = "TournamentContainer"
-		tournament_container.visible = false
-		tournament_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		menu_container.add_child(tournament_container)
-		tournament_container.theme = Theme.new()
-		tournament_container.theme.default_font = ThemeDB.fallback_font
-		var header := HBoxContainer.new()
-		header.name = "TournamentHeaderRow"
-		var back_button := Button.new()
-		back_button.name = "TournamentBackButton"
-		back_button.text = "Back"
-		back_button.pressed.connect(_on_tournament_back_pressed)
-		header.add_child(back_button)
-		var title := Label.new()
-		title.name = "TournamentTitleLabel"
-		title.text = "Tournaments"
-		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		header.add_child(title)
-		tournament_container.add_child(header)
-	menu_container.move_child(tournament_container, tournaments_button.get_index() + 1)
-	_fit_tournament_scroll_to_viewport()
+	tournament_container = PanelContainer.new()
+	tournament_container.name = "TournamentContainer"
+	tournament_container.top_level = true
+	tournament_container.hide()
+	tournament_container.theme = Theme.new()
+	tournament_container.theme.default_font = ThemeDB.fallback_font
+	var screen_style := _make_multiplayer_deck_field_style(Color("131720"), Color("75654d"))
+	screen_style.set_border_width_all(0)
+	screen_style.set_corner_radius_all(0)
+	screen_style.set_content_margin_all(24)
+	tournament_container.add_theme_stylebox_override("panel", screen_style)
+	menu_container.add_child(tournament_container)
 
-	var scroll = tournament_container.get_node_or_null("TournamentScroll")
-	if scroll == null:
-		scroll = ScrollContainer.new()
-		scroll.name = "TournamentScroll"
-		scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-		tournament_container.add_child(scroll)
-	var panel = scroll.get_node_or_null("TournamentSection")
-	if panel == null:
-		panel = TournamentPanelScript.new()
-		scroll.add_child(panel)
-	tournament_panel = panel
-	if not panel.notice.is_connected(_on_tournament_notice):
-		panel.notice.connect(_on_tournament_notice)
-	if not panel.observe_requested.is_connected(_on_tournament_observe_requested):
-		panel.observe_requested.connect(_on_tournament_observe_requested)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 12)
+	tournament_container.add_child(content)
+
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 12)
+	content.add_child(header)
+	var back_button := Button.new()
+	back_button.text = "Back"
+	back_button.pressed.connect(_on_tournament_back_pressed)
+	header.add_child(back_button)
+	var title := Label.new()
+	title.text = "Tournaments"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(title)
+	var refresh_button := Button.new()
+	refresh_button.text = "Refresh"
+	refresh_button.pressed.connect(_refresh_tournament_screen)
+	header.add_child(refresh_button)
+
+	var notice := Label.new()
+	notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	notice.hide()
+	content.add_child(notice)
+	tournament_panel = TournamentPanelScript.new()
+	content.add_child(tournament_panel)
+	tournament_panel.observe_requested.connect(_on_observe_match_requested)
+	tournament_panel.notice_changed.connect(func(message: String) -> void:
+		notice.text = message
+		notice.visible = not message.is_empty()
+	)
 	if lobby_client != null:
-		panel.configure(lobby_client, Callable(self, "_get_tournament_deck_entries"))
+		tournament_panel.configure(lobby_client, Callable(self, "_get_tournament_deck_entries"))
+
+func _fit_tournament_screen() -> void:
+	if not _is_tournament_screen_active():
+		return
+	var panel_padding := tournament_container.get_theme_stylebox("panel").get_minimum_size()
+	tournament_panel.fit_to_width(size.x - panel_padding.x)
+	tournament_container.position = Vector2.ZERO
+	tournament_container.size = size
 
 func _on_tournaments_pressed() -> void:
-	_open_tournament_screen()
-
-func _open_tournament_screen() -> void:
-	if tournament_container == null:
-		return
-	_restore_main_menu_controls_after_multiplayer_screen()
-	_restore_main_menu_controls_after_tournament_screen()
-	_hide_main_menu_controls_for_tournament_screen()
-	tournament_container.visible = true
+	multiplayer_container.hide()
+	tournament_container.show()
+	_hide_main_menu_controls_for_lobby_screen(tournament_container)
 	_refresh_multiplayer_deck_options()
 	_refresh_auth_controls()
-	_fit_tournament_scroll_to_viewport()
-	_fit_main_menu_container_to_contents()
+	_fit_tournament_screen()
 	_refresh_server_version_overlay_visibility()
 	_refresh_audio_mute_buttons()
-	if tournament_panel != null:
-		tournament_panel.open()
-	if _has_active_lobby_connection():
-		return
-	var target_error := _validate_multiplayer_target()
-	if not target_error.is_empty():
-		return
-	var auth_error := _get_lobby_auth_input_error()
-	if not auth_error.is_empty():
-		return
-	_pending_host_room_creation = false
-	_pending_join_room_id = ""
-	_pending_rejoin_room_id = ""
-	_pending_observe_room_id = ""
-	_pending_seek_switch_join_room_id = ""
-	_pending_local_lobby_launch_on_connect_failure = false
-	_connect_to_browseable_lobby("Connecting to tournament lobby...")
+	_refresh_tournament_screen()
 
 func _on_tournament_back_pressed() -> void:
-	if tournament_container != null:
-		tournament_container.visible = false
-	_restore_main_menu_controls_after_tournament_screen()
+	tournament_container.hide()
+	_restore_main_menu_controls_after_lobby_screen()
 	_fit_main_menu_container_to_contents()
 	_refresh_server_version_overlay_visibility()
 	_refresh_audio_mute_buttons()
+	menu_container.get_node("TournamentsButton").grab_focus()
 
-func _hide_main_menu_controls_for_tournament_screen() -> void:
-	if menu_container == null:
+func _refresh_tournament_screen() -> void:
+	if _has_active_lobby_connection():
+		tournament_panel.refresh()
 		return
-	for child in menu_container.get_children():
-		if child == tournament_container or not (child is Control):
-			continue
-		var child_control := child as Control
-		if not child_control.visible:
-			continue
-		child_control.visible = false
-		if not _tournament_screen_hidden_menu_controls.has(child_control):
-			_tournament_screen_hidden_menu_controls.append(child_control)
-
-func _restore_main_menu_controls_after_tournament_screen() -> void:
-	if _tournament_screen_hidden_menu_controls.is_empty():
+	if _is_lobby_auto_reconnecting():
+		tournament_panel.set_notice("Reconnecting to the lobby...")
 		return
-	for hidden_control in _tournament_screen_hidden_menu_controls:
-		if hidden_control != null and is_instance_valid(hidden_control):
-			hidden_control.visible = true
-	_tournament_screen_hidden_menu_controls.clear()
-	_refresh_switch_account_button()
-	_refresh_account_identity_label()
-
-func _on_tournament_notice(message: String) -> void:
-	status_label.text = message
-
-func _on_tournament_observe_requested(room_id: String, has_bot: bool) -> void:
-	_on_tournament_back_pressed()
-	_open_multiplayer_screen()
-	_on_observe_match_requested(room_id, has_bot)
+	if _has_connected_lobby_transport() and not _startup_autologin_in_progress:
+		tournament_panel.set_notice("Connected to lobby. Signing in...")
+		return
+	_cancel_pending_authenticated_lobby_connects()
+	_startup_autologin_pending = false
+	_startup_autologin_in_progress = false
+	if not _background_lobby_auth_error.is_empty():
+		var auth_message := _background_lobby_auth_error
+		_background_lobby_auth_error = ""
+		tournament_panel.set_notice(auth_message)
+		_show_auth_recovery_prompt(auth_message)
+		return
+	_connect_from_lobby_screen("Connecting to tournament lobby...")
 
 func _get_tournament_deck_entries() -> Array:
 	var result: Array[Dictionary] = []
@@ -2292,21 +2252,27 @@ func _get_tournament_deck_entries() -> Array:
 func _is_multiplayer_screen_active() -> bool:
 	return multiplayer_container != null and multiplayer_container.visible
 
-func _reconcile_multiplayer_screen_for_menu() -> void:
-	if multiplayer_container != null and multiplayer_container.visible:
-		_hide_main_menu_controls_for_multiplayer_screen()
-		return
-	if tournament_container != null and tournament_container.visible:
-		_hide_main_menu_controls_for_tournament_screen()
-		return
-	_restore_main_menu_controls_after_multiplayer_screen()
-	_restore_main_menu_controls_after_tournament_screen()
+func _is_tournament_screen_active() -> bool:
+	return tournament_container != null and tournament_container.visible
 
-func _hide_main_menu_controls_for_multiplayer_screen() -> void:
+func _is_lobby_screen_active() -> bool:
+	return _is_multiplayer_screen_active() or _is_tournament_screen_active()
+
+func _reconcile_lobby_screen_for_menu() -> void:
+	if _is_multiplayer_screen_active():
+		if _is_tournament_screen_active():
+			tournament_container.hide()
+		_hide_main_menu_controls_for_lobby_screen(multiplayer_container)
+	elif _is_tournament_screen_active():
+		_hide_main_menu_controls_for_lobby_screen(tournament_container)
+	else:
+		_restore_main_menu_controls_after_lobby_screen()
+
+func _hide_main_menu_controls_for_lobby_screen(screen: Control) -> void:
 	if menu_container == null:
 		return
 	for child in menu_container.get_children():
-		if child == multiplayer_container or not (child is Control):
+		if child == screen or not (child is Control):
 			continue
 		var child_control := child as Control
 		if not child_control.visible:
@@ -2315,7 +2281,7 @@ func _hide_main_menu_controls_for_multiplayer_screen() -> void:
 		if not _multiplayer_screen_hidden_menu_controls.has(child_control):
 			_multiplayer_screen_hidden_menu_controls.append(child_control)
 
-func _restore_main_menu_controls_after_multiplayer_screen() -> void:
+func _restore_main_menu_controls_after_lobby_screen() -> void:
 	if _multiplayer_screen_hidden_menu_controls.is_empty():
 		return
 	for hidden_control in _multiplayer_screen_hidden_menu_controls:
@@ -2331,8 +2297,8 @@ func _open_multiplayer_screen() -> void:
 	_cancel_pending_authenticated_lobby_connects()
 	_startup_autologin_pending = false
 	_startup_autologin_in_progress = false
-	_hide_main_menu_controls_for_multiplayer_screen()
 	multiplayer_container.visible = true
+	_reconcile_lobby_screen_for_menu()
 	if _pending_background_lobby_auth_completion.is_valid():
 		var completion := _pending_background_lobby_auth_completion
 		_pending_background_lobby_auth_completion = Callable()
@@ -2359,13 +2325,16 @@ func _open_multiplayer_screen() -> void:
 	if _has_active_lobby_connection():
 		_queue_room_list_refresh()
 		return
+	_connect_from_lobby_screen("Connecting to lobby...")
+
+func _connect_from_lobby_screen(connect_status: String) -> void:
 	var target_error := _validate_multiplayer_target()
 	if not target_error.is_empty():
-		status_label.text = target_error
+		_set_lobby_connection_status(target_error)
 		return
 	var auth_error := _get_lobby_auth_input_error()
 	if not auth_error.is_empty():
-		status_label.text = auth_error
+		_set_lobby_connection_status(auth_error)
 		_show_current_auth_prompt(auth_error)
 		return
 	_pending_host_room_creation = false
@@ -2374,7 +2343,7 @@ func _open_multiplayer_screen() -> void:
 	_pending_observe_room_id = ""
 	_pending_seek_switch_join_room_id = ""
 	_pending_local_lobby_launch_on_connect_failure = false
-	_connect_to_browseable_lobby("Connecting to lobby...")
+	_connect_to_browseable_lobby(connect_status)
 
 func _has_active_lobby_connection() -> bool:
 	return lobby_client != null and is_instance_valid(lobby_client) and lobby_client.is_authenticated()
@@ -2463,7 +2432,7 @@ func _on_lobby_sign_in_watchdog_timeout(watchdog_serial: int) -> void:
 	_cleanup_lobby_client()
 	_set_connected_server_version("")
 	var message := "The lobby sign-in timed out. Try Login and sign in again."
-	status_label.text = message
+	_set_lobby_connection_status(message)
 	_refresh_account_identity_label()
 	_show_auth_recovery_prompt(message)
 
@@ -3338,12 +3307,30 @@ func _build_players_online_controls() -> void:
 	_players_online_label.name = "PlayersOnlineLabel"
 	_players_online_label.text = "Players online: sign in to the lobby."
 	_players_online_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_players_online_label.modulate = Color(0.72, 0.86, 0.98)
-	_players_online_label.add_theme_font_size_override("font_size", 13)
+	_players_online_label.max_lines_visible = 3
+	_players_online_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_players_online_label.add_theme_color_override("font_color", Color(0.72, 0.86, 0.98))
+	_players_online_label.add_theme_stylebox_override("normal", _make_multiplayer_deck_field_style(
+		Color(0.08, 0.09, 0.13, 0.95), Color(0.32, 0.36, 0.46)
+	))
+	_players_online_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	_players_online_label.visible = false
 	multiplayer_container.add_child(_players_online_label)
-	if seek_list != null:
-		multiplayer_container.move_child(_players_online_label, seek_list.get_index())
+	multiplayer_container.move_child(_players_online_label, 0)
+
+func _layout_players_online_label(viewport_size: Vector2) -> void:
+	if not is_instance_valid(_players_online_label):
+		return
+	var side_width := minf(320.0, menu_container.position.x - MENU_VIEWPORT_MARGIN * 2.0)
+	# Keep enough vertical space between the roster and Recent Results.
+	var use_sidebar := side_width >= 240.0 and viewport_size.y >= 760.0
+	if _players_online_label.top_level != use_sidebar:
+		_players_online_label.top_level = use_sidebar
+		multiplayer_container.update_minimum_size()
+		multiplayer_container.queue_sort()
+	if use_sidebar:
+		_players_online_label.position = Vector2(MENU_VIEWPORT_MARGIN, MENU_VIEWPORT_MARGIN)
+		_players_online_label.size = Vector2(side_width, 0.0)
 
 func _build_recent_activity_panel() -> void:
 	if is_instance_valid(_recent_activity_panel):
@@ -4566,6 +4553,7 @@ func _request_players_online() -> void:
 		return
 	_players_online_label.visible = true
 	_players_online_label.text = "Players online: loading..."
+	_players_online_label.tooltip_text = ""
 	_players_online_request_pending = true
 	_players_online_request_time = Time.get_ticks_msec() / 1000.0
 	lobby_client.request_players_online()
@@ -4601,6 +4589,7 @@ func _render_players_online(players: Array) -> void:
 		_players_online_label.text = "Players online (%d): %s" % [names.size(), ", ".join(names)]
 	if offline_count > 0:
 		_players_online_label.text += "  ·  %d reconnecting" % offline_count
+	_players_online_label.tooltip_text = _players_online_label.text
 	_players_online_label.visible = true
 
 func _clear_players_online() -> void:
@@ -4852,15 +4841,15 @@ func _on_join_seek_requested(room_id: String, has_bot: bool = false) -> void:
 func _on_observe_match_requested(room_id: String, has_bot: bool) -> void:
 	var target_error := _validate_multiplayer_target()
 	if not target_error.is_empty():
-		status_label.text = target_error
+		_set_lobby_connection_status(target_error)
 		return
 	var auth_error := _get_lobby_auth_input_error()
 	if not auth_error.is_empty():
-		status_label.text = auth_error
+		_set_lobby_connection_status(auth_error)
 		return
 	_yield_bot_hosting_for_play()
 	if not _current_room_snapshot.is_empty():
-		status_label.text = "Leave your current seek before observing another match."
+		_set_lobby_connection_status("Leave your current seek before observing another match.")
 		return
 	_pending_host_room_creation = false
 	_pending_join_room_id = ""
@@ -4872,6 +4861,9 @@ func _on_observe_match_requested(room_id: String, has_bot: bool) -> void:
 	_pending_local_lobby_launch_on_connect_failure = false
 	room_code_line_edit.text = room_id.strip_edges().to_upper()
 	multiplayer_container.visible = true
+	if _is_tournament_screen_active():
+		_reconcile_lobby_screen_for_menu()
+		_fit_main_menu_container_to_contents()
 	if has_bot:
 		_begin_match_loading(true, true)
 	_connect_to_browseable_lobby("Connecting to live match...")
@@ -4935,7 +4927,7 @@ func _connect_to_browseable_lobby(connect_status: String, connect_serial: int = 
 	var target_error := _validate_multiplayer_target()
 	if not target_error.is_empty():
 		_finish_match_loading()
-		status_label.text = target_error
+		_set_lobby_connection_status(target_error)
 		_abort_startup_autologin(target_error, false)
 		return
 	var target_lobby_ip := _get_lobby_ip()
@@ -4948,14 +4940,14 @@ func _connect_to_browseable_lobby(connect_status: String, connect_serial: int = 
 	_cleanup_lobby_client()
 	_set_connected_server_version("")
 	if should_delay_connect:
-		status_label.text = "Closing previous lobby session..."
+		_set_lobby_connection_status("Closing previous lobby session...")
 		await get_tree().process_frame
 		await get_tree().create_timer(FRESH_LOBBY_RECONNECT_DELAY_SECONDS).timeout
 		if _lobby_suspended_for_practice:
 			return
 		if expected_connect_serial != _authenticated_lobby_connect_serial:
 			return
-	status_label.text = connect_status
+	_set_lobby_connection_status(connect_status)
 
 	lobby_client = LobbyClientScript.new()
 	lobby_client.name = "LobbyPeer"
@@ -4978,8 +4970,8 @@ func _connect_to_browseable_lobby(connect_status: String, connect_serial: int = 
 	)
 	if connect_err != OK:
 		_finish_match_loading()
-		status_label.text = "Could not connect to the lobby."
 		_cleanup_lobby_client()
+		_set_lobby_connection_status("Could not connect to the lobby.")
 		_set_connected_server_version("")
 		_abort_startup_autologin("Could not connect to the lobby.", true)
 	else:
@@ -8203,7 +8195,7 @@ func _has_pending_account_sign_in_attempt() -> bool:
 		and not _selected_account_password.is_empty()
 
 func _show_auth_recovery_prompt(message: String) -> void:
-	if not _is_multiplayer_screen_active() and not _account_switch_pending \
+	if not _is_lobby_screen_active() and not _account_switch_pending \
 			and (_auth_onboarding_overlay == null or not is_instance_valid(_auth_onboarding_overlay)):
 		# Keep background server failures from taking over local play.
 		_background_lobby_auth_error = message
@@ -8312,7 +8304,7 @@ func _complete_auth_onboarding(auth_mode: String, message: String) -> void:
 	_update_resume_controls()
 	_refresh_account_identity_label()
 	_refresh_auth_controls()
-	if multiplayer_button != null:
+	if multiplayer_button != null and multiplayer_button.is_visible_in_tree():
 		multiplayer_button.grab_focus()
 	_dismiss_auth_onboarding()
 	if auth_mode in [AUTH_MODE_LOGIN, AUTH_MODE_REGISTER, AUTH_MODE_CLAIM_LEGACY]:
@@ -8323,6 +8315,8 @@ func _continue_as_guest() -> void:
 	_cleanup_lobby(true)
 	var guest_display_name := _activate_guest_profile_session("Guest")
 	multiplayer_container.visible = false
+	if _is_tournament_screen_active():
+		tournament_container.hide()
 	ready_button.visible = false
 	status_label.text = "Continuing as %s. Decks save on this device only." % guest_display_name
 	show_menu()
@@ -9911,7 +9905,7 @@ func _bind_lobby_client_signals() -> void:
 
 func _on_lobby_connected() -> void:
 	_write_smoke_trace("lobby_connected")
-	status_label.text = "Connected to lobby. Signing in..."
+	_set_lobby_connection_status("Connected to lobby. Signing in...")
 
 func _on_server_version_updated(version: String) -> void:
 	_set_connected_server_version(version)
@@ -11596,7 +11590,7 @@ func _on_lobby_room_error(message: String) -> void:
 		return
 	_pending_seek_switch_join_room_id = ""
 	_manual_rejoin_room_id = ""
-	status_label.text = message
+	_set_lobby_connection_status(message)
 	_set_friends_status(message)
 	if _settings_overlay != null and is_instance_valid(_settings_overlay):
 		_set_settings_account_status(message, true)
@@ -11647,6 +11641,12 @@ func _on_lobby_status_changed(message: String) -> void:
 	_write_smoke_trace("lobby_status %s" % message)
 	status_label.text = message
 
+func _set_lobby_connection_status(message: String) -> void:
+	status_label.text = message
+	if _is_tournament_screen_active():
+		tournament_panel.set_notice(message)
+		tournament_panel.refresh_admin_state()
+
 func _on_lobby_connection_failed(message: String) -> void:
 	_finish_match_loading()
 	_write_smoke_trace("lobby_connection_failed %s" % message)
@@ -11661,7 +11661,7 @@ func _on_lobby_connection_failed(message: String) -> void:
 	_clear_players_online()
 	if _is_lobby_auto_reconnecting():
 		if status_label != null:
-			status_label.text = "Connection lost. Reconnecting to the lobby..."
+			_set_lobby_connection_status("Connection lost. Reconnecting to the lobby...")
 		return
 	if _should_retry_host_lobby_connect():
 		_queue_host_lobby_retry(message)
@@ -11672,7 +11672,7 @@ func _on_lobby_connection_failed(message: String) -> void:
 	_account_switch_retry_attempts = 0
 	_logged_in_account_username = ""
 	_refresh_account_identity_label()
-	status_label.text = message
+	_set_lobby_connection_status(message)
 	if restore_auth_prompt or manual_auth_prompt or _should_prompt_for_account_recovery(message):
 		_show_auth_recovery_prompt(message)
 	_maybe_check_for_update_after_lobby_failure(message)
@@ -11704,11 +11704,12 @@ func _on_lobby_disconnected() -> void:
 		return
 	_refresh_account_identity_label()
 	_clear_current_seek_state()
-	var message := "Lobby connection lost. Refresh seeks to reconnect."
+	var reconnect_hint := "Use Refresh to reconnect." if _is_tournament_screen_active() else "Refresh seeks to reconnect."
+	var message := "Lobby connection lost. " + reconnect_hint
 	if _lobby_auto_reconnect_was_active:
-		message = "Could not re-establish the lobby connection. Refresh seeks to reconnect."
+		message = "Could not re-establish the lobby connection. " + reconnect_hint
 		_lobby_auto_reconnect_was_active = false
-	status_label.text = message
+	_set_lobby_connection_status(message)
 	if restore_auth_prompt:
 		_show_auth_recovery_prompt(message)
 	_maybe_check_for_update_after_lobby_failure(message)
@@ -11728,7 +11729,7 @@ func _on_lobby_auto_reconnect_started(attempt: int, max_attempts: int) -> void:
 	_request_bot_ladder()
 	_lobby_auto_reconnect_was_active = true
 	if status_label != null:
-		status_label.text = "Connection lost. Reconnecting to the lobby... (attempt %d of %d)" % [attempt, max_attempts]
+		_set_lobby_connection_status("Connection lost. Reconnecting to the lobby... (attempt %d of %d)" % [attempt, max_attempts])
 
 ## Runs right before disconnected_from_lobby once auto-reconnect is exhausted.
 ## Keep this non-destructive: the follow-up disconnect handler owns the cleanup.
@@ -12621,14 +12622,13 @@ func _refresh_open_deck_builder_saved_decks() -> void:
 	if deck_builder.has_method("configure_friends"):
 		deck_builder.configure_friends(_get_friend_usernames())
 
-func _make_rated_seek_field(best_of: int, insert_index: int) -> PanelContainer:
+func _make_rated_seek_field(best_of: int, section: VBoxContainer) -> PanelContainer:
 	var field := PanelContainer.new()
 	field.name = "Bo%dRatedSeekField" % best_of
 	var style := _make_multiplayer_deck_field_style(Color(0.09, 0.10, 0.14, 0.96), Color(0.52, 0.45, 0.28, 1.0))
 	style.set_content_margin_all(6)
 	field.add_theme_stylebox_override("panel", style)
-	multiplayer_container.add_child(field)
-	multiplayer_container.move_child(field, clampi(insert_index, 0, multiplayer_container.get_child_count() - 1))
+	section.add_child(field)
 	var row := HBoxContainer.new()
 	row.name = "RatedSeekRow"
 	row.add_theme_constant_override("separation", 6)
@@ -13646,7 +13646,7 @@ func _refresh_account_identity_label() -> void:
 		return
 	if not active_account_username.is_empty():
 		_account_identity_label.text = "Signed in: %s" % active_account_username
-		if not _is_multiplayer_screen_active():
+		if not _is_lobby_screen_active():
 			_account_identity_label.visible = OS.is_debug_build()
 		_refresh_auth_controls()
 		return
@@ -13655,7 +13655,7 @@ func _refresh_account_identity_label() -> void:
 		if not _is_generated_guest_username(guest_display_name):
 			guest_display_name = _get_preferred_guest_display_name("Guest")
 		_account_identity_label.text = "Guest: %s" % guest_display_name
-		if not _is_multiplayer_screen_active():
+		if not _is_lobby_screen_active():
 			_account_identity_label.visible = OS.is_debug_build()
 		_refresh_auth_controls()
 		return
@@ -13833,38 +13833,59 @@ func _build_seek_format_controls() -> void:
 	# The scene-defined CreateSeekButton inherits layout state from the VBox it
 	# starts in. Rebuild Bo1 the same way as Bo3 so both rated fields match.
 	var legacy_bo1_button := create_seek_button as Button
-	var bo1_insert_index := -1
+	var seek_sections := HBoxContainer.new()
+	seek_sections.name = "SeekSections"
+	seek_sections.add_theme_constant_override("separation", 12)
+	multiplayer_container.add_child(seek_sections)
 	if is_instance_valid(legacy_bo1_button):
-		bo1_insert_index = multiplayer_container.get_children().find(legacy_bo1_button)
-	if bo1_insert_index < 0:
-		bo1_insert_index = multiplayer_container.get_child_count()
+		multiplayer_container.move_child(seek_sections, legacy_bo1_button.get_index())
 
-	var bo1_field := _make_rated_seek_field(1, bo1_insert_index)
+	var rated_section := _make_seek_section(seek_sections, "Rated", Color("eac67d"))
+	var divider := VSeparator.new()
+	var divider_style := StyleBoxLine.new()
+	divider_style.vertical = true
+	divider_style.thickness = 2
+	divider_style.color = Color("806f4c")
+	divider.add_theme_stylebox_override("separator", divider_style)
+	seek_sections.add_child(divider)
+	var unrated_section := _make_seek_section(seek_sections, "Unrated", Color("c4d3e6"))
+
+	var bo1_field := _make_rated_seek_field(1, rated_section)
 	create_seek_button = _create_rated_seek_button(1, bo1_field, _on_create_seek_pressed)
+	var bo3_field := _make_rated_seek_field(3, rated_section)
+	_create_bo3_ranked_seek_button = _create_rated_seek_button(3, bo3_field, _on_create_bo3_ranked_seek_pressed)
 	if is_instance_valid(legacy_bo1_button):
 		legacy_bo1_button.visible = false
 		legacy_bo1_button.queue_free()
 
-	_create_unranked_seek_button = Button.new()
-	_create_unranked_seek_button.name = "CreateUnrankedSeekButton"
-	_create_unranked_seek_button.text = "Create Bo1 Unrated Seek"
-	_create_unranked_seek_button.pressed.connect(_on_create_unranked_seek_pressed)
-	multiplayer_container.add_child(_create_unranked_seek_button)
-	multiplayer_container.move_child(_create_unranked_seek_button, bo1_field.get_index() + 1)
-
-	var bo3_field := _make_rated_seek_field(3, _create_unranked_seek_button.get_index() + 1)
-	_create_bo3_ranked_seek_button = _create_rated_seek_button(3, bo3_field, _on_create_bo3_ranked_seek_pressed)
-
-	_create_bo3_unranked_seek_button = Button.new()
-	_create_bo3_unranked_seek_button.name = "CreateBo3UnratedSeekButton"
-	_create_bo3_unranked_seek_button.text = "Create Bo3 Unrated Seek"
-	_create_bo3_unranked_seek_button.pressed.connect(_on_create_bo3_unranked_seek_pressed)
-	multiplayer_container.add_child(_create_bo3_unranked_seek_button)
-	multiplayer_container.move_child(_create_bo3_unranked_seek_button, bo3_field.get_index() + 1)
+	_create_unranked_seek_button = _create_unrated_seek_button(1, unrated_section, _on_create_unranked_seek_pressed)
+	_create_bo3_unranked_seek_button = _create_unrated_seek_button(3, unrated_section, _on_create_bo3_unranked_seek_pressed)
 
 	_add_rank_badge_button(1, bo1_field)
 	_add_rank_badge_button(3, bo3_field)
 	multiplayer_container.visibility_changed.connect(_on_rank_badge_lobby_visibility_changed)
+
+func _make_seek_section(sections: HBoxContainer, title: String, title_color: Color) -> VBoxContainer:
+	var section := VBoxContainer.new()
+	section.name = title
+	section.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	section.add_theme_constant_override("separation", 8)
+	sections.add_child(section)
+	var heading := Label.new()
+	heading.text = title
+	heading.add_theme_color_override("font_color", title_color)
+	section.add_child(heading)
+	return section
+
+func _create_unrated_seek_button(best_of: int, section: VBoxContainer, on_pressed: Callable) -> Button:
+	var button := Button.new()
+	button.name = "CreateBo%dUnratedSeekButton" % best_of
+	button.text = "Create Bo%d Unrated Seek" % best_of
+	button.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_apply_seek_field_button_style(button, true)
+	button.pressed.connect(on_pressed)
+	section.add_child(button)
+	return button
 
 func _restore_saved_resume_state() -> void:
 	_update_resume_controls()
@@ -16633,7 +16654,7 @@ func _get_selected_auth_mode() -> String:
 func _refresh_switch_account_button() -> void:
 	if _switch_account_button == null:
 		return
-	if not _is_multiplayer_screen_active():
+	if not _is_lobby_screen_active():
 		_switch_account_button.visible = true
 	_switch_account_button.text = "Login"
 	if _is_guest_session_active():

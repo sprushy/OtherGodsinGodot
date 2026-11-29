@@ -100,6 +100,7 @@ var can_host_top_50_bot_matches: bool = false
 var can_host_below_top_50_bot_matches: bool = false
 var can_view_quarantined_bots: bool = false
 var can_run_tournaments: bool = false
+var supports_tournament_expansion: bool = false
 var current_tournament_list: Array = []
 var current_tournament_snapshot: Dictionary = {}
 var current_allow_friend_observers_to_see_cards: bool = true
@@ -480,6 +481,9 @@ func admin_create_tournament(
 func admin_update_tournament(tournament_id: String, settings: Dictionary) -> void:
 	var payload := settings.duplicate(true)
 	payload["tournament_id"] = tournament_id.strip_edges()
+	if payload.has("size") and is_authenticated() and can_run_tournaments and not supports_tournament_expansion:
+		tournament_result_received.emit(false, "The lobby server needs an update before it can expand tournaments.", payload["tournament_id"], "update")
+		return
 	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_UPDATE_TOURNAMENT, "update", payload)
 
 func admin_set_tournament_status(tournament_id: String, action: String, extra: Dictionary = {}) -> void:
@@ -491,13 +495,19 @@ func admin_set_tournament_status(tournament_id: String, action: String, extra: D
 func admin_add_tournament_bot(tournament_id: String, count: int = 1, god_name: String = "", list_id: String = "") -> void:
 	var payload := {
 		"tournament_id": tournament_id.strip_edges(),
-		"count": clampi(count, 1, 16),
+		"count": clampi(count, 1, LobbyProtocolScript.MAX_TOURNAMENT_SIZE),
 	}
 	if not god_name.strip_edges().is_empty():
 		payload["god_name"] = god_name.strip_edges()
 	if not list_id.strip_edges().is_empty():
 		payload["list_id"] = list_id.strip_edges()
 	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_BOT, "add_bot", payload)
+
+func admin_add_tournament_user(tournament_id: String, username: String) -> void:
+	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_USER, "add_user", {
+		"tournament_id": tournament_id.strip_edges(),
+		"username": username.strip_edges(),
+	})
 
 func admin_remove_tournament_entrant(tournament_id: String, entrant_id: String) -> void:
 	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_REMOVE_TOURNAMENT_ENTRANT, "remove_entrant", {
@@ -916,6 +926,7 @@ func lobby_event(message: Dictionary) -> void:
 			can_host_below_top_50_bot_matches = bool(payload.get("can_host_below_top_50_bot_matches", false))
 			can_view_quarantined_bots = bool(payload.get("can_view_quarantined_bots", false))
 			can_run_tournaments = bool(payload.get("can_run_tournaments", false))
+			supports_tournament_expansion = bool(payload.get("supports_tournament_expansion", false))
 			_cancel_initial_auth_request()
 			_cancel_auth_response_timeout()
 			_finish_auto_reconnect()
@@ -946,6 +957,7 @@ func lobby_event(message: Dictionary) -> void:
 			can_host_below_top_50_bot_matches = bool(payload.get("can_host_below_top_50_bot_matches", false))
 			can_view_quarantined_bots = bool(payload.get("can_view_quarantined_bots", false))
 			can_run_tournaments = bool(payload.get("can_run_tournaments", false))
+			supports_tournament_expansion = bool(payload.get("supports_tournament_expansion", false))
 			_cancel_initial_auth_request()
 			_cancel_auth_response_timeout()
 			_finish_auto_reconnect()
@@ -1383,6 +1395,7 @@ func _clear_session_fields() -> void:
 	can_host_below_top_50_bot_matches = false
 	can_view_quarantined_bots = false
 	can_run_tournaments = false
+	supports_tournament_expansion = false
 	current_session_id = ""
 	current_reconnect_token = ""
 	current_profile_id = ""

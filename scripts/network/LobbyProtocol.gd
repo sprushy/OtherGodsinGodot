@@ -11,6 +11,8 @@ const LADDER_PAGE_SIZE := 50
 const LADDER_FILTER_EVERYONE := "everyone"
 const LADDER_FILTER_PLAYERS := "players"
 const LADDER_FILTER_BOTS := "bots"
+const MAX_TOURNAMENT_SIZE := 64
+const TOURNAMENT_SIZES := [4, 8, 16, 32, MAX_TOURNAMENT_SIZE]
 
 const LOGIN_GUEST := "login_guest"
 const LOGIN_ACCOUNT := "login_account"
@@ -81,6 +83,7 @@ const ADMIN_CREATE_TOURNAMENT := "admin_create_tournament"
 const ADMIN_UPDATE_TOURNAMENT := "admin_update_tournament"
 const ADMIN_SET_TOURNAMENT_STATUS := "admin_set_tournament_status"
 const ADMIN_ADD_TOURNAMENT_BOT := "admin_add_tournament_bot"
+const ADMIN_ADD_TOURNAMENT_USER := "admin_add_tournament_user"
 const ADMIN_REMOVE_TOURNAMENT_ENTRANT := "admin_remove_tournament_entrant"
 const ADMIN_ADVANCE_TOURNAMENT_ROUND := "admin_advance_tournament_round"
 const ADMIN_REPORT_TOURNAMENT_RESULT := "admin_report_tournament_result"
@@ -425,7 +428,7 @@ static func validate_request(message: Dictionary) -> String:
 			if not tournament_name is String or (tournament_name as String).strip_edges().is_empty() \
 					or (tournament_name as String).length() > 80:
 				return "Enter a tournament name of at most 80 characters."
-			if not (int(payload.get("size", 4)) in [4, 8, 16]):
+			if not (int(payload.get("size", 4)) in TOURNAMENT_SIZES):
 				return "Unsupported bracket size."
 			if not (payload.get("best_of", 1) in [1, 3]):
 				return "Invalid match format."
@@ -439,6 +442,11 @@ static func validate_request(message: Dictionary) -> String:
 		ADMIN_UPDATE_TOURNAMENT:
 			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
 				return "Invalid tournament id."
+			if payload.has("size"):
+				var tournament_size = payload["size"]
+				if not (tournament_size is int or tournament_size is float) \
+						or tournament_size != int(tournament_size) or int(tournament_size) not in TOURNAMENT_SIZES:
+					return "Invalid tournament size."
 			if payload.has("name"):
 				var updated_name = payload.get("name", "")
 				if not updated_name is String or (updated_name as String).strip_edges().is_empty() \
@@ -467,8 +475,12 @@ static func validate_request(message: Dictionary) -> String:
 				"open_registration", "close_registration", "seed", "start", "pause", "resume", "cancel"
 			]):
 				return "Invalid tournament action."
-			if payload.has("seeds") and not payload.get("seeds") is Array:
-				return "Invalid seed order."
+			if payload.has("seeds"):
+				var seeds = payload.get("seeds")
+				if not seeds is Array or seeds.size() > MAX_TOURNAMENT_SIZE:
+					return "Invalid seed order."
+			if payload.has("require_current_roster") and not payload.get("require_current_roster") is bool:
+				return "Invalid roster check."
 			if payload.has("registration_closes_unix"):
 				if not _is_valid_tournament_unix_timestamp(payload.get("registration_closes_unix", 0)):
 					return "Invalid registration deadline."
@@ -476,7 +488,7 @@ static func validate_request(message: Dictionary) -> String:
 			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
 				return "Invalid tournament id."
 			var bot_count := int(payload.get("count", 1))
-			if bot_count < 1 or bot_count > 16:
+			if bot_count < 1 or bot_count > MAX_TOURNAMENT_SIZE:
 				return "Invalid bot count."
 			if payload.has("god_name"):
 				var god_name = payload.get("god_name", "")
@@ -486,6 +498,12 @@ static func validate_request(message: Dictionary) -> String:
 				var list_id = payload.get("list_id", "")
 				if not list_id is String or (list_id as String).length() > 80:
 					return "Invalid bot list id."
+		ADMIN_ADD_TOURNAMENT_USER:
+			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
+				return "Invalid tournament id."
+			var username = payload.get("username", "")
+			if not username is String or username.strip_edges().is_empty() or username.length() > 24:
+				return "Enter a public username of at most 24 characters."
 		ADMIN_REMOVE_TOURNAMENT_ENTRANT, ADMIN_DISQUALIFY_ENTRANT:
 			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
 				return "Invalid tournament id."

@@ -1,4 +1,4 @@
-extends VBoxContainer
+extends BoxContainer
 
 ## In-client tournament browser and admin controls.
 ##
@@ -6,8 +6,12 @@ extends VBoxContainer
 ## remains authorized server-side; can_run_tournaments is only used to show or
 ## hide the admin section.
 
-signal notice(message: String)
 signal observe_requested(room_id: String, has_bot: bool)
+signal notice_changed(message: String)
+
+const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
+const TournamentScript = preload("res://scripts/server/Tournament.gd")
+const TournamentBracketPreviewScript = preload("res://scripts/ui/TournamentBracketPreview.gd")
 
 var _lobby_client: LobbyClient = null
 var _configured_client: LobbyClient = null
@@ -19,7 +23,8 @@ var _selected_tournament_id: String = ""
 var _pending_select_id: String = ""
 var _selected_deck_id: String = ""
 
-var _notice_label: Label = null
+var _notice_message := ""
+var _tournament_sidebar: VBoxContainer
 var _tournament_list: ItemList = null
 var _deck_option: OptionButton = null
 var _bracket_label: Label = null
@@ -28,7 +33,32 @@ var _watch_button: Button = null
 var _register_button: Button = null
 var _leave_button: Button = null
 
-var _admin_section: VBoxContainer = null
+var _pages: TabContainer
+var _entrants_page: VBoxContainer
+var _entrants_columns: BoxContainer
+var _roster_column: VBoxContainer
+var _entrant_actions: VBoxContainer
+var _ladder_column: VBoxContainer
+var _roster: Label
+var _roster_list: ItemList
+var _remove_entrant_button: Button
+var _username_input: LineEdit
+var _add_user_button: Button
+var _ladder_search: LineEdit
+var _ladder_list: ItemList
+var _ladder_status: Label
+var _previous_ladder_button: Button
+var _next_ladder_button: Button
+var _add_ladder_entrant_button: Button
+var _ladder_filter := LobbyProtocolScript.LADDER_FILTER_BOTS
+var _ladder_page := 0
+var _ladder_last_page := 0
+var _ladder_best_of := 0
+var _ladder_query := ""
+var _ladder_request_id := 0
+var _ladder_loading := false
+var _can_add_entrants := false
+var _can_remove_entrants := false
 var _name_line_edit: LineEdit = null
 var _size_option: OptionButton = null
 var _best_of_option: OptionButton = null
@@ -41,11 +71,27 @@ var _add_bots_button: Button = null
 var _fill_bots_button: Button = null
 var _open_registration_button: Button = null
 var _seed_button: Button = null
+var _seeding_page: VBoxContainer
+var _seeding_list: ItemList
+var _seed_position: SpinBox
+var _move_seed_button: Button
+var _shuffle_seeds_button: Button
+var _save_seeds_button: Button
+var _seeding_preview: TournamentBracketPreviewScript
+var _seeding_scroll: ScrollContainer
+var _seed_drag_hint: Label
+var _seed_order: Array[String] = []
+var _seed_order_dirty := false
 var _start_button: Button = null
 var _pause_button: Button = null
 var _resume_button: Button = null
 var _advance_button: Button = null
 var _cancel_button: Button = null
+var _expand_row: HBoxContainer
+var _capacity_label: Label
+var _expand_size_option: OptionButton
+var _expand_button: Button
+var _expand_status: Label
 var _match_key_line_edit: LineEdit = null
 var _winner_option: OptionButton = null
 var _report_result_button: Button = null
@@ -53,17 +99,23 @@ var _report_result_button: Button = null
 
 func _ready() -> void:
 	name = "TournamentSection"
-	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
-	custom_minimum_size = Vector2(0, 360)
+	add_theme_constant_override("separation", 18)
 	_build_ui()
+	_rebuild_roster()
+	_rebuild_bracket_text()
+	_clear_watch_options()
+	_refresh_player_controls()
+	_refresh_admin_controls()
 
 
 func configure(client: LobbyClient, decks_provider: Callable) -> void:
 	if client == null:
 		return
-	if _configured_client != null and _configured_client != client:
+	if is_instance_valid(_configured_client) and _configured_client != client:
 		_disconnect_client_signals(_configured_client)
+	if not is_instance_valid(_configured_client) or _configured_client != client:
+		_ladder_best_of = 0
 	_lobby_client = client
 	_configured_client = client
 	_decks_provider = decks_provider
@@ -72,72 +124,119 @@ func configure(client: LobbyClient, decks_provider: Callable) -> void:
 	_refresh_deck_options()
 
 
-func open() -> void:
-	show()
+func refresh() -> void:
+	set_notice("Refreshing tournaments...")
 	_refresh_all()
-	_emit_notice("Tournament list refreshed.")
+
+
+func set_notice(message: String) -> void:
+	_notice_message = message
+	notice_changed.emit(message)
 
 
 func refresh_admin_state() -> void:
-	var admin := _lobby_client != null and bool(_lobby_client.can_run_tournaments)
-	if _admin_section != null:
-		_admin_section.visible = admin
+	var admin := is_instance_valid(_lobby_client) and _lobby_client.is_authenticated() and _lobby_client.can_run_tournaments
+	if not admin and _pages.current_tab > 1:
+		_pages.current_tab = 0
+	_entrant_actions.visible = admin
+	_ladder_column.visible = admin
+	_remove_entrant_button.visible = admin
+	_roster_column.size_flags_horizontal = Control.SIZE_FILL if admin else Control.SIZE_EXPAND_FILL
+	_roster_column.size_flags_vertical = Control.SIZE_FILL if admin else Control.SIZE_EXPAND_FILL
+	for index in range(2, _pages.get_tab_count()):
+		_pages.set_tab_hidden(index, not admin)
 	_refresh_admin_controls()
 
 
 func _build_ui() -> void:
-	var header := _add_row(self)
-	var title := _make_label(header, "Tournaments", true)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_make_button(header, "Refresh", _on_refresh_pressed)
-
-	_notice_label = _make_label(self, "Connect to the lobby to browse tournaments.", false)
-	_notice_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-
-	_make_label(self, "Open And Live Tournaments", true)
+	_tournament_sidebar = VBoxContainer.new()
+	_tournament_sidebar.add_theme_constant_override("separation", 10)
+	add_child(_tournament_sidebar)
+	_make_label(_tournament_sidebar, "Choose a tournament", true)
 	_tournament_list = ItemList.new()
 	_tournament_list.name = "TournamentList"
-	_tournament_list.custom_minimum_size = Vector2(0, 150)
-	_tournament_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tournament_list.custom_minimum_size.y = 86
+	_tournament_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_tournament_list.item_selected.connect(_on_tournament_selected)
-	add_child(_tournament_list)
+	_tournament_sidebar.add_child(_tournament_list)
 
-	var deck_row := _add_row(self)
-	_make_label(deck_row, "Deck", false)
+	_pages = TabContainer.new()
+	_pages.name = "TournamentTabs"
+	_pages.use_hidden_tabs_for_min_size = false
+	_pages.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pages.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(_pages)
+	var player_page := _add_page("Play & Watch")
+	_make_label(player_page, "Register with a saved deck", true)
+	var deck_row := _add_row(player_page)
 	_deck_option = OptionButton.new()
 	_deck_option.name = "TournamentDeckOption"
+	_deck_option.fit_to_longest_item = false
+	_deck_option.clip_text = true
+	_deck_option.custom_minimum_size.x = 100
 	_deck_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_deck_option.item_selected.connect(_on_deck_selected)
 	deck_row.add_child(_deck_option)
 	_register_button = _make_button(deck_row, "Register", _on_register_pressed)
 	_leave_button = _make_button(deck_row, "Leave", _on_leave_pressed)
 
-	_make_label(self, "Bracket", true)
-	_bracket_label = _make_label(self, "Select a tournament to view its bracket.", false)
-	_bracket_label.name = "BracketLabel"
-	_bracket_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_bracket_label.custom_minimum_size = Vector2(0, 100)
-
-	var watch_row := _add_row(self)
-	_make_label(watch_row, "Watch", false)
+	_make_label(player_page, "Watch a live match", true)
+	var watch_row := _add_row(player_page)
 	_watch_option = OptionButton.new()
 	_watch_option.name = "TournamentWatchOption"
+	_watch_option.fit_to_longest_item = false
+	_watch_option.clip_text = true
+	_watch_option.custom_minimum_size.x = 100
 	_watch_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	watch_row.add_child(_watch_option)
 	_watch_button = _make_button(watch_row, "Watch Match", _on_watch_pressed)
 	_watch_button.disabled = true
 
-	_add_separator()
-	_admin_section = VBoxContainer.new()
-	_admin_section.name = "TournamentAdminSection"
-	_admin_section.visible = false
-	_admin_section.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	add_child(_admin_section)
-	_build_admin_ui(_admin_section)
+	_add_separator_to(player_page)
+	_make_label(player_page, "Bracket", true)
+	var bracket_scroll := ScrollContainer.new()
+	bracket_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	bracket_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	player_page.add_child(bracket_scroll)
+	_bracket_label = _make_label(bracket_scroll, "Select a tournament to view its bracket.", false)
+	_bracket_label.name = "BracketLabel"
+	_bracket_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_bracket_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	_entrants_page = _add_page("Entrants")
+	_build_entrants_page()
+	_build_run_page(_add_page("Run Bracket"))
+	_seeding_page = _add_page("Seeding")
+	_build_seeding_page()
+	_build_create_page(_add_page("Create"))
+	for index in range(2, _pages.get_tab_count()):
+		_pages.set_tab_hidden(index, true)
+	_pages.tab_changed.connect(_on_page_changed)
 
 
-func _build_admin_ui(parent: VBoxContainer) -> void:
-	_make_label(parent, "Admin - Create Tournament", true)
+func fit_to_width(width: float) -> void:
+	vertical = width < 1120.0
+	var sidebar_width := 0.0 if vertical else clampf(width * 0.24, 300.0, 440.0)
+	_tournament_sidebar.custom_minimum_size.x = sidebar_width
+	var tab_width := width if vertical else width - sidebar_width - get_theme_constant("separation")
+	_entrants_columns.vertical = tab_width < 900.0
+	_roster_column.custom_minimum_size.x = 0.0 if _entrants_columns.vertical else clampf(tab_width * 0.36, 320.0, 460.0)
+
+
+func _add_page(title: String) -> VBoxContainer:
+	var page := MarginContainer.new()
+	page.name = title
+	for side in ["left", "top", "right", "bottom"]:
+		page.add_theme_constant_override("margin_" + side, 12)
+	_pages.add_child(page)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 10)
+	page.add_child(content)
+	return content
+
+
+func _build_create_page(parent: VBoxContainer) -> void:
+	_make_label(parent, "Tournament setup", true)
 
 	var name_row := _add_row(parent)
 	_name_line_edit = LineEdit.new()
@@ -150,16 +249,14 @@ func _build_admin_ui(parent: VBoxContainer) -> void:
 	var format_row := _add_row(parent)
 	_make_label(format_row, "Size", false)
 	_size_option = OptionButton.new()
-	_size_option.add_item("4 players")
-	_size_option.add_item("8 players")
-	_size_option.add_item("16 players")
+	for size_option: int in LobbyProtocolScript.TOURNAMENT_SIZES:
+		_size_option.add_item("%d players" % size_option, size_option)
 	format_row.add_child(_size_option)
 	_make_label(format_row, "Format", false)
 	_best_of_option = OptionButton.new()
 	_best_of_option.add_item("Bo1")
 	_best_of_option.add_item("Bo3")
 	format_row.add_child(_best_of_option)
-	_make_button(format_row, "Create", _on_create_pressed)
 
 	var policy_row := _add_row(parent)
 	_make_label(policy_row, "Deck", false)
@@ -167,25 +264,107 @@ func _build_admin_ui(parent: VBoxContainer) -> void:
 	_deck_policy_option.add_item("Locked at registration")
 	_deck_policy_option.add_item("Per round")
 	policy_row.add_child(_deck_policy_option)
+	var timing_row := _add_row(parent)
 	_auto_advance_check = CheckButton.new()
 	_auto_advance_check.text = "Auto-advance"
 	_auto_advance_check.button_pressed = true
-	policy_row.add_child(_auto_advance_check)
-	_make_label(policy_row, "Concurrent", false)
+	timing_row.add_child(_auto_advance_check)
+	_make_label(timing_row, "Concurrent matches", false)
 	_max_concurrent_spin = SpinBox.new()
 	_max_concurrent_spin.min_value = 1
 	_max_concurrent_spin.max_value = 16
 	_max_concurrent_spin.step = 1
 	_max_concurrent_spin.value = 2
-	policy_row.add_child(_max_concurrent_spin)
+	timing_row.add_child(_max_concurrent_spin)
+	_make_button(parent, "Create Tournament", _on_create_pressed)
 
+
+func _build_entrants_page() -> void:
+	_entrants_columns = BoxContainer.new()
+	_entrants_columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_entrants_columns.add_theme_constant_override("separation", 20)
+	_entrants_page.add_child(_entrants_columns)
+	_roster_column = VBoxContainer.new()
+	_roster_column.add_theme_constant_override("separation", 10)
+	_entrants_columns.add_child(_roster_column)
+	_entrant_actions = VBoxContainer.new()
+	_entrant_actions.add_theme_constant_override("separation", 10)
+	_entrant_actions.hide()
+	_roster_column.add_child(_entrant_actions)
+	var parent := _entrant_actions
+	_make_label(parent, "Add a user", true)
+	var user_row := _add_row(parent)
+	_username_input = LineEdit.new()
+	_username_input.placeholder_text = "Public username"
+	_username_input.max_length = 24
+	_username_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_username_input.text_changed.connect(_on_username_changed)
+	_username_input.text_submitted.connect(_on_username_submitted)
+	user_row.add_child(_username_input)
+	_add_user_button = _make_button(user_row, "Add User", _on_add_user_pressed)
+
+	_build_generate_bots_controls(parent)
+	_add_separator_to(_roster_column)
+	var roster_header := _add_row(_roster_column)
+	var roster_title := _make_label(roster_header, "Roster", true)
+	roster_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_remove_entrant_button = _make_button(roster_header, "Remove", _on_remove_entrant_pressed)
+	_remove_entrant_button.tooltip_text = "Remove the selected entrant before the bracket starts."
+	_remove_entrant_button.hide()
+	_roster = _make_label(_roster_column, "", false)
+	_roster_list = ItemList.new()
+	_roster_list.custom_minimum_size.y = 72
+	_roster_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_roster_list.mouse_default_cursor_shape = Control.CURSOR_ARROW
+	_roster_list.item_selected.connect(_on_roster_item_selected)
+	_roster_column.add_child(_roster_list)
+
+	_ladder_column = VBoxContainer.new()
+	_ladder_column.add_theme_constant_override("separation", 10)
+	_ladder_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ladder_column.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_ladder_column.hide()
+	_entrants_columns.add_child(_ladder_column)
+	var ladder_header := _add_row(_ladder_column)
+	var ladder_title := _make_label(ladder_header, "Add from the ladder", true)
+	ladder_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var ladder_filter := OptionButton.new()
+	ladder_filter.add_item("Bots")
+	ladder_filter.add_item("Players")
+	ladder_filter.item_selected.connect(_on_ladder_filter_selected)
+	ladder_header.add_child(ladder_filter)
+	var search_row := _add_row(_ladder_column)
+	_ladder_search = LineEdit.new()
+	_ladder_search.placeholder_text = "Search by bot name or owner"
+	_ladder_search.max_length = 64
+	_ladder_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ladder_search.text_submitted.connect(_on_ladder_search_submitted)
+	search_row.add_child(_ladder_search)
+	_make_button(search_row, "Search", _on_ladder_search_pressed)
+
+	_ladder_list = ItemList.new()
+	_ladder_list.custom_minimum_size.y = 86
+	_ladder_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_ladder_list.item_selected.connect(_on_ladder_item_selected)
+	_ladder_column.add_child(_ladder_list)
+	_ladder_status = _make_label(_ladder_column, "", false)
+	var ladder_actions := _add_row(_ladder_column)
+	_previous_ladder_button = _make_button(ladder_actions, "Previous", _on_previous_ladder_pressed)
+	_next_ladder_button = _make_button(ladder_actions, "Next", _on_next_ladder_pressed)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ladder_actions.add_child(spacer)
+	_add_ladder_entrant_button = _make_button(ladder_actions, "Add Selected Bot", _on_add_ladder_entrant_pressed)
+
+
+func _build_generate_bots_controls(parent: VBoxContainer) -> void:
 	_add_separator_to(parent)
-	_make_label(parent, "Admin - Bots", true)
+	_make_label(parent, "Generate new bots", true)
 	var bots_row := _add_row(parent)
-	_make_label(bots_row, "Add", false)
+	_make_label(bots_row, "Count", false)
 	_bot_count_spin = SpinBox.new()
 	_bot_count_spin.min_value = 1
-	_bot_count_spin.max_value = 16
+	_bot_count_spin.max_value = LobbyProtocolScript.MAX_TOURNAMENT_SIZE
 	_bot_count_spin.step = 1
 	_bot_count_spin.value = 1
 	bots_row.add_child(_bot_count_spin)
@@ -195,33 +374,93 @@ func _build_admin_ui(parent: VBoxContainer) -> void:
 	_bot_god_line_edit.placeholder_text = "Any legal god"
 	_bot_god_line_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bots_row.add_child(_bot_god_line_edit)
-	_add_bots_button = _make_button(bots_row, "Add Bots", _on_add_bots_pressed)
-	_fill_bots_button = _make_button(bots_row, "Fill Bracket", _on_fill_bots_pressed)
+	var generate_actions := _add_row(parent)
+	_add_bots_button = _make_button(generate_actions, "Generate", _on_add_bots_pressed)
+	_fill_bots_button = _make_button(generate_actions, "Fill Open Seats", _on_fill_bots_pressed)
 
-	_add_separator_to(parent)
-	_make_label(parent, "Admin - Bracket Control", true)
+
+func _build_run_page(parent: VBoxContainer) -> void:
+	_make_label(parent, "Start and advance", true)
 	var status_row_one := _add_row(parent)
 	_open_registration_button = _make_button(status_row_one, "Open Registration", _on_open_registration_pressed)
-	_seed_button = _make_button(status_row_one, "Seed", _on_seed_pressed)
+	_seed_button = _make_button(status_row_one, "Set Seeding", _on_seed_pressed)
 	_start_button = _make_button(status_row_one, "Start", _on_start_pressed)
 	_pause_button = _make_button(status_row_one, "Pause", _on_pause_pressed)
 	var status_row_two := _add_row(parent)
 	_resume_button = _make_button(status_row_two, "Resume", _on_resume_pressed)
 	_advance_button = _make_button(status_row_two, "Advance Round", _on_advance_pressed)
-	_cancel_button = _make_button(status_row_two, "Cancel", _on_cancel_pressed)
+	_cancel_button = _make_button(status_row_two, "Cancel Tournament", _on_cancel_pressed)
 
+	_expand_row = _add_row(parent)
+	_capacity_label = _make_label(_expand_row, "", false)
+	_expand_size_option = OptionButton.new()
+	_expand_row.add_child(_expand_size_option)
+	_expand_button = _make_button(_expand_row, "Expand Tournament", _on_expand_pressed)
+	_expand_status = _make_label(parent, "This lobby server needs an update to expand tournaments.", false)
+	_expand_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_expand_status.add_theme_color_override("font_color", Color("eacb91"))
+
+	_add_separator_to(parent)
+	_make_label(parent, "Override a match result", true)
 	var result_row := _add_row(parent)
-	_make_label(result_row, "Override", false)
 	_match_key_line_edit = LineEdit.new()
 	_match_key_line_edit.name = "TournamentMatchKeyLineEdit"
-	_match_key_line_edit.placeholder_text = "r1m1"
-	_match_key_line_edit.custom_minimum_size = Vector2(70, 0)
+	_match_key_line_edit.placeholder_text = "Match ID (e.g. r1m1)"
+	_match_key_line_edit.custom_minimum_size.x = 150
 	result_row.add_child(_match_key_line_edit)
 	_winner_option = OptionButton.new()
 	_winner_option.name = "TournamentWinnerOption"
+	_winner_option.fit_to_longest_item = false
+	_winner_option.clip_text = true
+	_winner_option.custom_minimum_size.x = 100
 	_winner_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	result_row.add_child(_winner_option)
 	_report_result_button = _make_button(result_row, "Set Winner", _on_report_result_pressed)
+
+
+func _build_seeding_page() -> void:
+	var columns := HBoxContainer.new()
+	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	columns.add_theme_constant_override("separation", 20)
+	_seeding_page.add_child(columns)
+	var order := VBoxContainer.new()
+	order.custom_minimum_size.x = 300
+	order.add_theme_constant_override("separation", 10)
+	columns.add_child(order)
+	_make_label(order, "Seed order", true)
+	_seeding_list = ItemList.new()
+	_seeding_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_seeding_list.custom_minimum_size.y = 100
+	_seeding_list.item_selected.connect(_on_seed_entrant_selected)
+	order.add_child(_seeding_list)
+
+	var move_row := _add_row(order)
+	_make_label(move_row, "Seed #", false)
+	_seed_position = SpinBox.new()
+	_seed_position.min_value = 1
+	_seed_position.step = 1
+	move_row.add_child(_seed_position)
+	_move_seed_button = _make_button(move_row, "Move Selected", _on_move_seed_pressed)
+
+	var actions := _add_row(order)
+	_shuffle_seeds_button = _make_button(actions, "Shuffle", _on_shuffle_seeds_pressed)
+	_save_seeds_button = _make_button(actions, "Save Seeding", _on_save_seeds_pressed)
+
+	var preview := VBoxContainer.new()
+	preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	preview.add_theme_constant_override("separation", 10)
+	columns.add_child(preview)
+	_make_label(preview, "Bracket preview", true)
+	_seed_drag_hint = _make_label(preview, "Drag one Round 1 entrant onto another to swap their seeds.", false)
+	_seed_drag_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_seeding_scroll = ScrollContainer.new()
+	_seeding_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	preview.add_child(_seeding_scroll)
+	_seeding_preview = TournamentBracketPreviewScript.new()
+	_seeding_preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_seeding_scroll.add_child(_seeding_preview)
+	_seeding_preview.entrant_selected.connect(_on_bracket_entrant_selected)
+	_seeding_preview.seed_swap_requested.connect(_on_bracket_seed_swap_requested, CONNECT_DEFERRED)
 
 
 func _connect_client_signals(client: LobbyClient) -> void:
@@ -237,6 +476,8 @@ func _connect_client_signals(client: LobbyClient) -> void:
 		client.login_succeeded.connect(_on_login_succeeded)
 	if not client.reconnect_succeeded.is_connected(_on_reconnect_succeeded):
 		client.reconnect_succeeded.connect(_on_reconnect_succeeded)
+	if not client.bot_ladder_received.is_connected(_on_ladder_received):
+		client.bot_ladder_received.connect(_on_ladder_received)
 
 
 func _disconnect_client_signals(client: LobbyClient) -> void:
@@ -252,11 +493,13 @@ func _disconnect_client_signals(client: LobbyClient) -> void:
 		client.login_succeeded.disconnect(_on_login_succeeded)
 	if client.reconnect_succeeded.is_connected(_on_reconnect_succeeded):
 		client.reconnect_succeeded.disconnect(_on_reconnect_succeeded)
+	if client.bot_ladder_received.is_connected(_on_ladder_received):
+		client.bot_ladder_received.disconnect(_on_ladder_received)
 
 
 func _refresh_all() -> void:
 	_refresh_deck_options()
-	if _lobby_client == null or not _lobby_client.is_authenticated():
+	if not is_instance_valid(_lobby_client) or not _lobby_client.is_authenticated():
 		_emit_notice("Connect and sign in to the lobby before using tournaments.")
 		return
 	_lobby_client.list_tournaments()
@@ -265,12 +508,9 @@ func _refresh_all() -> void:
 	refresh_admin_state()
 
 
-func _on_refresh_pressed() -> void:
-	_refresh_all()
-	_emit_notice("Tournament list refreshed.")
-
-
 func _on_tournament_selected(index: int) -> void:
+	if not _require_client():
+		return
 	var tournament_id := str(_tournament_list.get_item_metadata(index)).strip_edges()
 	if tournament_id.is_empty():
 		return
@@ -280,10 +520,13 @@ func _on_tournament_selected(index: int) -> void:
 	_refresh_player_controls()
 	_refresh_admin_controls()
 	_rebuild_bracket_text()
+	_rebuild_roster()
 	_clear_watch_options()
 
 
 func _on_tournament_list_received(tournaments: Array) -> void:
+	if _notice_message == "Refreshing tournaments...":
+		set_notice("")
 	_tournaments.clear()
 	for entry_variant in tournaments:
 		if not entry_variant is Dictionary:
@@ -304,7 +547,9 @@ func _on_tournament_snapshot_received(snapshot: Dictionary) -> void:
 	_rebuild_bracket_text()
 	_rebuild_watch_options()
 	_rebuild_winner_options()
+	_rebuild_roster()
 	_refresh_admin_controls()
+	_maybe_request_ladder()
 
 
 func _on_tournament_result_received(success: bool, message: String, tournament_id: String, action: String) -> void:
@@ -313,6 +558,10 @@ func _on_tournament_result_received(success: bool, message: String, tournament_i
 		return
 	if action == "create" and not tournament_id.strip_edges().is_empty():
 		_pending_select_id = tournament_id.strip_edges()
+	if action == "add_user" and tournament_id == _selected_tournament_id:
+		_username_input.clear()
+	if action == "seed" and tournament_id == _selected_tournament_id:
+		_seed_order_dirty = false
 	_refresh_all()
 
 
@@ -321,8 +570,8 @@ func _on_account_decks_changed(_decks: Array, _preferred_deck_id: String) -> voi
 
 
 func _on_login_succeeded(_session_id: String, _reconnect_token: String, _player_name: String) -> void:
-	refresh_admin_state()
-	_refresh_all()
+	_ladder_best_of = 0
+	refresh()
 
 
 func _on_reconnect_succeeded(
@@ -332,8 +581,8 @@ func _on_reconnect_succeeded(
 	_room: Dictionary,
 	_active_match_info: Dictionary
 ) -> void:
-	refresh_admin_state()
-	_refresh_all()
+	_ladder_best_of = 0
+	refresh()
 
 
 func _rebuild_tournament_list() -> void:
@@ -355,11 +604,15 @@ func _rebuild_tournament_list() -> void:
 			label += "  You: %s" % your_status
 		var index := _tournament_list.add_item(label)
 		_tournament_list.set_item_metadata(index, tournament_id)
+		_tournament_list.set_item_tooltip(index, label)
 
 	var select_index := -1
+	var created_selected := false
 	if not _pending_select_id.is_empty():
 		select_index = _find_tournament_row(_pending_select_id)
-		_pending_select_id = ""
+		if select_index >= 0:
+			created_selected = true
+			_pending_select_id = ""
 	if select_index < 0 and not _selected_tournament_id.is_empty():
 		select_index = _find_tournament_row(_selected_tournament_id)
 	if select_index < 0 and _tournament_list.item_count > 0:
@@ -370,10 +623,18 @@ func _rebuild_tournament_list() -> void:
 		if selected_id != _selected_tournament_id:
 			_selected_tournament_id = selected_id
 			_snapshot.clear()
-		if not _selected_tournament_id.is_empty() and _lobby_client != null and _lobby_client.is_authenticated():
+			_rebuild_bracket_text()
+			_rebuild_roster()
+			_clear_watch_options()
+		if is_instance_valid(_lobby_client) and _lobby_client.is_authenticated():
 			_lobby_client.request_tournament(_selected_tournament_id)
+			if created_selected and _lobby_client.can_run_tournaments:
+				_pages.current_tab = _entrants_page.get_parent().get_index()
 	_refresh_player_controls()
 	_refresh_admin_controls()
+	if _tournament_list.item_count == 0:
+		var empty_row := _tournament_list.add_item("No tournaments available.")
+		_tournament_list.set_item_disabled(empty_row, true)
 
 
 func _find_tournament_row(tournament_id: String) -> int:
@@ -414,10 +675,12 @@ func _refresh_deck_options() -> void:
 	if selected_index >= 0:
 		_deck_option.select(selected_index)
 		_selected_deck_id = str(_deck_option.get_item_metadata(selected_index))
+		_deck_option.disabled = false
 	else:
 		_selected_deck_id = ""
-	if _register_button != null:
-		_register_button.disabled = _deck_option.item_count == 0
+		_deck_option.add_item("No saved decks")
+		_deck_option.disabled = true
+	_refresh_player_controls()
 
 
 func _on_deck_selected(index: int) -> void:
@@ -439,70 +702,59 @@ func _refresh_player_controls() -> void:
 
 
 func _rebuild_bracket_text() -> void:
-	if _bracket_label == null:
-		return
-	if _snapshot.is_empty():
-		_bracket_label.text = "Select a tournament to view its bracket."
-		return
+	_bracket_label.text = _format_bracket(_snapshot)
+	_sync_seed_order()
+
+
+func _format_bracket(snapshot: Dictionary) -> String:
+	if snapshot.is_empty():
+		return "Select a tournament to view its bracket."
 	var lines: Array[String] = []
-	lines.append("%s  -  %s" % [
-		str(_snapshot.get("name", _selected_tournament_id)),
-		str(_snapshot.get("status", "draft")),
+	lines.append("%s  ·  %s" % [
+		str(snapshot.get("name", _selected_tournament_id)),
+		str(snapshot.get("status", "draft")).capitalize(),
 	])
-	lines.append("Size %d  |  Bo%d  |  Deck policy: %s  |  Round %d" % [
-		int(_snapshot.get("size", 0)),
-		int(_snapshot.get("best_of", 1)),
-		str(_snapshot.get("deck_policy", "locked")),
-		int(_snapshot.get("round", 0)),
+	lines.append("%d / %d entrants  ·  Best of %d  ·  %s" % [
+		int(snapshot.get("entrant_count", 0)), int(snapshot.get("size", 0)),
+		int(snapshot.get("best_of", 1)),
+		"Decks locked at entry" if snapshot.get("deck_policy") == "locked" else "Decks per round",
 	])
-	var champion_name := str(_snapshot.get("champion_name", "")).strip_edges()
+	var champion_name := str(snapshot.get("champion_name", "")).strip_edges()
 	if not champion_name.is_empty():
 		lines.append("Champion: %s" % champion_name)
 
-	var entrants = _snapshot.get("entrants", [])
-	if entrants is Array:
-		lines.append("Entrants:")
-		for entrant_variant in entrants as Array:
-			if not entrant_variant is Dictionary:
-				continue
-			var entrant := entrant_variant as Dictionary
-			var marker := "BOT" if str(entrant.get("kind", "")) == "bot" else "HUMAN"
-			lines.append("  %s [%s] seed %d - %s" % [
-				str(entrant.get("player_name", "?")),
-				marker,
-				int(entrant.get("seed", 0)),
-				str(entrant.get("status", "registered")),
-			])
-
-	var matches = _snapshot.get("matches", [])
-	if matches is Array:
-		lines.append("Matches:")
-		for match_variant in matches as Array:
-			if not match_variant is Dictionary:
-				continue
-			var bracket_match := match_variant as Dictionary
-			var score: Dictionary = bracket_match.get("score", {}) if bracket_match.get("score", {}) is Dictionary else {}
-			var winner_id := str(bracket_match.get("winner_entrant_id", "")).strip_edges()
-			var suffix := ""
-			if not winner_id.is_empty():
-				suffix = "  winner=%s" % _entrant_name(winner_id)
-			elif bool(bracket_match.get("viewer_is_participant", false)):
-				suffix = "  (your match)"
-			lines.append("  %s R%d: %s vs %s  [%s %s-%s]%s" % [
-				str(bracket_match.get("key", "?")),
-				int(bracket_match.get("round", 0)),
-				str(bracket_match.get("a_name", "?")),
-				str(bracket_match.get("b_name", "?")),
-				str(bracket_match.get("state", "pending")),
-				str(score.get("a", 0)),
-				str(score.get("b", 0)),
-				suffix,
-			])
-	_bracket_label.text = "\n".join(lines)
+	var matches: Array = snapshot.get("matches", [])
+	if matches.is_empty():
+		lines.append("")
+		lines.append("Pairings will appear once the bracket is seeded.")
+	var last_round := -1
+	for bracket_match: Dictionary in matches:
+		var round_number := int(bracket_match.get("round", 0))
+		if round_number != last_round:
+			last_round = round_number
+			lines.append("")
+			lines.append("Round %d" % round_number)
+		var state := str(bracket_match.get("state", "pending")).capitalize()
+		var winner_id := str(bracket_match.get("winner_entrant_id", "")).strip_edges()
+		if not winner_id.is_empty():
+			var winner_name := _entrant_name(snapshot, winner_id)
+			state = "%s advances by bye" % winner_name if bracket_match.get("note") == "Bye" else "%s won" % winner_name
+		elif bool(bracket_match.get("viewer_is_participant", false)):
+			state += " · Your match"
+		var score: Dictionary = bracket_match.get("score", {})
+		if score.has("a") and score.has("b"):
+			state += "  %s–%s" % [score["a"], score["b"]]
+		var a_name := str(bracket_match.get("a_name", ""))
+		var b_name := str(bracket_match.get("b_name", ""))
+		lines.append("%s vs %s  ·  %s  (%s)" % [
+			"TBD" if a_name.is_empty() else a_name, "TBD" if b_name.is_empty() else b_name,
+			state, str(bracket_match.get("key", "?")),
+		])
+	return "\n".join(lines)
 
 
-func _entrant_name(entrant_id: String) -> String:
-	var entrants = _snapshot.get("entrants", [])
+func _entrant_name(snapshot: Dictionary, entrant_id: String) -> String:
+	var entrants = snapshot.get("entrants", [])
 	if entrants is Array:
 		for entrant_variant in entrants as Array:
 			if not entrant_variant is Dictionary:
@@ -513,9 +765,161 @@ func _entrant_name(entrant_id: String) -> String:
 	return entrant_id
 
 
+func _sync_seed_order() -> void:
+	var selected := _seeding_list.get_selected_items()
+	var selected_id := str(_seeding_list.get_item_metadata(selected[0])) if not selected.is_empty() else ""
+	var entrants: Array = _snapshot.get("entrants", [])
+	var entries_by_id := {}
+	for entrant: Dictionary in entrants:
+		entries_by_id[str(entrant.get("entrant_id", ""))] = entrant
+	if _seed_order_dirty:
+		if _seed_order.size() != entries_by_id.size():
+			_seed_order_dirty = false
+		else:
+			for entrant_id in _seed_order:
+				if not entries_by_id.has(entrant_id):
+					_seed_order_dirty = false
+					break
+	if not _seed_order_dirty:
+		var ordered := entrants.duplicate()
+		ordered.sort_custom(_seed_entry_before)
+		_seed_order.clear()
+		for entrant: Dictionary in ordered:
+			var entrant_id := str(entrant.get("entrant_id", ""))
+			if not entrant_id.is_empty():
+				_seed_order.append(entrant_id)
+	_render_seeding(selected_id)
+
+
+func _seed_entry_before(a: Dictionary, b: Dictionary) -> bool:
+	var a_seed := int(a.get("seed", 0))
+	var b_seed := int(b.get("seed", 0))
+	if a_seed != b_seed:
+		if a_seed == 0 or b_seed == 0:
+			return a_seed > 0
+		return a_seed < b_seed
+	return str(a.get("player_name", "")).nocasecmp_to(str(b.get("player_name", ""))) < 0
+
+
+func _render_seeding(entrant_to_select: String = "") -> void:
+	_seeding_list.clear()
+	var selected_index := -1
+	for index in range(_seed_order.size()):
+		var entrant_id := _seed_order[index]
+		var row := _seeding_list.add_item("%d. %s" % [index + 1, _entrant_name(_snapshot, entrant_id)])
+		_seeding_list.set_item_metadata(row, entrant_id)
+		if entrant_id == entrant_to_select:
+			_seeding_list.select(row)
+			_seeding_list.ensure_current_is_visible()
+			selected_index = row
+	_seed_position.max_value = maxi(1, _seed_order.size())
+	if selected_index >= 0:
+		_seed_position.value = selected_index + 1
+	var can_seed := _can_seed_tournament()
+	_seed_position.editable = can_seed
+	_move_seed_button.disabled = not can_seed or selected_index < 0
+	_shuffle_seeds_button.disabled = not can_seed
+	_save_seeds_button.disabled = not can_seed
+	_seed_drag_hint.visible = can_seed
+	if not can_seed:
+		_seeding_preview.set_bracket(_snapshot)
+		_seeding_preview.focus_entrant(entrant_to_select)
+		return
+	# Run the same pairing code as the lobby using only public snapshot fields.
+	var preview := TournamentScript.from_dict(_snapshot)
+	preview.seed_entrants(TournamentScript.SEED_MANUAL, _seed_order)
+	preview.build_bracket()
+	_seeding_preview.set_bracket(preview.to_snapshot(), true)
+	_seeding_preview.focus_entrant(entrant_to_select)
+
+
+func _can_seed_tournament() -> bool:
+	return _seed_order.size() >= 2 and _snapshot.get("status") in ["draft", "registration", "seeded"]
+
+
+func _on_seed_entrant_selected(index: int) -> void:
+	_seed_position.value = index + 1
+	_move_seed_button.disabled = not _can_seed_tournament()
+	_focus_seeding_match(_seed_order[index])
+
+
+func _on_bracket_entrant_selected(entrant_id: String) -> void:
+	var index := _seed_order.find(entrant_id)
+	if index < 0:
+		return
+	_seeding_list.select(index)
+	_seeding_list.ensure_current_is_visible()
+	_seed_position.value = index + 1
+	_move_seed_button.disabled = not _can_seed_tournament()
+	_seeding_preview.focus_entrant(entrant_id)
+
+
+func _on_bracket_seed_swap_requested(tournament_id: String, source_id: String, target_id: String) -> void:
+	if _selected_tournament_id != tournament_id or not _can_seed_tournament() or not _seeding_page.is_visible_in_tree():
+		return
+	var source_index := _seed_order.find(source_id)
+	var target_index := _seed_order.find(target_id)
+	if source_index < 0 or target_index < 0 or source_index == target_index:
+		return
+	_seed_order[source_index] = target_id
+	_seed_order[target_index] = source_id
+	_seed_order_dirty = true
+	_render_seeding(source_id)
+	_focus_seeding_match(source_id)
+
+
+func _focus_seeding_match(entrant_id: String) -> void:
+	var card: Rect2 = _seeding_preview.focus_entrant(entrant_id)
+	if not card.has_area():
+		return
+	var visible_width := _seeding_scroll.get_h_scroll_bar().page
+	var left := float(_seeding_scroll.scroll_horizontal)
+	if card.position.x < left or card.end.x > left + visible_width:
+		_seeding_scroll.scroll_horizontal = int(card.get_center().x - visible_width * 0.5)
+	var visible_height := _seeding_scroll.get_v_scroll_bar().page
+	var top := float(_seeding_scroll.scroll_vertical)
+	if card.position.y < top or card.end.y > top + visible_height:
+		_seeding_scroll.scroll_vertical = int(card.get_center().y - visible_height * 0.5)
+
+
+func _on_move_seed_pressed() -> void:
+	if _move_seed_button.disabled:
+		return
+	var selected := _seeding_list.get_selected_items()[0]
+	var target := int(_seed_position.value) - 1
+	if selected == target:
+		return
+	var entrant_id := _seed_order[selected]
+	_seed_order.remove_at(selected)
+	_seed_order.insert(target, entrant_id)
+	_seed_order_dirty = true
+	_render_seeding(entrant_id)
+	_focus_seeding_match(entrant_id)
+
+
+func _on_shuffle_seeds_pressed() -> void:
+	if not _can_seed_tournament():
+		return
+	_seed_order.shuffle()
+	_seed_order_dirty = true
+	_render_seeding()
+
+
+func _on_save_seeds_pressed() -> void:
+	if not _can_seed_tournament() or not _require_client():
+		return
+	_lobby_client.admin_set_tournament_status(_selected_tournament_id, "seed", {
+		"seeds": _seed_order.duplicate(),
+		"seed_mode": TournamentScript.SEED_MANUAL,
+		"require_current_roster": true,
+	})
+
+
 func _clear_watch_options() -> void:
 	if _watch_option != null:
 		_watch_option.clear()
+		_watch_option.add_item("No live matches")
+		_watch_option.disabled = true
 	if _watch_button != null:
 		_watch_button.disabled = true
 
@@ -553,12 +957,17 @@ func _rebuild_watch_options() -> void:
 			])
 			var index := _watch_option.item_count - 1
 			_watch_option.set_item_metadata(index, {"room_id": room_id, "has_bot": has_bot})
-	if _watch_button != null:
-		_watch_button.disabled = _watch_option.item_count == 0
+	if _watch_option.item_count == 0:
+		_clear_watch_options()
+	else:
+		_watch_option.disabled = false
+		_watch_button.disabled = false
 
 
 func _on_watch_pressed() -> void:
-	if _watch_option == null or _watch_option.item_count == 0:
+	if not _require_client():
+		return
+	if _watch_option.disabled or _watch_option.item_count == 0:
 		return
 	var metadata: Dictionary = _watch_option.get_item_metadata(_watch_option.selected)
 	var room_id := str(metadata.get("room_id", "")).strip_edges()
@@ -591,13 +1000,14 @@ func _rebuild_winner_options() -> void:
 
 
 func _refresh_admin_controls() -> void:
-	if _admin_section == null or not _admin_section.visible:
-		return
 	var status := str(_snapshot.get("status", "draft")).strip_edges().to_lower()
 	var entrant_count := int(_snapshot.get("entrant_count", 0))
 	var bracket_size := int(_snapshot.get("size", 0))
 	var pre_start := status in ["draft", "registration", "seeded"]
 	var closed := status in ["finished", "cancelled"]
+	_can_add_entrants = pre_start and entrant_count < bracket_size
+	_can_remove_entrants = pre_start and entrant_count > 0
+	_refresh_entrant_buttons()
 
 	if _open_registration_button != null:
 		_open_registration_button.disabled = not pre_start
@@ -612,17 +1022,229 @@ func _refresh_admin_controls() -> void:
 	if _advance_button != null:
 		_advance_button.disabled = status != "live"
 	if _cancel_button != null:
-		_cancel_button.disabled = closed
+		_cancel_button.disabled = closed or _snapshot.is_empty()
+	_refresh_expansion_options(bracket_size, pre_start)
 	if _add_bots_button != null:
-		_add_bots_button.disabled = not pre_start or entrant_count >= bracket_size
+		_add_bots_button.disabled = not _can_add_entrants
 	if _fill_bots_button != null:
-		_fill_bots_button.disabled = not pre_start or entrant_count >= bracket_size
+		_fill_bots_button.disabled = not _can_add_entrants
 	if _report_result_button != null:
 		_report_result_button.disabled = _winner_option == null or _winner_option.item_count == 0
 
 
+func _refresh_expansion_options(current_size: int, pre_start: bool) -> void:
+	_expand_row.visible = pre_start and current_size > 0
+	_expand_status.hide()
+	if not _expand_row.visible:
+		return
+	var previously_selected := _expand_size_option.get_selected_id()
+	_expand_size_option.clear()
+	for size_option: int in LobbyProtocolScript.TOURNAMENT_SIZES:
+		if size_option > current_size:
+			_expand_size_option.add_item("%d seats" % size_option, size_option)
+	var can_expand := _expand_size_option.item_count > 0
+	_expand_size_option.visible = can_expand
+	_expand_button.visible = can_expand
+	var lobby_supports_expansion := is_instance_valid(_lobby_client) and _lobby_client.supports_tournament_expansion
+	_expand_size_option.disabled = not lobby_supports_expansion
+	_expand_button.disabled = not lobby_supports_expansion
+	var connected := is_instance_valid(_lobby_client) and _lobby_client.is_authenticated()
+	_expand_status.visible = can_expand and connected and not lobby_supports_expansion
+	_capacity_label.text = "%d seats now" % current_size if can_expand else "%d seats (maximum)" % current_size
+	var selected_index := _expand_size_option.get_item_index(previously_selected)
+	if selected_index >= 0:
+		_expand_size_option.select(selected_index)
+
+
+func _on_expand_pressed() -> void:
+	if not _expand_row.visible or not _expand_button.visible or _expand_button.disabled:
+		return
+	if not _require_client() or not _require_tournament():
+		return
+	_lobby_client.admin_update_tournament(_selected_tournament_id, {"size": _expand_size_option.get_selected_id()})
+
+
+func _rebuild_roster() -> void:
+	var selected_id := _selected_roster_entrant_id()
+	_roster_list.clear()
+	if _snapshot.is_empty():
+		_roster.text = "Select a tournament to see its entrants."
+		return
+	for entrant in _snapshot.get("entrants", []):
+		var name := str(entrant.get("player_name", "Player"))
+		if entrant.get("kind") == "bot":
+			name += " (bot)"
+		var seed := int(entrant.get("seed", 0))
+		if seed > 0:
+			name = "#%d %s" % [seed, name]
+		var status := str(entrant.get("status", "registered"))
+		if status != "registered":
+			name += " · " + status.capitalize()
+		var index := _roster_list.add_item(name)
+		var entrant_id := str(entrant.get("entrant_id", ""))
+		_roster_list.set_item_metadata(index, entrant_id)
+		_roster_list.set_item_selectable(index, not entrant_id.is_empty())
+		_roster_list.set_item_tooltip(index, name)
+		if not selected_id.is_empty() and entrant_id == selected_id:
+			_roster_list.select(index)
+	_roster.text = "%d of %d seats filled" % [_roster_list.item_count, int(_snapshot.get("size", 0))]
+
+
+func _refresh_entrant_buttons() -> void:
+	_add_user_button.disabled = not _can_add_entrants or _username_input.text.strip_edges().is_empty()
+	_remove_entrant_button.disabled = not _can_remove_entrants or _selected_roster_entrant_id().is_empty()
+	var format_matches := _ladder_best_of == int(_snapshot.get("best_of", 0)) and not _snapshot.is_empty()
+	_previous_ladder_button.disabled = not format_matches or _ladder_loading or _ladder_page <= 0
+	_next_ladder_button.disabled = not format_matches or _ladder_loading or _ladder_page >= _ladder_last_page
+	_add_ladder_entrant_button.disabled = true
+	var selected := _ladder_list.get_selected_items()
+	if not _can_add_entrants or not format_matches or _ladder_loading or selected.is_empty():
+		return
+	if _ladder_filter == LobbyProtocolScript.LADDER_FILTER_BOTS:
+		var list_id := str(_ladder_list.get_item_metadata(selected[0]))
+		for entrant in _snapshot.get("entrants", []):
+			var bot: Dictionary = entrant.get("bot", {})
+			if str(bot.get("list_id", "")) == list_id:
+				return
+	_add_ladder_entrant_button.disabled = false
+
+
+func _selected_roster_entrant_id() -> String:
+	var selected := _roster_list.get_selected_items()
+	return "" if selected.is_empty() else str(_roster_list.get_item_metadata(selected[0]))
+
+
+func _on_roster_item_selected(_index: int) -> void:
+	_refresh_entrant_buttons()
+
+
+func _on_remove_entrant_pressed() -> void:
+	if _remove_entrant_button.disabled or not _require_client() or not _require_tournament():
+		return
+	_lobby_client.admin_remove_tournament_entrant(_selected_tournament_id, _selected_roster_entrant_id())
+
+
+func _on_page_changed(_index: int) -> void:
+	_maybe_request_ladder()
+
+
+func _maybe_request_ladder() -> void:
+	if _entrant_actions.visible and _pages.get_current_tab_control() == _entrants_page.get_parent() and not _snapshot.is_empty() \
+			and _ladder_best_of != int(_snapshot.get("best_of", 1)):
+		_request_ladder(0)
+
+
+func _on_ladder_filter_selected(index: int) -> void:
+	var players := index == 1
+	_ladder_filter = LobbyProtocolScript.LADDER_FILTER_PLAYERS if players else LobbyProtocolScript.LADDER_FILTER_BOTS
+	_ladder_search.placeholder_text = "Search by public username" if players else "Search by bot name or owner"
+	_add_ladder_entrant_button.text = "Add Selected Player" if players else "Add Selected Bot"
+	_ladder_best_of = 0
+	_ladder_loading = false
+	_ladder_list.clear()
+	_ladder_status.text = ""
+	_refresh_entrant_buttons()
+	if not _snapshot.is_empty():
+		_on_ladder_search_pressed()
+
+
+func _on_ladder_search_submitted(_query: String) -> void:
+	_on_ladder_search_pressed()
+
+
+func _on_ladder_search_pressed() -> void:
+	_ladder_query = _ladder_search.text.strip_edges()
+	_request_ladder(0)
+
+
+func _on_previous_ladder_pressed() -> void:
+	_request_ladder(_ladder_page - 1)
+
+
+func _on_next_ladder_pressed() -> void:
+	_request_ladder(_ladder_page + 1)
+
+
+func _request_ladder(page: int) -> void:
+	if not _require_client() or not _require_tournament() or _snapshot.is_empty():
+		return
+	if not _lobby_client.supports_ladder_pages or not _lobby_client.supports_ladder_filter:
+		_ladder_status.text = "Ladder search unavailable"
+		return
+	# The standalone ladder uses positive request IDs on the same signal.
+	_ladder_request_id -= 1
+	var request_id := _ladder_request_id
+	_ladder_best_of = int(_snapshot.get("best_of", 1))
+	_ladder_loading = true
+	_ladder_list.clear()
+	_ladder_status.text = "Loading Bo%d…" % _ladder_best_of
+	_refresh_entrant_buttons()
+	_lobby_client.request_ladder(_ladder_best_of, page, request_id, _ladder_query, _ladder_filter)
+	await get_tree().create_timer(10).timeout
+	if _ladder_loading and request_id == _ladder_request_id:
+		_ladder_loading = false
+		_ladder_status.text = "Search timed out. Try again."
+		_refresh_entrant_buttons()
+
+
+func _on_ladder_received(summary: Dictionary) -> void:
+	if not _ladder_loading or int(summary.get("request_id", 0)) != _ladder_request_id:
+		return
+	_ladder_loading = false
+	_ladder_page = int(summary.get("page", 0))
+	_ladder_last_page = int(summary.get("last_page", 0))
+	var bots := _ladder_filter == LobbyProtocolScript.LADDER_FILTER_BOTS
+	for row in summary.get("ladder", []):
+		if bool(row.get("is_bot", false)) != bots:
+			continue
+		var name := str(row.get("name", "")).strip_edges()
+		var entrant_key := str(row.get("list_id", "")) if bots else name
+		if entrant_key.is_empty():
+			continue
+		var label := "%s  ·  %s" % [name, str(row.get("rank", ""))]
+		var owner := str(row.get("owner_name", ""))
+		if not owner.is_empty():
+			label += "  ·  " + owner
+		var index := _ladder_list.add_item(label)
+		_ladder_list.set_item_metadata(index, entrant_key)
+	if _ladder_list.item_count == 0:
+		_ladder_status.text = "No matching bots" if bots else "No matching players"
+	else:
+		_ladder_status.text = "Bo%d  ·  %d / %d" % [_ladder_best_of, _ladder_page + 1, _ladder_last_page + 1]
+	_refresh_entrant_buttons()
+
+
+func _on_ladder_item_selected(_index: int) -> void:
+	_refresh_entrant_buttons()
+
+
+func _on_add_ladder_entrant_pressed() -> void:
+	if _add_ladder_entrant_button.disabled or not _require_client():
+		return
+	var index := _ladder_list.get_selected_items()[0]
+	var entrant_key := str(_ladder_list.get_item_metadata(index))
+	if _ladder_filter == LobbyProtocolScript.LADDER_FILTER_BOTS:
+		_lobby_client.admin_add_tournament_bot(_selected_tournament_id, 1, "", entrant_key)
+	else:
+		_lobby_client.admin_add_tournament_user(_selected_tournament_id, entrant_key)
+
+
+func _on_username_changed(_username: String) -> void:
+	_refresh_entrant_buttons()
+
+
+func _on_username_submitted(_username: String) -> void:
+	_on_add_user_pressed()
+
+
+func _on_add_user_pressed() -> void:
+	if _add_user_button.disabled or not _require_client():
+		return
+	_lobby_client.admin_add_tournament_user(_selected_tournament_id, _username_input.text)
+
+
 func _require_client() -> bool:
-	if _lobby_client == null or not _lobby_client.is_authenticated():
+	if not is_instance_valid(_lobby_client) or not _lobby_client.is_authenticated():
 		_emit_notice("Connect and sign in to the lobby first.")
 		return false
 	return true
@@ -641,12 +1263,7 @@ func _on_create_pressed() -> void:
 	var name := _name_line_edit.text.strip_edges()
 	if name.is_empty():
 		name = "Tournament"
-	var size := 4
-	match _size_option.selected:
-		1:
-			size = 8
-		2:
-			size = 16
+	var size := _size_option.get_selected_id()
 	var best_of := 3 if _best_of_option.selected == 1 else 1
 	var deck_policy := "per_round" if _deck_policy_option.selected == 1 else "locked"
 	_lobby_client.admin_create_tournament(
@@ -677,9 +1294,11 @@ func _on_leave_pressed() -> void:
 func _on_add_bots_pressed() -> void:
 	if not _require_client() or not _require_tournament():
 		return
+	var count := int(_bot_count_spin.value)
+	_emit_notice("Generating bots…")
 	_lobby_client.admin_add_tournament_bot(
 		_selected_tournament_id,
-		int(_bot_count_spin.value),
+		count,
 		_bot_god_line_edit.text.strip_edges()
 	)
 
@@ -691,6 +1310,7 @@ func _on_fill_bots_pressed() -> void:
 	if remaining <= 0:
 		_emit_notice("The bracket is already full.")
 		return
+	_emit_notice("Generating bots for %d open seats…" % remaining)
 	_lobby_client.admin_add_tournament_bot(
 		_selected_tournament_id,
 		remaining,
@@ -703,7 +1323,7 @@ func _on_open_registration_pressed() -> void:
 
 
 func _on_seed_pressed() -> void:
-	_admin_status_action("seed")
+	_pages.current_tab = _seeding_page.get_parent().get_index()
 
 
 func _on_start_pressed() -> void:
@@ -771,14 +1391,13 @@ func _emit_notice(message: String) -> void:
 	var text := message.strip_edges()
 	if text.is_empty():
 		return
-	if _notice_label != null:
-		_notice_label.text = text
-	notice.emit(text)
+	set_notice(text)
 
 
 func _add_row(parent: Node) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", 8)
 	parent.add_child(row)
 	return row
 
@@ -786,9 +1405,10 @@ func _add_row(parent: Node) -> HBoxContainer:
 func _make_label(parent: Node, text: String, bold: bool) -> Label:
 	var label := Label.new()
 	label.text = text
-	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	if bold:
 		label.add_theme_font_size_override("font_size", 16)
+		label.add_theme_color_override("font_color", Color("eacb91"))
 	parent.add_child(label)
 	return label
 
@@ -800,10 +1420,6 @@ func _make_button(parent: Node, text: String, callback: Callable) -> Button:
 		button.pressed.connect(callback)
 	parent.add_child(button)
 	return button
-
-
-func _add_separator() -> void:
-	_add_separator_to(self)
 
 
 func _add_separator_to(parent: Node) -> void:

@@ -68,7 +68,7 @@ name: String
 organizer_account_id: String
 status: String                 # draft | registration | seeded | live | finished | cancelled
 format: String                 # "single_elim"
-size: int                      # 4, 8, or 16
+size: int                      # 4, 8, 16, 32, or 64
 best_of: int                   # 1 or 3
 deck_policy: String            # "locked" | "per_round"
 auto_advance: bool             # open next round when the current one completes
@@ -124,8 +124,8 @@ Client -> server:
 | `register_tournament` | `{tournament_id, deck_id}` (locked) or `{}` (per-round) | signed in, account |
 | `unregister_tournament` | `{tournament_id}` | signed in |
 | `admin_create_tournament` | `{name, size, best_of, deck_policy, auto_advance, max_concurrent_matches}` | admin |
-| `admin_update_tournament` | `{tournament_id, name?, registration_closes_unix?, round_deadline_seconds?, max_concurrent_matches?}` | admin |
-| `admin_set_tournament_status` | `{tournament_id, action: "open_registration"\|"close_registration"\|"seed"\|"start"\|"pause"\|"resume"\|"cancel", seeds?}` | admin |
+| `admin_update_tournament` | `{tournament_id, name?, size?, registration_closes_unix?, round_deadline_seconds?, max_concurrent_matches?}` | admin |
+| `admin_set_tournament_status` | `{tournament_id, action: "open_registration"\|"close_registration"\|"seed"\|"start"\|"pause"\|"resume"\|"cancel", seed_mode?, seeds?, require_current_roster?}` | admin |
 | `admin_add_tournament_bot` | `{tournament_id, count, god_name?, list_id?, bot_name_prefix?}` | admin |
 | `admin_remove_tournament_entrant` | `{tournament_id, entrant_id}` | admin |
 | `admin_advance_tournament_round` | `{tournament_id}` | admin |
@@ -143,7 +143,7 @@ Server -> client:
 Notes:
 
 - Keep `validate_request` cases small: `tournament_id` must be a non-empty
-  string <= 64 chars, `size` in `[4, 8, 16]`, `best_of` in `[1, 3]`,
+  string <= 64 chars, `size` in `[4, 8, 16, 32, 64]`, `best_of` in `[1, 3]`,
   `deck_policy` in `["locked", "per_round"]`, bot `count` in `[1, size]`.
 - Add `can_run_tournaments` to the login/reconnect capability payloads (same
   place as `can_view_quarantined_bots`) so the client can show the admin panel.
@@ -404,7 +404,9 @@ Bracket math:
 - 4-player bracket: 2 matches per round, one wave.
 - 8-player bracket: 4 matches per round, one wave (leaves 2 slots for public
   play).
-- 16-player bracket: 8 matches per round, two waves.
+- 16-player bracket: 8 matches in round one, two waves at four concurrent matches.
+- 32-player bracket: 16 matches in round one, four waves at four concurrent matches.
+- 64-player bracket: 32 matches in round one, eight waves at four concurrent matches.
 
 Defaults: `max_concurrent_matches = min(4, supervisor_max - 1)` (so 4 on the
 production box, leaving 2 slots for public play). Warn in the admin panel when
@@ -415,16 +417,18 @@ carry `tournament_id` and are treated as foreground bracket work, so the shedder
 never closes a tournament match to make room for a human match.
 
 Do not launch a whole round at once on a small box: the assignment queue is the
-safety valve, and the per-round deadline should account for waves
+safety valve. Ready pairings in the assignment queue can wait through waves.
+The round deadline still applies to pairings waiting for missing entrants
 (default 20 min Bo1 / 45 min Bo3, admin editable).
 
 ## Client UI
 
 Implemented in `scripts/ui/TournamentPanel.gd` and wired from
 `scripts/Other/MainMenu.gd`. The main menu has a `Tournaments` button that opens
-its own `TournamentContainer` screen with a scrollable body and a `Back` button;
-it does not hide the panel below the multiplayer seek list. The panel uses the
-existing `LobbyClient` tournament API and signals.
+a full-screen view with `Back` and `Refresh` buttons. The tournament list sits
+beside the tabs on wide displays. Long lists and brackets scroll within their
+own areas.
+The panel uses the existing `LobbyClient` tournament API and signals.
 
 Player side:
 
@@ -433,8 +437,8 @@ Player side:
 - Deck option populated from the saved account decks already fetched by
   `request_account_decks`; `Register` and `Leave` call `register_tournament`
   and `unregister_tournament`.
-- Bracket text built from `tournament_snapshot`: entrants with bot/human and
-  seed/status, plus each bracket match with state, score, and winner.
+- `Play & Watch` shows the bracket grouped by round, with each match's state,
+  score, and winner. `Entrants` shows the roster and remaining seats.
 - `Watch Match` on a match with a live lobby room uses the existing
   `OBSERVE_ROOM` spectator path. Bracket snapshots expose `lobby_room_id` for
   this.
@@ -443,12 +447,25 @@ Player side:
 
 Admin side (visible only when `lobby_client.can_run_tournaments`):
 
-- Create controls: name, 4/8/16 size, Bo1/Bo3, locked/per-round deck policy,
+- Create controls: name, 4/8/16/32/64 size, Bo1/Bo3, locked/per-round deck policy,
   auto-advance, and concurrency.
-- Bot controls: add N bots with an optional god restriction, or fill the
-  remaining bracket slots with bots.
-- Status controls: Open Registration, Seed, Start, Pause, Resume, Advance
-  Round, and Cancel.
+- `Entrants` can add an account by public username using its preferred legal
+  saved deck or another legal saved deck on that account. The player can be
+  offline when added.
+- Switch between `Players` and `Bots` to search and add entrants from the
+  tournament's Bo1 or Bo3 ladder. Admins can also generate bots with an
+  optional god restriction or fill the remaining seats with generated bots.
+- Before the bracket starts, select a user or bot in the roster and choose
+  `Remove` beside the roster heading.
+- `Seeding` shows the seed order beside a bracket with connected rounds. Drag
+  a first-round entrant onto another to swap seeds, or enter a seed number
+  and choose `Move Selected`. `Save Seeding`
+  applies the displayed order before the bracket starts.
+- `Run Bracket` has `Cancel Tournament` and lets admins expand to a larger
+  size before play starts. Expansion retains the roster and saved seeds and
+  requires a lobby that advertises expansion support.
+- Status controls: Open Registration, Set Seeding, Start, Pause, Resume, and
+  Advance Round.
 - Result override: pick a match key and winner entrant for unresolved matches;
   admin overrides remain audited on the server.
 
@@ -519,8 +536,8 @@ The admin flag is cosmetic only. Every mutation is still authorized by
   `tournament_id`, `r1m1`, `server_mode = dedicated_headless`, `has_bot = true`,
   `is_bot_self_play = false`, and `advances_rank = false`. The lobby snapshot
   simultaneously reports `finished` with the bot champion and a `done` final
-  match. After the client panel and its dedicated screen wrapper were added,
-  this run passed again as `4GTQHKWB` / `match_KLAEL4R6` with
+  match. After the client panel was added, this run passed again as
+  `LDVNF3SK` / `match_YPE6H6XP` with
   `HOST_RESULT: PASS:tournament_supervised_human_bot` and
   `TOURNAMENT_RESULT_FILE: PASS`, confirming the panel loads in the client
   scene without parse/runtime errors.
@@ -551,12 +568,11 @@ The admin flag is cosmetic only. Every mutation is still authorized by
 
 ## Open Decisions
 
-1. Bracket size/format for v1: 4 and 8 only, or include 16?
-2. Deck policy: locked single deck (recommended for v1) or per-round decks?
-3. Should tournament results appear on player profiles (a "Tournament" tab) or
+1. Deck policy: locked single deck (recommended for v1) or per-round decks?
+2. Should tournament results appear on player profiles (a "Tournament" tab) or
    stay bracket-only for now?
-4. Should admins be allowed to play in their own tournaments (audited), or
+3. Should admins be allowed to play in their own tournaments (audited), or
    should the organizer be blocked from entering?
-5. Auto-advance between rounds (recommended) or manual "Advance round" only?
-6. Bot entrants: fresh random decks per bot (recommended, simplest), specific
+4. Auto-advance between rounds (recommended) or manual "Advance round" only?
+5. Bot entrants: fresh random decks per bot (recommended, simplest), specific
    ladder bots by list id, or a fixed admin-supplied field of bot decks?

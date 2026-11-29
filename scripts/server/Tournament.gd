@@ -4,6 +4,8 @@ class_name Tournament
 ## Server-side bracket state for an admin-run tournament. This is data only:
 ## the LobbyServer/TournamentRunner owns all matchmaking and result validation.
 
+const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
+
 const STATUS_DRAFT := "draft"
 const STATUS_REGISTRATION := "registration"
 const STATUS_SEEDED := "seeded"
@@ -74,7 +76,7 @@ func _init(
 	if name.is_empty():
 		name = "Tournament"
 	organizer_account_id = p_organizer_account_id.strip_edges()
-	size = p_size if p_size in [4, 8, 16] else 4
+	size = p_size if p_size in LobbyProtocolScript.TOURNAMENT_SIZES else 4
 	best_of = 3 if p_best_of == 3 else 1
 	deck_policy = p_deck_policy if p_deck_policy in [DECK_POLICY_LOCKED, DECK_POLICY_PER_ROUND] else DECK_POLICY_LOCKED
 	created_unix = int(Time.get_unix_time_from_system())
@@ -96,7 +98,11 @@ func is_registration_open() -> bool:
 
 
 func can_accept_entrants() -> bool:
-	return status in [STATUS_DRAFT, STATUS_REGISTRATION, STATUS_SEEDED] and entrants.size() < size
+	return can_edit_roster() and entrants.size() < size
+
+
+func can_edit_roster() -> bool:
+	return status in [STATUS_DRAFT, STATUS_REGISTRATION, STATUS_SEEDED]
 
 
 func entrant_count() -> int:
@@ -160,11 +166,18 @@ func add_entrant(entrant: Dictionary) -> bool:
 
 
 func remove_entrant(p_entrant_id: String) -> bool:
-	if not can_accept_entrants():
+	if not can_edit_roster():
 		return false
+	var entrant_id := p_entrant_id.strip_edges()
 	for index in range(entrants.size()):
-		if str(entrants[index].get("entrant_id", "")) == p_entrant_id.strip_edges():
+		if str(entrants[index].get("entrant_id", "")) == entrant_id:
+			var removed_seed := int(entrants[index].get("seed", 0))
 			entrants.remove_at(index)
+			if removed_seed > 0:
+				for entrant in entrants:
+					var seed := int(entrant.get("seed", 0))
+					if seed > removed_seed:
+						entrant["seed"] = seed - 1
 			return true
 	return false
 
@@ -492,7 +505,7 @@ func to_snapshot(viewer_account_id: String = "", include_decks: bool = false) ->
 			"lobby_room_id": str(bracket_match.get("lobby_room_id", "")),
 			"score": score.duplicate(true) if score is Dictionary else {},
 			"note": str(bracket_match.get("note", "")),
-			"viewer_is_participant": viewer_entrant_id == a_id or viewer_entrant_id == b_id,
+			"viewer_is_participant": not viewer_entrant_id.is_empty() and (viewer_entrant_id == a_id or viewer_entrant_id == b_id),
 		})
 	return {
 		"tournament_id": id,

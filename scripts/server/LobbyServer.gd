@@ -586,6 +586,7 @@ func _handle_request(peer_id: int, message: Dictionary) -> void:
 				LobbyProtocolScript.REGISTER_TOURNAMENT, LobbyProtocolScript.UNREGISTER_TOURNAMENT, \
 				LobbyProtocolScript.ADMIN_CREATE_TOURNAMENT, LobbyProtocolScript.ADMIN_UPDATE_TOURNAMENT, \
 				LobbyProtocolScript.ADMIN_SET_TOURNAMENT_STATUS, LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_BOT, \
+				LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_USER, \
 				LobbyProtocolScript.ADMIN_REMOVE_TOURNAMENT_ENTRANT, \
 				LobbyProtocolScript.ADMIN_ADVANCE_TOURNAMENT_ROUND, \
 				LobbyProtocolScript.ADMIN_REPORT_TOURNAMENT_RESULT, \
@@ -610,6 +611,8 @@ func _handle_request(peer_id: int, message: Dictionary) -> void:
 					tournament_runner.handle_status(peer_id, tournament_session, tournament_payload)
 				LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_BOT:
 					tournament_runner.handle_add_bot(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_USER:
+					tournament_runner.handle_add_user(peer_id, tournament_session, tournament_payload)
 				LobbyProtocolScript.ADMIN_REMOVE_TOURNAMENT_ENTRANT:
 					tournament_runner.handle_remove_entrant(peer_id, tournament_session, tournament_payload)
 				LobbyProtocolScript.ADMIN_ADVANCE_TOURNAMENT_ROUND:
@@ -968,6 +971,7 @@ func _complete_login_for_peer(
 		"can_host_below_top_50_bot_matches": _can_host_below_top_50_bot_matches(existing),
 		"can_view_quarantined_bots": _is_admin_account(existing),
 		"can_run_tournaments": _is_admin_account(existing),
+		"supports_tournament_expansion": true,
 		"room": room_snapshot,
 		"active_match_info": active_match_info,
 	})
@@ -1040,6 +1044,7 @@ func _handle_reconnect_request(peer_id: int, payload: Dictionary) -> void:
 		"can_host_below_top_50_bot_matches": _can_host_below_top_50_bot_matches(session),
 		"can_view_quarantined_bots": _is_admin_account(session),
 		"can_run_tournaments": _is_admin_account(session),
+		"supports_tournament_expansion": true,
 		"room": room_snapshot,
 		"active_match_info": active_match_info,
 	})

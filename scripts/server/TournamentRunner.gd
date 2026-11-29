@@ -22,6 +22,7 @@ var tournaments: Dictionary = {}
 var viewer_peer_ids_by_tournament: Dictionary = {}
 var pending_assignments: Array[String] = []
 var pending_advances: Dictionary = {}
+var _bot_batches_in_progress: Dictionary = {}
 var assignment_failures_by_key: Dictionary = {}
 
 var _assignment_elapsed: float = 0.0
@@ -147,19 +148,7 @@ func handle_register(peer_id: int, session: Dictionary, payload: Dictionary) -> 
 			return
 		submission = resolved.get("deck", {}) as Dictionary
 
-	var entrant := {
-		"entrant_id": TournamentScript.make_human_entrant_id(account_id),
-		"kind": "human",
-		"account_id": account_id,
-		"lobby_session_id": _find_connected_session_id_for_account(account_id),
-		"username": str(session.get("username", "")),
-		"player_name": str(session.get("player_name", "Player")),
-		"status": TournamentScript.ENTRANT_REGISTERED,
-		"seed": 0,
-		"rating": _ranked_points_for_account(account_id, tournament.best_of),
-		"deck": submission,
-		"bot": {},
-	}
+	var entrant := _build_human_entrant(tournament, session, submission)
 	if not tournament.add_entrant(entrant):
 		_send_action_result(peer_id, false, "Unable to add that entrant.", tournament.id, "register")
 		return
@@ -186,7 +175,10 @@ func handle_unregister(peer_id: int, session: Dictionary, payload: Dictionary) -
 		_send_action_result(peer_id, false, "You can no longer leave this tournament.", tournament.id, "unregister")
 		return
 	var entrant_id := str(entrant.get("entrant_id", ""))
-	tournament.remove_entrant(entrant_id)
+	if not tournament.remove_entrant(entrant_id):
+		_send_action_result(peer_id, false, "Unable to remove your entry.", tournament.id, "unregister")
+		return
+	_register_viewer(tournament.id, peer_id)
 	_store(tournament)
 	_send_action_result(peer_id, true, "You left %s." % tournament.name, tournament.id, "unregister")
 	broadcast_snapshot(tournament)
@@ -221,6 +213,16 @@ func handle_update(peer_id: int, session: Dictionary, payload: Dictionary) -> vo
 	if tournament == null:
 		_send_action_result(peer_id, false, "That tournament was not found.", "", "update")
 		return
+	var expanded := payload.has("size")
+	if expanded:
+		if not tournament.can_edit_roster():
+			_send_action_result(peer_id, false, "A tournament can only be expanded before the bracket starts.", tournament.id, "update")
+			return
+		var new_size := int(payload["size"])
+		if new_size not in LobbyProtocolScript.TOURNAMENT_SIZES or new_size <= tournament.size:
+			_send_action_result(peer_id, false, "Choose a larger tournament size.", tournament.id, "update")
+			return
+		tournament.size = new_size
 	if payload.has("name"):
 		tournament.name = str(payload.get("name", "")).strip_edges().substr(0, 80)
 	if payload.has("registration_closes_unix"):
@@ -233,7 +235,8 @@ func handle_update(peer_id: int, session: Dictionary, payload: Dictionary) -> vo
 		tournament.auto_advance = bool(payload.get("auto_advance", true))
 	tournament.add_admin_log("update", str(session.get("account_id", "")), payload)
 	_store(tournament)
-	_send_action_result(peer_id, true, "Tournament settings updated.", tournament.id, "update")
+	var message := "Tournament expanded to %d seats." % tournament.size if expanded else "Tournament settings updated."
+	_send_action_result(peer_id, true, message, tournament.id, "update")
 	broadcast_snapshot(tournament)
 
 
@@ -255,6 +258,42 @@ func handle_status(peer_id: int, session: Dictionary, payload: Dictionary) -> vo
 	_send_tournament_list(peer_id, str(session.get("account_id", "")))
 
 
+func handle_add_user(peer_id: int, session: Dictionary, payload: Dictionary) -> void:
+	const ACTION := "add_user"
+	if not _require_admin(peer_id, session, ACTION):
+		return
+	var tournament := get_tournament(str(payload.get("tournament_id", "")))
+	if tournament == null:
+		_send_action_result(peer_id, false, "That tournament was not found.", "", ACTION)
+		return
+	if not tournament.can_accept_entrants():
+		_send_action_result(peer_id, false, "Users can only be added before the bracket starts and while seats are open.", tournament.id, ACTION)
+		return
+	lobby._ensure_account_store()
+	var account: Dictionary = lobby.account_store.get_account_by_username(str(payload.get("username", "")).strip_edges())
+	var account_id := str(account.get("account_id", ""))
+	if account_id.is_empty():
+		_send_action_result(peer_id, false, "No account with that public username was found.", tournament.id, ACTION)
+		return
+	var username := str(account.get("username", ""))
+	if not tournament.find_entrant_by_account(account_id).is_empty():
+		_send_action_result(peer_id, false, "%s is already entered." % username, tournament.id, ACTION)
+		return
+	var submission := _find_legal_account_deck(account_id)
+	if submission.is_empty():
+		_send_action_result(peer_id, false, "%s needs a legal saved deck before you can add them." % username, tournament.id, ACTION)
+		return
+	var entrant := _build_human_entrant(tournament, account, submission)
+	if not tournament.add_entrant(entrant):
+		_send_action_result(peer_id, false, "Unable to add %s." % username, tournament.id, ACTION)
+		return
+	tournament.add_admin_log(ACTION, str(session.get("account_id", "")), {"entrant_id": entrant["entrant_id"]})
+	_register_viewer(tournament.id, peer_id)
+	_store(tournament)
+	_send_action_result(peer_id, true, "Added %s to the tournament." % username, tournament.id, ACTION)
+	broadcast_snapshot(tournament)
+
+
 func handle_add_bot(peer_id: int, session: Dictionary, payload: Dictionary) -> void:
 	if not _require_admin(peer_id, session, "add_bot"):
 		return
@@ -262,39 +301,62 @@ func handle_add_bot(peer_id: int, session: Dictionary, payload: Dictionary) -> v
 	if tournament == null:
 		_send_action_result(peer_id, false, "That tournament was not found.", "", "add_bot")
 		return
-	if tournament.status not in [TournamentScript.STATUS_DRAFT, TournamentScript.STATUS_REGISTRATION, TournamentScript.STATUS_SEEDED]:
+	if not tournament.can_edit_roster():
 		_send_action_result(peer_id, false, "Bots can only be added before the bracket starts.", tournament.id, "add_bot")
 		return
-	var count := clampi(int(payload.get("count", 1)), 1, maxi(1, tournament.size - tournament.entrants.size()))
-	if count <= 0 or tournament.entrants.size() + count > tournament.size:
+	if _bot_batches_in_progress.has(tournament.id):
+		_send_action_result(peer_id, false, "Bots are already being generated for this tournament.", tournament.id, "add_bot")
+		return
+	var remaining := tournament.size - tournament.entrant_count()
+	if remaining <= 0:
 		_send_action_result(peer_id, false, "The bracket is already full.", tournament.id, "add_bot")
 		return
+	var count := clampi(int(payload.get("count", 1)), 1, remaining)
 	var god_name := str(payload.get("god_name", "")).strip_edges()
 	var list_id := str(payload.get("list_id", "")).strip_edges()
+	if not list_id.is_empty():
+		count = 1
 	var added := 0
 	var reserved: Dictionary = {}
 	for entrant in tournament.entrants:
 		if str(entrant.get("kind", "")) != "bot":
 			continue
 		var bot_data: Dictionary = entrant.get("bot", {})
+		if not list_id.is_empty() and str(bot_data.get("list_id", "")) == list_id:
+			_send_action_result(peer_id, false, "That ladder bot is already entered.", tournament.id, "add_bot")
+			return
 		var reserved_god := str(bot_data.get("god_name", ""))
 		if not reserved_god.is_empty():
 			reserved[reserved_god] = int(reserved.get(reserved_god, 0)) + 1
+	_bot_batches_in_progress[tournament.id] = true
 	for index in range(count):
+		if count > 4 and index > 0:
+			# Deck generation can take many seconds in a large bracket. Let
+			# the lobby service connections between decks.
+			await Engine.get_main_loop().process_frame
+			if not is_instance_valid(lobby):
+				_bot_batches_in_progress.erase(tournament.id)
+				return
+			if not tournament.can_accept_entrants():
+				break
 		var entrant := _build_bot_entrant(tournament, reserved, god_name, list_id, index + 1)
 		if entrant.is_empty():
 			break
 		if not tournament.add_entrant(entrant):
+			lobby._remove_server_bot_session(str(entrant.get("lobby_session_id", "")))
 			break
 		var bot_data: Dictionary = entrant.get("bot", {})
 		var bot_god := str(bot_data.get("god_name", ""))
 		if not bot_god.is_empty():
 			reserved[bot_god] = int(reserved.get(bot_god, 0)) + 1
 		added += 1
+	_bot_batches_in_progress.erase(tournament.id)
 	if added <= 0:
-		_send_action_result(peer_id, false, "No legal bot deck could be prepared.", tournament.id, "add_bot")
+		var message := "No legal bot deck could be prepared." if list_id.is_empty() else "That ladder bot is unavailable or its deck is no longer legal."
+		_send_action_result(peer_id, false, message, tournament.id, "add_bot")
 		return
 	tournament.add_admin_log("add_bot", str(session.get("account_id", "")), {"count": added, "god_name": god_name, "list_id": list_id})
+	_register_viewer(tournament.id, peer_id)
 	_store(tournament)
 	_send_action_result(peer_id, true, "Added %d bot entrant(s)." % added, tournament.id, "add_bot")
 	broadcast_snapshot(tournament)
@@ -315,9 +377,17 @@ func handle_remove_entrant(peer_id: int, session: Dictionary, payload: Dictionar
 	if tournament.status in [TournamentScript.STATUS_LIVE, TournamentScript.STATUS_PAUSED]:
 		_send_action_result(peer_id, false, "Disqualify the entrant instead of removing them mid-bracket.", tournament.id, "remove_entrant")
 		return
-	tournament.remove_entrant(entrant_id)
+	if not tournament.remove_entrant(entrant_id):
+		_send_action_result(peer_id, false, "Entrants can only be removed before the bracket starts.", tournament.id, "remove_entrant")
+		return
 	_cleanup_entrant_bot_session(tournament, entrant)
+	if not tournament.matches.is_empty():
+		_ensure_unique_seeds(tournament)
+		if not tournament.build_bracket():
+			tournament.matches.clear()
+			tournament.bracket_size = 0
 	tournament.add_admin_log("remove_entrant", str(session.get("account_id", "")), {"entrant_id": entrant_id})
+	_register_viewer(tournament.id, peer_id)
 	_store(tournament)
 	_send_action_result(peer_id, true, "Entrant removed.", tournament.id, "remove_entrant")
 	broadcast_snapshot(tournament)
@@ -557,9 +627,13 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 			tournament.registration_closes_unix = int(Time.get_unix_time_from_system())
 			tournament.status = TournamentScript.STATUS_SEEDED
 		"seed":
+			if not tournament.can_edit_roster():
+				return "Seeding can only be changed before the bracket starts."
 			if tournament.entrants.size() < 2:
 				return "At least two entrants are required to seed a bracket."
 			var seeds: Array = payload.get("seeds", []) if payload.get("seeds") is Array else []
+			if bool(payload.get("require_current_roster", false)) and not _seeds_cover_roster(tournament, seeds):
+				return "The roster changed. Refresh the bracket and review the seeding again."
 			var mode := str(payload.get("seed_mode", TournamentScript.SEED_MANUAL if not seeds.is_empty() else TournamentScript.SEED_RANDOM))
 			if mode == TournamentScript.SEED_RANK:
 				_apply_rating_seeds(tournament)
@@ -629,6 +703,17 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 			return "Unknown tournament action."
 	tournament.add_admin_log(action, admin_account_id)
 	return ""
+
+
+func _seeds_cover_roster(tournament: Tournament, seeds: Array) -> bool:
+	if seeds.size() != tournament.entrant_count():
+		return false
+	var seen: Dictionary = {}
+	for entrant_id in seeds:
+		if not entrant_id is String or seen.has(entrant_id) or tournament.find_entrant(entrant_id).is_empty():
+			return false
+		seen[entrant_id] = true
+	return true
 
 
 func _advance_round(tournament: Tournament, admin_account_id: String) -> String:
@@ -781,7 +866,7 @@ func _tick_assignments() -> void:
 			continue
 		var live_count := int(live_by_tournament.get(tournament.id, 0))
 		if live_count >= tournament.max_concurrent_matches:
-			break
+			continue
 		var has_human := _tournament_room_has_human(room_id)
 		if has_human:
 			var blocker := str(lobby.match_supervisor.get_human_match_capacity_blocker()).strip_edges()
@@ -908,6 +993,10 @@ func _tick_deadlines() -> void:
 			var b_id := str(bracket_match.get("b_entrant_id", ""))
 			var a_available := _entrant_is_available(tournament, a_id)
 			var b_available := _entrant_is_available(tournament, b_id)
+			# Ready pairings can wait through multiple waves of other matches.
+			if state == TournamentScript.MATCH_ROOM_OPEN and a_available and b_available \
+					and _pending_has(str(bracket_match.get("lobby_room_id", ""))):
+				continue
 			if a_available != b_available:
 				var winner_id := a_id if a_available else b_id
 				tournament.record_match_result(str(bracket_match.get("key", "")), winner_id, bracket_match.get("score", {}))
@@ -1159,6 +1248,42 @@ func _deck_for_entrant(tournament: Tournament, entrant: Dictionary, session_id: 
 	return submission
 
 
+func _build_human_entrant(tournament: Tournament, identity: Dictionary, submission: Dictionary) -> Dictionary:
+	var account_id := str(identity.get("account_id", ""))
+	var username := str(identity.get("username", ""))
+	return {
+		"entrant_id": TournamentScript.make_human_entrant_id(account_id),
+		"kind": "human",
+		"account_id": account_id,
+		"lobby_session_id": _find_connected_session_id_for_account(account_id),
+		"username": username,
+		"player_name": str(identity.get("player_name", username)),
+		"status": TournamentScript.ENTRANT_REGISTERED,
+		"seed": 0,
+		"rating": _ranked_points_for_account(account_id, tournament.best_of),
+		"deck": submission,
+		"bot": {},
+	}
+
+
+func _find_legal_account_deck(account_id: String) -> Dictionary:
+	lobby._ensure_profile_store()
+	lobby._ensure_deck_store()
+	var preferred_id: String = lobby.profile_store.get_preferred_deck_id_for_account(account_id)
+	if not preferred_id.is_empty():
+		var preferred: Dictionary = lobby._resolve_account_deck_submission(account_id, preferred_id, false)
+		if bool(preferred.get("valid", false)):
+			return preferred.get("deck", {})
+	for saved_deck: Dictionary in lobby.deck_store.list_decks(account_id):
+		var deck_id := str(saved_deck.get("deck_id", saved_deck.get("id", "")))
+		if deck_id.is_empty() or deck_id == preferred_id:
+			continue
+		var resolved: Dictionary = lobby._resolve_account_deck_submission(account_id, deck_id, false)
+		if bool(resolved.get("valid", false)):
+			return resolved.get("deck", {})
+	return {}
+
+
 # --- Bot entrants ------------------------------------------------------------
 
 func _build_bot_entrant(
@@ -1206,10 +1331,11 @@ func _build_bot_entrant(
 
 func _build_bot_entrant_deck(tournament: Tournament, entrant: Dictionary) -> Dictionary:
 	var bot_data: Dictionary = entrant.get("bot", {})
+	var source := str(bot_data.get("deck_source", "fresh"))
 	var submission := _build_bot_deck_submission(
 		tournament, {},
 		str(bot_data.get("god_name", "")),
-		str(bot_data.get("list_id", ""))
+		str(bot_data.get("list_id", "")) if source == "ladder_list" else ""
 	)
 	if submission.is_empty():
 		return {}
@@ -1234,6 +1360,7 @@ func _build_bot_deck_submission(
 		var detail_cards = details.get("cards", {})
 		if not details.is_empty() and detail_cards is Dictionary and not (detail_cards as Dictionary).is_empty():
 			return lobby._validate_server_bot_deck(details)
+		return {}
 	if not forced_god_name.is_empty():
 		return lobby._build_fresh_bot_deck_submission({}, tournament.best_of, forced_god_name)
 	return lobby._build_fresh_bot_deck_submission(reserved, tournament.best_of)
