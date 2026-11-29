@@ -5106,6 +5106,19 @@ func _expire_stale_local_bot_matches() -> void:
 		call_deferred("_ensure_server_bot_seeks")
 		_broadcast_room_lists()
 
+func _get_tournament_rank_badges(tournament: Tournament) -> Dictionary:
+	_ensure_account_store()
+	_ensure_match_history_store()
+	var badges: Dictionary = {}
+	for entrant in tournament.entrants:
+		var deck: Dictionary = entrant.get("deck", {})
+		var bot_stars := int(deck.get("bot_stars", 0)) if entrant.get("kind") == "bot" else -1
+		var badge := _get_match_rank_badge(str(entrant.get("account_id", "")), tournament.best_of, bot_stars)
+		if not badge.is_empty():
+			badges[str(entrant.get("entrant_id", ""))] = badge
+	return badges
+
+
 func _get_match_rank_badge(account_id: String, best_of: int, bot_stars: int) -> Dictionary:
 	if bot_stars >= 0:
 		var rank := RankedProgressionScript.summarize_bot_stars(bot_stars)

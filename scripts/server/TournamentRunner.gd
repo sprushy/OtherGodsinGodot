@@ -1548,18 +1548,22 @@ func _send_tournament_list(peer_id: int, account_id: String) -> void:
 
 
 func _send_snapshot(peer_id: int, tournament: Tournament, account_id: String) -> void:
-	lobby._send_to_peer(peer_id, LobbyProtocolScript.TOURNAMENT_SNAPSHOT, tournament.to_snapshot(account_id, false))
+	var badges: Dictionary = lobby._get_tournament_rank_badges(tournament)
+	lobby._send_to_peer(peer_id, LobbyProtocolScript.TOURNAMENT_SNAPSHOT, tournament.to_snapshot(account_id, false, badges))
 
 
 func broadcast_snapshot(tournament: Tournament) -> void:
 	var peer_ids := _viewer_peer_ids(tournament)
+	if peer_ids.is_empty():
+		return
+	var badges: Dictionary = lobby._get_tournament_rank_badges(tournament)
 	for peer_id in peer_ids:
 		var session_id := str(lobby.session_id_by_peer.get(peer_id, ""))
 		var account_id := ""
 		if not session_id.is_empty():
 			var session: Dictionary = lobby.sessions_by_id.get(session_id, {})
 			account_id = str(session.get("account_id", ""))
-		lobby._send_to_peer(peer_id, LobbyProtocolScript.TOURNAMENT_SNAPSHOT, tournament.to_snapshot(account_id, false))
+		lobby._send_to_peer(peer_id, LobbyProtocolScript.TOURNAMENT_SNAPSHOT, tournament.to_snapshot(account_id, false, badges))
 
 
 func _send_action_result(

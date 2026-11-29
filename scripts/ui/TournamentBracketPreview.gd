@@ -21,6 +21,10 @@ var _focused_style: StyleBoxFlat
 var _tournament_id := ""
 var _editable := false
 var _drop_seat := -1
+var _card_width := CARD_WIDTH
+var _row_height := ROW_HEIGHT
+var _card_header_height := 0.0
+var _match_step := MATCH_STEP
 
 
 func _ready() -> void:
@@ -39,9 +43,9 @@ func set_bracket(snapshot: Dictionary, editable: bool = false) -> void:
 	_tournament_id = str(snapshot.get("tournament_id", snapshot.get("id", "")))
 	_editable = editable
 	_drop_seat = -1
-	var seed_by_id: Dictionary = {}
+	var entrants_by_id: Dictionary = {}
 	for entrant: Dictionary in snapshot.get("entrants", []):
-		seed_by_id[str(entrant.get("entrant_id", ""))] = int(entrant.get("seed", 0))
+		entrants_by_id[str(entrant.get("entrant_id", ""))] = entrant
 	for bracket_match: Dictionary in snapshot.get("matches", []):
 		var cell := Vector2i(int(bracket_match["round"]), int(bracket_match["slot"]))
 		_matches[cell] = bracket_match
@@ -49,26 +53,35 @@ func set_bracket(snapshot: Dictionary, editable: bool = false) -> void:
 
 	if _matches.is_empty():
 		custom_minimum_size = Vector2(0.0, 48.0)
-		var message := "Select a tournament to view its bracket." if snapshot.is_empty() \
-			else "At least two entrants are needed to preview pairings."
-		var empty_label := _add_text(message, Rect2())
+		var empty_label := _add_text(_empty_bracket_message(snapshot), Rect2())
 		empty_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 		empty_label.offset_left = PADDING
 		empty_label.offset_bottom = 40.0
 	else:
 		var first_round_slots := 1 << (_round_count - 1)
 		custom_minimum_size = Vector2(
-			PADDING * 2.0 + _round_count * CARD_WIDTH + (_round_count - 1) * COLUMN_GAP,
-			HEADER_HEIGHT + first_round_slots * MATCH_STEP + PADDING
+			PADDING * 2.0 + _round_count * _card_width + (_round_count - 1) * COLUMN_GAP,
+			HEADER_HEIGHT + first_round_slots * _match_step + PADDING
 		)
 		for round_number in range(1, _round_count + 1):
-			var title := "Final" if round_number == _round_count else "Round %d" % round_number
-			var header := _add_text(title, Rect2(_match_rect(Vector2i(round_number, 0)).position.x, 0.0, CARD_WIDTH, HEADER_HEIGHT))
+			var header := _add_text(_round_title(round_number), Rect2(_match_rect(Vector2i(round_number, 0)).position.x, 0.0, _card_width, HEADER_HEIGHT))
 			header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			header.add_theme_color_override("font_color", PATH_COLOR)
 		for cell: Vector2i in _matches:
-			_add_match_labels(cell, seed_by_id)
+			_add_match_labels(cell, entrants_by_id)
 	queue_redraw()
+
+
+func _empty_bracket_message(snapshot: Dictionary) -> String:
+	if snapshot.is_empty():
+		return "Select a tournament to view its bracket."
+	if snapshot.get("status") == "cancelled":
+		return "The tournament was cancelled before pairings were published."
+	return "Pairings will appear when the organizer publishes the seeding."
+
+
+func _round_title(round_number: int) -> String:
+	return "Final" if round_number == _round_count else "Round %d" % round_number
 
 
 func focus_entrant(entrant_id: String) -> Rect2:
@@ -172,13 +185,9 @@ func _draw() -> void:
 		var next := _next_match(cell)
 		if not _matches.has(next):
 			continue
-		var color := PATH_COLOR if _focus_path.has(cell) else LINE_COLOR
-		draw_polyline(_connection_points(cell, next), color, 2.0, true)
+		draw_polyline(_connection_points(cell, next), _connection_color(cell), 2.0, true)
 	for cell: Vector2i in _matches:
-		var card := _match_rect(cell)
-		draw_style_box(_focused_style if _focus_path.has(cell) else _card_style, card)
-		var divider := card.position + Vector2(1.0, ROW_HEIGHT)
-		draw_line(divider, divider + Vector2(CARD_WIDTH - 2.0, 0.0), LINE_COLOR, 1.0)
+		_draw_match_card(cell)
 	if _drop_seat >= 0:
 		var card := _match_rect(Vector2i(1, _drop_seat >> 1))
 		var row := Rect2(card.position + Vector2(1.0, ROW_HEIGHT * (_drop_seat % 2) + 1.0), Vector2(CARD_WIDTH - 2.0, ROW_HEIGHT - 2.0))
@@ -186,12 +195,24 @@ func _draw() -> void:
 		draw_rect(row, PATH_COLOR, false, 2.0)
 
 
+func _connection_color(cell: Vector2i) -> Color:
+	return PATH_COLOR if _focus_path.has(cell) else LINE_COLOR
+
+
+func _draw_match_card(cell: Vector2i) -> void:
+	var card := _match_rect(cell)
+	draw_style_box(_focused_style if _focus_path.has(cell) else _card_style, card)
+	var divider := card.position + Vector2(1.0, _card_header_height + _row_height)
+	draw_line(divider, divider + Vector2(_card_width - 2.0, 0.0), LINE_COLOR, 1.0)
+
+
 func _match_rect(cell: Vector2i) -> Rect2:
-	var spacing := MATCH_STEP * float(1 << (cell.x - 1))
+	var spacing := _match_step * float(1 << (cell.x - 1))
+	var card_height := _card_header_height + _row_height * 2.0
 	return Rect2(
-		PADDING + (cell.x - 1) * (CARD_WIDTH + COLUMN_GAP),
-		HEADER_HEIGHT + (cell.y + 0.5) * spacing - CARD_HEIGHT * 0.5,
-		CARD_WIDTH, CARD_HEIGHT
+		PADDING + (cell.x - 1) * (_card_width + COLUMN_GAP),
+		HEADER_HEIGHT + (cell.y + 0.5) * spacing - card_height * 0.5,
+		_card_width, card_height
 	)
 
 
@@ -203,12 +224,12 @@ func _connection_points(cell: Vector2i, next: Vector2i) -> PackedVector2Array:
 	var source := _match_rect(cell)
 	var destination := _match_rect(next)
 	var start := Vector2(source.end.x, source.get_center().y)
-	var end := destination.position + Vector2(0.0, ROW_HEIGHT * (float(cell.y % 2) + 0.5))
+	var end := destination.position + Vector2(0.0, _card_header_height + _row_height * (float(cell.y % 2) + 0.5))
 	var elbow := start.x + COLUMN_GAP * 0.5
 	return PackedVector2Array([start, Vector2(elbow, start.y), Vector2(elbow, end.y), end])
 
 
-func _add_match_labels(cell: Vector2i, seed_by_id: Dictionary) -> void:
+func _add_match_labels(cell: Vector2i, entrants_by_id: Dictionary) -> void:
 	var bracket_match: Dictionary = _matches[cell]
 	var card := _match_rect(cell)
 	var winner := str(bracket_match.get("winner_entrant_id", ""))
@@ -217,11 +238,12 @@ func _add_match_labels(cell: Vector2i, seed_by_id: Dictionary) -> void:
 		var side := "a" if index == 0 else "b"
 		var entrant_id := str(bracket_match[side + "_entrant_id"])
 		var entrant_name := str(bracket_match[side + "_name"])
+		var seed := int(entrants_by_id.get(entrant_id, {}).get("seed", 0))
 		var text := entrant_name
 		if entrant_id.is_empty():
 			text = "Bye" if cell.x == 1 else "Winner of R%d M%d" % [cell.x - 1, cell.y * 2 + index + 1]
-		elif int(seed_by_id.get(entrant_id, 0)) > 0:
-			text = "#%d  %s" % [int(seed_by_id[entrant_id]), entrant_name]
+		elif seed > 0:
+			text = "#%d  %s" % [seed, entrant_name]
 		var row := Rect2(card.position + Vector2(9.0, ROW_HEIGHT * index), Vector2(CARD_WIDTH - 18.0, ROW_HEIGHT))
 		if bracket_match.get("state") == "done" and bracket_match.get("note") != "Bye" and score.has(side):
 			row.size.x -= 24.0

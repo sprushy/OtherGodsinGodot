@@ -466,7 +466,7 @@ func display_name_for_entrant(p_entrant_id: String) -> String:
 	return username if not username.is_empty() else "Player"
 
 
-func to_snapshot(viewer_account_id: String = "", include_decks: bool = false) -> Dictionary:
+func to_snapshot(viewer_account_id: String = "", include_decks: bool = false, rank_badges: Dictionary = {}) -> Dictionary:
 	var viewer_account := viewer_account_id.strip_edges()
 	var viewer_entrant := find_entrant_by_account(viewer_account)
 	var viewer_entrant_id := str(viewer_entrant.get("entrant_id", ""))
@@ -481,6 +481,8 @@ func to_snapshot(viewer_account_id: String = "", include_decks: bool = false) ->
 			"status": str(entrant.get("status", ENTRANT_REGISTERED)),
 			"bot": (entrant.get("bot", {}) as Dictionary).duplicate(true) if entrant.get("bot", {}) is Dictionary else {},
 		}
+		if rank_badges.has(entrant_id):
+			snapshot["rank_badge"] = rank_badges[entrant_id]
 		if entrant_id == viewer_entrant_id or include_decks:
 			snapshot["deck_name"] = str((entrant.get("deck", {}) as Dictionary).get("deck_name", ""))
 			snapshot["has_deck"] = not (entrant.get("deck", {}) as Dictionary).is_empty()

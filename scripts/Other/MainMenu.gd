@@ -1472,6 +1472,8 @@ func _apply_main_menu_text_sizing_recursive(root: Node) -> void:
 		# The deck summary uses its own font sizes to fit three lines inside the button.
 		if child == _multiplayer_deck_change_button:
 			continue
+		if child.name in ["TournamentOverview", "TournamentPlayerBracket"]:
+			continue
 		if child is Button:
 			var button := child as Button
 			if _is_primary_main_menu_button(button):

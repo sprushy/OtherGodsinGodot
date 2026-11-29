@@ -444,8 +444,9 @@ Player side:
 - Deck option populated from the saved account decks already fetched by
   `request_account_decks`; `Register` and `Leave` call `register_tournament`
   and `unregister_tournament`.
-- `Play & Watch` shows the bracket grouped by round, with each match's state,
-  score, and winner. `Entrants` shows the roster and remaining seats.
+- `Play & Watch` shows the connected bracket, public rank badges, match status,
+  scores, and the champion. Select an entrant to follow their path, or use
+  `Live · Watch` on a live match card. `Entrants` shows the roster and remaining seats.
 - `Watch Match` on a match with a live lobby room uses the existing
   `OBSERVE_ROOM` spectator path. Bracket snapshots expose `lobby_room_id` for
   this.

@@ -12,6 +12,8 @@ signal notice_changed(message: String)
 const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
 const TournamentScript = preload("res://scripts/server/Tournament.gd")
 const TournamentBracketPreviewScript = preload("res://scripts/ui/TournamentBracketPreview.gd")
+const TournamentBracketViewScript = preload("res://scripts/ui/TournamentBracketView.gd")
+const RankBadgeScript = preload("res://scripts/ui/RankBadge.gd")
 
 var _lobby_client: LobbyClient = null
 var _configured_client: LobbyClient = null
@@ -27,7 +29,16 @@ var _notice_message := ""
 var _tournament_sidebar: VBoxContainer
 var _tournament_list: ItemList = null
 var _deck_option: OptionButton = null
-var _bracket_label: Label = null
+var _player_bracket: TournamentBracketViewScript
+var _player_bracket_scroll: ScrollContainer
+var _overview_title: Label
+var _overview_detail: Label
+var _champion_callout: HBoxContainer
+var _champion_name: Label
+var _champion_badge: Control
+var _champion_emblem: TextureRect
+var _your_match_button: Button
+var _final_button: Button
 var _watch_option: OptionButton = null
 var _watch_button: Button = null
 var _register_button: Button = null
@@ -103,7 +114,7 @@ func _ready() -> void:
 	add_theme_constant_override("separation", 18)
 	_build_ui()
 	_rebuild_roster()
-	_rebuild_bracket_text()
+	_rebuild_brackets()
 	_clear_watch_options()
 	_refresh_player_controls()
 	_refresh_admin_controls()
@@ -167,6 +178,7 @@ func _build_ui() -> void:
 	_pages.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(_pages)
 	var player_page := _add_page("Play & Watch")
+	_build_tournament_overview(player_page)
 	_make_label(player_page, "Register with a saved deck", true)
 	var deck_row := _add_row(player_page)
 	_deck_option = OptionButton.new()
@@ -192,16 +204,19 @@ func _build_ui() -> void:
 	_watch_button = _make_button(watch_row, "Watch Match", _on_watch_pressed)
 	_watch_button.disabled = true
 
-	_add_separator_to(player_page)
-	_make_label(player_page, "Bracket", true)
-	var bracket_scroll := ScrollContainer.new()
-	bracket_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	bracket_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	player_page.add_child(bracket_scroll)
-	_bracket_label = _make_label(bracket_scroll, "Select a tournament to view its bracket.", false)
-	_bracket_label.name = "BracketLabel"
-	_bracket_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_bracket_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var bracket_header := _add_row(player_page)
+	var bracket_title := _make_label(bracket_header, "Tournament bracket", true)
+	bracket_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_your_match_button = _make_button(bracket_header, "Your Match", _on_jump_to_your_match)
+	_final_button = _make_button(bracket_header, "Grand Final", _on_jump_to_final)
+	_player_bracket_scroll = ScrollContainer.new()
+	_player_bracket_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	player_page.add_child(_player_bracket_scroll)
+	_player_bracket = TournamentBracketViewScript.new()
+	_player_bracket.name = "TournamentPlayerBracket"
+	_player_bracket.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_player_bracket.watch_requested.connect(_on_bracket_watch_requested)
+	_player_bracket_scroll.add_child(_player_bracket)
 
 	_entrants_page = _add_page("Entrants")
 	_build_entrants_page()
@@ -212,6 +227,52 @@ func _build_ui() -> void:
 	for index in range(2, _pages.get_tab_count()):
 		_pages.set_tab_hidden(index, true)
 	_pages.tab_changed.connect(_on_page_changed)
+
+
+func _build_tournament_overview(parent: VBoxContainer) -> void:
+	var panel := PanelContainer.new()
+	panel.name = "TournamentOverview"
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("1b2333")
+	style.border_color = Color("75644c")
+	style.set_border_width_all(1)
+	style.border_width_left = 3
+	style.set_corner_radius_all(8)
+	style.set_content_margin_all(14)
+	panel.add_theme_stylebox_override("panel", style)
+	parent.add_child(panel)
+	var row := _add_row(panel)
+	var title_block := VBoxContainer.new()
+	title_block.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(title_block)
+	_overview_title = _make_label(title_block, "Tournaments", false)
+	_overview_title.add_theme_font_size_override("font_size", 32)
+	_overview_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_overview_detail = _make_label(title_block, "", false)
+	_overview_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_overview_detail.add_theme_font_size_override("font_size", 16)
+	_overview_detail.add_theme_color_override("font_color", Color("b3c1d4"))
+	_champion_callout = _add_row(row)
+	_champion_callout.add_theme_constant_override("separation", 10)
+	_champion_callout.hide()
+	_champion_badge = RankBadgeScript.new()
+	_champion_badge.custom_minimum_size = Vector2(51, 51)
+	_champion_callout.add_child(_champion_badge)
+	_champion_emblem = TextureRect.new()
+	_champion_emblem.texture = preload("res://images/Champion's Call Horn Badge.png")
+	_champion_emblem.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_champion_emblem.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_champion_emblem.custom_minimum_size = Vector2(51, 51)
+	_champion_callout.add_child(_champion_emblem)
+	var champion_text := VBoxContainer.new()
+	champion_text.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_champion_callout.add_child(champion_text)
+	var caption := _make_label(champion_text, "TOURNAMENT CHAMPION", true)
+	caption.add_theme_font_size_override("font_size", 12)
+	_champion_name = _make_label(champion_text, "", false)
+	_champion_name.custom_minimum_size.x = 180
+	_champion_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_champion_name.add_theme_font_size_override("font_size", 22)
 
 
 func fit_to_width(width: float) -> void:
@@ -519,7 +580,7 @@ func _on_tournament_selected(index: int) -> void:
 	_lobby_client.request_tournament(tournament_id)
 	_refresh_player_controls()
 	_refresh_admin_controls()
-	_rebuild_bracket_text()
+	_rebuild_brackets()
 	_rebuild_roster()
 	_clear_watch_options()
 
@@ -544,7 +605,7 @@ func _on_tournament_snapshot_received(snapshot: Dictionary) -> void:
 	_selected_tournament_id = incoming_id
 	_snapshot = snapshot.duplicate(true)
 	_refresh_player_controls()
-	_rebuild_bracket_text()
+	_rebuild_brackets()
 	_rebuild_watch_options()
 	_rebuild_winner_options()
 	_rebuild_roster()
@@ -623,7 +684,7 @@ func _rebuild_tournament_list() -> void:
 		if selected_id != _selected_tournament_id:
 			_selected_tournament_id = selected_id
 			_snapshot.clear()
-			_rebuild_bracket_text()
+			_rebuild_brackets()
 			_rebuild_roster()
 			_clear_watch_options()
 		if is_instance_valid(_lobby_client) and _lobby_client.is_authenticated():
@@ -701,56 +762,66 @@ func _refresh_player_controls() -> void:
 		_leave_button.disabled = not has_tournament or not can_unregister
 
 
-func _rebuild_bracket_text() -> void:
-	_bracket_label.text = _format_bracket(_snapshot)
+func _rebuild_brackets() -> void:
+	_player_bracket.set_bracket(_snapshot)
+	_your_match_button.visible = _player_bracket.viewer_match_rect().has_area()
+	_final_button.visible = _player_bracket.final_rect().has_area()
+	_refresh_tournament_overview()
 	_sync_seed_order()
 
 
-func _format_bracket(snapshot: Dictionary) -> String:
-	if snapshot.is_empty():
-		return "Select a tournament to view its bracket."
-	var lines: Array[String] = []
-	lines.append("%s  ·  %s" % [
-		str(snapshot.get("name", _selected_tournament_id)),
-		str(snapshot.get("status", "draft")).capitalize(),
-	])
-	lines.append("%d / %d entrants  ·  Best of %d  ·  %s" % [
-		int(snapshot.get("entrant_count", 0)), int(snapshot.get("size", 0)),
-		int(snapshot.get("best_of", 1)),
-		"Decks locked at entry" if snapshot.get("deck_policy") == "locked" else "Decks per round",
-	])
-	var champion_name := str(snapshot.get("champion_name", "")).strip_edges()
-	if not champion_name.is_empty():
-		lines.append("Champion: %s" % champion_name)
+func _refresh_tournament_overview() -> void:
+	_overview_title.text = str(_snapshot.get("name", "Tournaments"))
+	_overview_title.tooltip_text = _overview_title.text
+	_overview_detail.visible = not _snapshot.is_empty()
+	_champion_callout.hide()
+	if _snapshot.is_empty():
+		return
+	var status := str(_snapshot.get("status", "draft")).capitalize()
+	if bool(_snapshot.get("registration_open", false)):
+		status = "Registration open"
+	elif int(_snapshot.get("round", 0)) > 0 and status in ["Live", "Paused"]:
+		status += " · Round %d" % int(_snapshot["round"])
+	_overview_detail.text = "%s  •  %d of %d entrants  •  Best of %d  •  %s" % [
+		status, int(_snapshot.get("entrant_count", 0)), int(_snapshot.get("size", 0)),
+		int(_snapshot.get("best_of", 1)),
+		"Decks locked at entry" if _snapshot.get("deck_policy") == "locked" else "Decks per round",
+	]
+	var champion_id := str(_snapshot.get("champion_entrant_id", ""))
+	if champion_id.is_empty() or _snapshot.get("status") != "finished":
+		return
+	for entrant: Dictionary in _snapshot.get("entrants", []):
+		if entrant.get("entrant_id") != champion_id:
+			continue
+		_champion_name.text = str(entrant.get("player_name", ""))
+		_champion_name.tooltip_text = _champion_name.text
+		var badge: Dictionary = entrant.get("rank_badge", {})
+		var rank_name := str(badge.get("rank_name", ""))
+		_champion_badge.visible = not rank_name.is_empty()
+		_champion_emblem.visible = rank_name.is_empty()
+		_champion_badge.set_badge(rank_name, badge.get("portrait", {}))
+		_champion_callout.show()
+		return
 
-	var matches: Array = snapshot.get("matches", [])
-	if matches.is_empty():
-		lines.append("")
-		lines.append("Pairings will appear once the bracket is seeded.")
-	var last_round := -1
-	for bracket_match: Dictionary in matches:
-		var round_number := int(bracket_match.get("round", 0))
-		if round_number != last_round:
-			last_round = round_number
-			lines.append("")
-			lines.append("Round %d" % round_number)
-		var state := str(bracket_match.get("state", "pending")).capitalize()
-		var winner_id := str(bracket_match.get("winner_entrant_id", "")).strip_edges()
-		if not winner_id.is_empty():
-			var winner_name := _entrant_name(snapshot, winner_id)
-			state = "%s advances by bye" % winner_name if bracket_match.get("note") == "Bye" else "%s won" % winner_name
-		elif bool(bracket_match.get("viewer_is_participant", false)):
-			state += " · Your match"
-		var score: Dictionary = bracket_match.get("score", {})
-		if score.has("a") and score.has("b"):
-			state += "  %s–%s" % [score["a"], score["b"]]
-		var a_name := str(bracket_match.get("a_name", ""))
-		var b_name := str(bracket_match.get("b_name", ""))
-		lines.append("%s vs %s  ·  %s  (%s)" % [
-			"TBD" if a_name.is_empty() else a_name, "TBD" if b_name.is_empty() else b_name,
-			state, str(bracket_match.get("key", "?")),
-		])
-	return "\n".join(lines)
+
+func _on_jump_to_your_match() -> void:
+	_scroll_player_bracket_to(_player_bracket.viewer_match_rect())
+
+
+func _on_jump_to_final() -> void:
+	_scroll_player_bracket_to(_player_bracket.final_rect())
+
+
+func _scroll_player_bracket_to(card: Rect2) -> void:
+	if not card.has_area():
+		return
+	_player_bracket_scroll.scroll_horizontal = int(card.get_center().x - _player_bracket_scroll.get_h_scroll_bar().page * 0.5)
+	_player_bracket_scroll.scroll_vertical = int(card.get_center().y - _player_bracket_scroll.get_v_scroll_bar().page * 0.5)
+
+
+func _on_bracket_watch_requested(room_id: String, has_bot: bool) -> void:
+	if _require_client():
+		observe_requested.emit(room_id, has_bot)
 
 
 func _entrant_name(snapshot: Dictionary, entrant_id: String) -> String:
