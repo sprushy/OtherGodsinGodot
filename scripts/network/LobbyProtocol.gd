@@ -339,6 +339,9 @@ static func validate_request(message: Dictionary) -> String:
 			var new_bots_only = payload.get("new_bots_only", false)
 			if not new_bots_only is bool or (new_bots_only and (top_50 or below_top_50 or not bot_id.is_empty())):
 				return "Invalid new bot batch match request."
+			var tournament_only = payload.get("tournament_only", false)
+			if not tournament_only is bool or (tournament_only and (top_50 or below_top_50 or new_bots_only or not bot_id.is_empty())):
+				return "Invalid tournament bot work request."
 			if payload.has("best_of") and payload.get("best_of") not in [1, 3]:
 				return "Invalid bot work match format."
 		SEED_BOT_LEAGUE, FINALIZE_BOT_LEAGUE:

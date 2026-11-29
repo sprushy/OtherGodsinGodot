@@ -8,6 +8,10 @@ const STATUS_ABANDONED := "abandoned"
 const SERVER_MODE_IN_PROCESS_HOST := "in_process_host"
 const SERVER_MODE_DEDICATED_HEADLESS := "dedicated_headless"
 const SERVER_MODE_PLAYER_HOST := "player_host"
+## Bot-vs-bot match played by a volunteer client's local bot worker. The lobby
+## records the reported winner authoritatively, but the match itself does not
+## consume a dedicated server subprocess.
+const SERVER_MODE_LOCAL_BOT_HOST := "local_bot_host"
 const BOT_SESSION_PREFIX := "BOT_"
 const SUPERVISOR_HEARTBEAT_TIMEOUT_SECONDS := 30
 

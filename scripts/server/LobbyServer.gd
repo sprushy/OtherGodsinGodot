@@ -54,6 +54,9 @@ const BOT_SELF_PLAY_BLOCK_LOG_INTERVAL_SECONDS := 60.0
 ## reported result. This bounds how long an unreported match may hold its room.
 const LOCAL_BOT_MATCH_RESULT_TIMEOUT_SECONDS := 3 * 60 * 60
 const LOCAL_BOT_MATCH_RESULT_RELAY_GRACE_SECONDS := 5.0
+## A tournament bot-vs-bot job is held briefly before it is offered to a local
+## bot worker; if the volunteer stalls, the room is requeued for another host.
+const TOURNAMENT_BOT_WORK_TTL_SECONDS := 10 * 60
 ## How long the lobby waits for a client-hosted match's host to acknowledge a
 ## spectator approval before telling the spectator the match is not watchable.
 # A client host can receive the approval before its match session exists and
@@ -129,6 +132,11 @@ var _punch_reflector_port: int = 0
 var _punch_ready_last_msec_by_key: Dictionary = {}
 var _next_bot_self_play_block_log_msec := 0
 var _client_bot_jobs: Dictionary = {}
+# Tournament bot-vs-bot rooms waiting for a volunteer client's local bot worker.
+# Kept separate from ordinary bot work so the bracket can reclaim/requeue a
+# room when a volunteer disconnects or fails to report.
+var _pending_tournament_bot_rooms: Array[String] = []
+var _tournament_bot_work_by_room_id: Dictionary = {}
 var _pending_league_pairings: Array = []
 # Debug-only rubric batches, keyed by match format. Each value holds `serial`,
 # `decks` (list id -> deck submission), and `records` (list id -> game counts).
@@ -1341,6 +1349,19 @@ func _handle_request_bot_work(peer_id: int, payload: Dictionary = {}) -> void:
 			"message": "This account already has the maximum number of volunteer matches running.",
 		})
 		return
+	# Tournament bot-vs-bot pairings take priority over ladder self-play. A
+	# client can also ask specifically for tournament work so smoke/administrators
+	# do not accidentally receive an ordinary bot job when no bracket is waiting.
+	var tournament_only := bool(payload.get("tournament_only", false))
+	if _try_assign_pending_tournament_bot_work(peer_id, session):
+		return
+	if tournament_only:
+		_send_to_peer(peer_id, LobbyProtocolScript.BOT_WORK_RESULT, {
+			"job_id": "",
+			"success": false,
+			"message": "No tournament bot match is waiting for a local host.",
+		})
+		return
 	# Serve pending league round-robin pairings first so volunteers play the
 	# scheduled tournament matches instead of random self-play pairs.
 	var pending_index := -1
@@ -2107,7 +2128,11 @@ func _expire_client_bot_jobs() -> void:
 	if expired.is_empty():
 		return
 	for job_id in expired:
-		_client_bot_jobs.erase(job_id)
+		var job: Dictionary = _client_bot_jobs.get(job_id, {})
+		if not (job.get("tournament_match", {}) as Dictionary).is_empty():
+			_release_tournament_bot_job(job_id, job, "The local host stopped before reporting a result.")
+		else:
+			_client_bot_jobs.erase(job_id)
 	_broadcast_bot_match_history()
 
 func _cancel_client_bot_jobs_for_session(session_id: String) -> void:
@@ -2123,7 +2148,11 @@ func _cancel_client_bot_jobs_for_session(session_id: String) -> void:
 	if cancelled.is_empty():
 		return
 	for job_id in cancelled:
-		_client_bot_jobs.erase(job_id)
+		var job: Dictionary = _client_bot_jobs.get(job_id, {})
+		if not (job.get("tournament_match", {}) as Dictionary).is_empty():
+			_release_tournament_bot_job(job_id, job, "The local host disconnected.")
+		else:
+			_client_bot_jobs.erase(job_id)
 	_broadcast_bot_match_history()
 
 func _handle_cancel_bot_work(peer_id: int, payload: Dictionary) -> void:
@@ -2133,7 +2162,10 @@ func _handle_cancel_bot_work(peer_id: int, payload: Dictionary) -> void:
 	if job.is_empty() or session.is_empty() \
 			or str(job.get("account_id", "")) != str(session.get("account_id", "")):
 		return
-	_client_bot_jobs.erase(job_id)
+	if not (job.get("tournament_match", {}) as Dictionary).is_empty():
+		_release_tournament_bot_job(job_id, job, "The local host canceled the match.")
+	else:
+		_client_bot_jobs.erase(job_id)
 	_broadcast_bot_match_history()
 
 func _get_live_bot_work_matches() -> Array[Dictionary]:
@@ -2141,6 +2173,8 @@ func _get_live_bot_work_matches() -> Array[Dictionary]:
 	var now_unix := int(Time.get_unix_time_from_system())
 	for job_id in _client_bot_jobs:
 		var job: Dictionary = _client_bot_jobs[job_id]
+		if not (job.get("tournament_match", {}) as Dictionary).is_empty():
+			continue
 		if str(job.get("status", "")) != "running" or int(job.get("expires_unix", 0)) < now_unix:
 			continue
 		var first: Dictionary = job.get("deck_a", {})
@@ -2358,13 +2392,22 @@ func _handle_submit_bot_work_result(peer_id: int, payload: Dictionary) -> void:
 	var accepted := false
 	var success_message := "Bot match added to the shared ladder."
 	var is_evaluation_match := bool(job.get("new_bot_evaluation", false))
+	var tournament_match: Dictionary = job.get("tournament_match", {})
+	var is_tournament_match := not tournament_match.is_empty()
+	if is_tournament_match:
+		success_message = "Tournament bot match result recorded."
 	if not job.is_empty() and not session.is_empty() \
 			and str(job.get("account_id", "")) == str(session.get("account_id", "")) \
 			and int(job.get("expires_unix", 0)) >= Time.get_unix_time_from_system():
 		var first: Dictionary = job["deck_a"]
 		var second: Dictionary = job["deck_b"]
 		var winner_index := int(payload.get("winner_index", -1))
-		if is_evaluation_match:
+		if is_tournament_match:
+			accepted = _record_tournament_bot_work_result(
+				job_id, job, tournament_match, session, winner_index,
+				int(payload.get("turns", 1))
+			)
+		elif is_evaluation_match:
 			accepted = _record_new_rubric_bot_result(
 				int(job.get("best_of", 1)), first, second, winner_index
 			)
@@ -2393,16 +2436,102 @@ func _handle_submit_bot_work_result(peer_id: int, payload: Dictionary) -> void:
 			accepted = bool(result.get("success", false))
 		if accepted:
 			_client_bot_jobs.erase(job_id)
-			if not is_evaluation_match:
+			if not is_evaluation_match and not is_tournament_match:
 				_invalidate_ladder_cache()
 	_send_to_peer(peer_id, LobbyProtocolScript.BOT_WORK_RESULT, {
 		"job_id": job_id,
 		"success": accepted,
 		"message": success_message if accepted else "Bot match could not be recorded.",
 	})
-	if accepted and not is_evaluation_match:
+	if accepted and not is_evaluation_match and not is_tournament_match:
 		_broadcast_room_lists()
 		_broadcast_bot_match_history()
+
+
+## A volunteer's local bot worker is client-authoritative for gameplay only.
+## The lobby writes the result into the dedicated match-history store using the
+## tournament room's authoritative match id and the exact server-bot seats, so
+## the bracket can resolve it like any supervised match and no ladder changes.
+func _record_tournament_bot_work_result(
+	job_id: String,
+	job: Dictionary,
+	tournament_work: Dictionary,
+	session: Dictionary,
+	winner_index: int,
+	turns: int
+) -> bool:
+	if winner_index not in [0, 1]:
+		return false
+	if str(job.get("session_id", "")) != str(session.get("session_id", "")):
+		return false
+	var room_id := str(tournament_work.get("room_id", "")).strip_edges()
+	var room_variant = rooms_by_id.get(room_id, null)
+	if room_variant == null or not (room_variant is LobbyRoom):
+		return false
+	var room: LobbyRoom = room_variant
+	var result_match_id := str(room.assigned_match_id).strip_edges()
+	if result_match_id.is_empty() or result_match_id != str(tournament_work.get("result_match_id", "")):
+		return false
+	if str(job_id) != str(tournament_work.get("job_id", "")):
+		return false
+	if str(room.tournament_id).strip_edges() != str(tournament_work.get("tournament_id", "")).strip_edges() \
+			or str(room.tournament_match_key).strip_edges() != str(tournament_work.get("tournament_match_key", "")).strip_edges():
+		return false
+	if tournament_runner == null:
+		return false
+	var tournament = tournament_runner.get_tournament(str(room.tournament_id).strip_edges())
+	if tournament == null or tournament.status != Tournament.STATUS_LIVE:
+		return false
+	var bracket_match: Dictionary = tournament.get_match(str(room.tournament_match_key).strip_edges())
+	if bracket_match.is_empty() or str(bracket_match.get("state", "")) != Tournament.MATCH_ASSIGNED:
+		return false
+	var player_ids: Array[String] = []
+	var ids_variant = tournament_work.get("player_session_ids", [])
+	if ids_variant is Array:
+		for id_variant in ids_variant:
+			player_ids.append(str(id_variant))
+	if player_ids.size() != 2 or room.members.size() != 2:
+		return false
+	for player_id in player_ids:
+		if not room.members.has(player_id) or not _is_server_bot_session(player_id):
+			return false
+	var decks_variant = tournament_work.get("decks_by_session", {})
+	var identities_variant = tournament_work.get("identity_by_session", {})
+	if not (decks_variant is Dictionary) or not (identities_variant is Dictionary):
+		return false
+	var decks: Dictionary = (decks_variant as Dictionary).duplicate(true)
+	var identities: Dictionary = (identities_variant as Dictionary).duplicate(true)
+	var match_session := MatchSessionScript.new(
+		result_match_id, room_id, "127.0.0.1", 0, player_ids, decks, identities
+	)
+	match_session.is_ranked = false
+	match_session.server_mode = MatchSessionScript.SERVER_MODE_LOCAL_BOT_HOST
+	match_session.tournament_id = str(room.tournament_id).strip_edges()
+	match_session.tournament_match_key = str(room.tournament_match_key).strip_edges()
+	match_session.tournament_round_label = str(room.tournament_round_label).strip_edges()
+	match_session.configure_series_format(int(tournament_work.get("best_of", 1)))
+	match_session.mark_finished()
+	for _game_index in range(match_session.games_to_win):
+		match_session.record_series_game_win(winner_index)
+	var winner_deck: Dictionary = decks.get(player_ids[winner_index], {})
+	var loser_deck: Dictionary = decks.get(player_ids[1 - winner_index], {})
+	var winner_god := str(winner_deck.get("god_name", winner_deck.get("bot_god_name", "")))
+	var loser_god := str(loser_deck.get("god_name", loser_deck.get("bot_god_name", "")))
+	_ensure_match_history_store()
+	var result: Dictionary = match_history_store.record_completed_match(
+		match_session,
+		winner_index,
+		1 - winner_index,
+		winner_god,
+		loser_god,
+		{"turns": clampi(turns, 1, 1000)}
+	)
+	if not bool(result.get("success", false)):
+		return false
+	_trace("recorded tournament bot result %s winner=%s" % [result_match_id, player_ids[winner_index]])
+	# on_match_closed settles the bracket and closes this single-use room.
+	tournament_runner.on_match_closed(room, MatchSessionScript.STATUS_FINISHED)
+	return true
 
 func _handle_request_bot_ladder(peer_id: int, message_type: String, payload: Dictionary) -> void:
 	var session := _get_session_for_peer(peer_id)
@@ -4530,6 +4659,15 @@ func _assign_match(room: LobbyRoom) -> void:
 			"rank_badge": _get_match_rank_badge(account_id, room.best_of, bot_stars),
 		}
 
+	# Bot-vs-bot tournament rooms may be played by a volunteer's local bot
+	# worker. The lobby still writes the authoritative result from the worker's
+	# report, so the bracket keeps exact server-bot session ids and no ladder
+	# impact. Human-vs-bot tournament rooms never take this path; they stay on
+	# the supervised dedicated match server below.
+	if not room.tournament_id.is_empty() and room.is_bot_self_play:
+		_queue_tournament_bot_match(room, player_decks_by_session, player_identity_by_session)
+		return
+
 	# Server-bot challenge matches run entirely inside the challenger's own
 	# client (in-process authority, like practice matches), keeping dedicated
 	# server subprocesses free for human-vs-human matches. The lobby still
@@ -4585,6 +4723,202 @@ func _is_server_bot_challenge_room(room: LobbyRoom) -> bool:
 		else:
 			has_human = true
 	return has_bot and has_human
+
+## Tournament bot-vs-bot matches wait for a signed-in client that asked for bot
+## work. The volunteer runs the game locally; the lobby writes the result from
+## its report so the bracket still sees the original server-bot session ids.
+func _queue_tournament_bot_match(
+	room: LobbyRoom,
+	player_decks_by_session: Dictionary,
+	player_identity_by_session: Dictionary
+) -> void:
+	var room_id := str(room.room_id).strip_edges()
+	if room_id.is_empty() \
+			or _pending_tournament_bot_rooms.has(room_id) \
+			or _tournament_bot_work_by_room_id.has(room_id):
+		return
+	if room.members.size() != 2:
+		var reason := "Tournament bot pairing did not have two seats."
+		if tournament_runner != null:
+			tournament_runner.on_match_launch_failed(room, reason)
+		_close_room(room_id)
+		return
+	var player_ids: Array[String] = []
+	for session_id in room.members:
+		var resolved_id := str(session_id).strip_edges()
+		if resolved_id.is_empty() or not _is_server_bot_session(resolved_id):
+			var reason := "Tournament bot pairing had a non-bot seat."
+			if tournament_runner != null:
+				tournament_runner.on_match_launch_failed(room, reason)
+			_close_room(room_id)
+			return
+		player_ids.append(resolved_id)
+	if player_ids[0] == player_ids[1]:
+		if tournament_runner != null:
+			tournament_runner.on_match_launch_failed(room, "Tournament bot pairing reused one session.")
+		_close_room(room_id)
+		return
+	_pending_tournament_bot_rooms.append(room_id)
+	_tournament_bot_work_by_room_id[room_id] = {
+		"room_id": room_id,
+		"tournament_id": str(room.tournament_id).strip_edges(),
+		"tournament_match_key": str(room.tournament_match_key).strip_edges(),
+		"tournament_round_label": str(room.tournament_round_label).strip_edges(),
+		"best_of": 3 if room.best_of == 3 else 1,
+		"player_session_ids": player_ids.duplicate(),
+		"decks_by_session": player_decks_by_session.duplicate(true),
+		"identity_by_session": player_identity_by_session.duplicate(true),
+		"status": "pending",
+		"job_id": "",
+		"queued_unix": int(Time.get_unix_time_from_system()),
+	}
+	_trace("queued tournament bot match for room %s key=%s" % [room_id, room.tournament_match_key])
+
+
+func _try_assign_pending_tournament_bot_work(peer_id: int, session: Dictionary) -> bool:
+	for room_id_variant in _pending_tournament_bot_rooms.duplicate():
+		var room_id := str(room_id_variant)
+		var work_variant = _tournament_bot_work_by_room_id.get(room_id, null)
+		if work_variant == null or not (work_variant is Dictionary):
+			_pending_tournament_bot_rooms.erase(room_id)
+			continue
+		var work: Dictionary = work_variant
+		var room = rooms_by_id.get(room_id, null)
+		if room == null:
+			_pending_tournament_bot_rooms.erase(room_id)
+			_tournament_bot_work_by_room_id.erase(room_id)
+			continue
+		if tournament_runner == null:
+			continue
+		var tournament = tournament_runner.get_tournament(str(work.get("tournament_id", "")))
+		if tournament == null or tournament.status != Tournament.STATUS_LIVE:
+			_pending_tournament_bot_rooms.erase(room_id)
+			_tournament_bot_work_by_room_id.erase(room_id)
+			continue
+		var bracket_match: Dictionary = tournament.get_match(str(work.get("tournament_match_key", "")))
+		if bracket_match.is_empty() or str(bracket_match.get("state", "")) != Tournament.MATCH_ROOM_OPEN:
+			_pending_tournament_bot_rooms.erase(room_id)
+			_tournament_bot_work_by_room_id.erase(room_id)
+			continue
+		var player_ids: Array[String] = []
+		var ids_variant = work.get("player_session_ids", [])
+		if ids_variant is Array:
+			for id_variant in ids_variant:
+				player_ids.append(str(id_variant))
+		if player_ids.size() != 2:
+			continue
+		var decks_by_session: Dictionary = work.get("decks_by_session", {})
+		var decks: Array = []
+		for player_id in player_ids:
+			var deck_variant = decks_by_session.get(player_id, {})
+			if not (deck_variant is Dictionary):
+				continue
+			var deck: Dictionary = deck_variant
+			if deck.is_empty():
+				continue
+			decks.append(deck.duplicate(true))
+		if decks.size() != 2:
+			continue
+		var job_id := "tourney_%s" % _generate_id(8)
+		# Keep the lobby's authoritative result id separate from the volunteer's
+		# local worker id. Both may run under the same Godot user data directory
+		# on a developer machine, and MatchHistoryStore refuses to replace an
+		# existing result file.
+		var result_match_id := "match_%s" % _generate_id(8)
+		var expires_unix := int(Time.get_unix_time_from_system()) + TOURNAMENT_BOT_WORK_TTL_SECONDS
+		work["job_id"] = job_id
+		work["result_match_id"] = result_match_id
+		work["status"] = "assigned"
+		_client_bot_jobs[job_id] = {
+			"account_id": str(session.get("account_id", "")),
+			"session_id": str(session.get("session_id", "")),
+			"deck_a": decks[0],
+			"deck_b": decks[1],
+			"best_of": int(work.get("best_of", 1)),
+			"expires_unix": expires_unix,
+			"status": "assigned",
+			"tournament_match": work.duplicate(true),
+		}
+		_tournament_bot_work_by_room_id[room_id] = work
+		_pending_tournament_bot_rooms.erase(room_id)
+		room.status = LobbyRoomScript.STATUS_IN_MATCH
+		room.assigned_match_id = result_match_id
+		_emit_room_updates(room)
+		tournament_runner.on_match_assigned(room)
+		_send_to_peer(peer_id, LobbyProtocolScript.BOT_WORK_ASSIGNMENT, {
+			"job_id": job_id,
+			"decks": decks,
+			"best_of": int(work.get("best_of", 1)),
+			"tournament_id": str(work.get("tournament_id", "")),
+			"tournament_match_key": str(work.get("tournament_match_key", "")),
+			"tournament_round_label": str(work.get("tournament_round_label", "")),
+			"room_id": room_id,
+			"player_session_ids": player_ids.duplicate(),
+		})
+		call_deferred("_ensure_server_bot_seeks")
+		_broadcast_room_lists()
+		_trace("assigned tournament bot match %s to local host %s" % [job_id, str(session.get("username", ""))])
+		return true
+	return false
+
+
+func is_tournament_bot_work_pending(room_id: String) -> bool:
+	var resolved_id := room_id.strip_edges()
+	return _pending_tournament_bot_rooms.has(resolved_id) or _tournament_bot_work_by_room_id.has(resolved_id)
+
+
+func is_tournament_bot_work_match(match_id: String) -> bool:
+	var resolved_id := match_id.strip_edges()
+	if resolved_id.is_empty():
+		return false
+	for room_id_variant in _tournament_bot_work_by_room_id.keys():
+		var work: Dictionary = _tournament_bot_work_by_room_id[room_id_variant]
+		if str(work.get("result_match_id", "")).strip_edges() == resolved_id:
+			return true
+	return false
+
+
+## Used by tournament cancellation and stale-job cleanup. A failed/stopped
+## local host requeues its room so another volunteer can take the pairing.
+func release_tournament_bot_work(match_id: String, reason: String = "") -> void:
+	var resolved_id := match_id.strip_edges()
+	if resolved_id.is_empty():
+		return
+	for job_id_variant in _client_bot_jobs.keys():
+		var job_id := str(job_id_variant)
+		var job: Dictionary = _client_bot_jobs[job_id]
+		var tournament_match: Dictionary = job.get("tournament_match", {})
+		if str(tournament_match.get("result_match_id", "")).strip_edges() != resolved_id \
+				and job_id != resolved_id:
+			continue
+		_release_tournament_bot_job(job_id, job, reason)
+		return
+
+
+func _release_tournament_bot_job(job_id: String, job: Dictionary, reason: String) -> void:
+	var tournament_match: Dictionary = job.get("tournament_match", {})
+	if tournament_match.is_empty():
+		return
+	var room_id := str(tournament_match.get("room_id", "")).strip_edges()
+	var work_variant = _tournament_bot_work_by_room_id.get(room_id, null)
+	if work_variant == null or not (work_variant is Dictionary):
+		return
+	var work: Dictionary = work_variant
+	if str(work.get("job_id", "")).strip_edges() != job_id:
+		return
+	_client_bot_jobs.erase(job_id)
+	_tournament_bot_work_by_room_id.erase(room_id)
+	var room = rooms_by_id.get(room_id, null)
+	if room == null:
+		return
+	room.assigned_match_id = ""
+	room.status = LobbyRoomScript.STATUS_READY
+	room.refresh_status()
+	_emit_room_updates(room)
+	if tournament_runner != null:
+		tournament_runner.on_match_assignment_released(room, reason)
+	_broadcast_room_lists()
+
 
 ## Assign a server-bot challenge match to the challenger's own client. The
 ## human keeps player index 0 and the bot runs as player 1 with in-process
@@ -5625,6 +5959,13 @@ func _close_room(room_id: String, message: String = "") -> void:
 		if local_bot_entry is Dictionary:
 			_cleanup_local_bot_spectate_state(room_match_id, local_bot_entry)
 		_local_bot_matches_by_id.erase(room_match_id)
+	_pending_tournament_bot_rooms.erase(room_id)
+	var tournament_work: Dictionary = _tournament_bot_work_by_room_id.get(room_id, {})
+	if not tournament_work.is_empty():
+		var tournament_job_id := str(tournament_work.get("job_id", "")).strip_edges()
+		if not tournament_job_id.is_empty():
+			_client_bot_jobs.erase(tournament_job_id)
+		_tournament_bot_work_by_room_id.erase(room_id)
 	rooms_by_id.erase(room_id)
 	for session_id in affected_sessions:
 		if str(room_id_by_session.get(session_id, "")) == room_id:

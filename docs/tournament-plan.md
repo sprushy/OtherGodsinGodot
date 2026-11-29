@@ -177,8 +177,10 @@ Edits to existing files:
    - add request cases in `_handle_request`
    - `_assign_match`: when `room.tournament_id` is non-empty, skip the
      `_is_server_bot_challenge_room` -> `_assign_local_bot_match` branch (that
-     path is client-authoritative) and go to `match_supervisor.create_match`.
-     Bot-vs-bot rooms set `room.is_bot_self_play = true` before assignment.
+     path is client-authoritative). Human-vs-bot rooms go to
+     `match_supervisor.create_match`; bot-vs-bot rooms
+     (`room.is_bot_self_play = true`) queue local bot work for a volunteer
+     client worker and let the lobby record the reported result.
    - `_on_match_closed`: handle tournament rooms *before* the
      `_room_has_server_bot` short-circuit, hand off to
      `tournament_runner.on_match_closed(room, final_status)`, and close the room
@@ -245,7 +247,7 @@ count reaches the next power of two, or until `size`.
 | --- | --- | --- |
 | human vs human | normal room | `create_match`, dedicated/in-process |
 | human vs bot | normal room, one bot member, `is_bot_self_play = false` | `create_match`, **dedicated** (`require_dedicated` is true when any seat is a bot) |
-| bot vs bot | `room.is_bot_self_play = true` | `create_match`, dedicated bot self-play path |
+| bot vs bot | `room.is_bot_self_play = true` | volunteer client bot worker assigned through `BOT_WORK_ASSIGNMENT`; lobby records the reported winner as an authoritative result |
 
 `HeadlessMatchServer._attach_server_bots_for_match` already attaches
 `ServerBotGameInput` + `PracticeFuzzPlayerBot` to any bot seat, including in a
@@ -256,8 +258,13 @@ token-join and prompt path.
 
 Ranked human-vs-bot challenges are client-hosted (`_assign_local_bot_match`), so
 tournament rooms explicitly skip that branch. The supervised human-vs-bot path
-is now exercised by `-Tournament` and `-TournamentMultiRound` (see Verification)
-before any bracket UI is built.
+is exercised by `-Tournament` and `-TournamentMultiRound` (see Verification).
+Bot-vs-bot pairings wait in `_pending_tournament_bot_rooms` until a signed-in
+client asks for `REQUEST_BOT_WORK` with `tournament_only`; that volunteer runs
+the game locally and submits `SUBMIT_BOT_WORK_RESULT`. The lobby rebuilds the
+`MatchSession` with the original bot lobby session ids and writes the result
+with `server_mode = local_bot_host`, keeping it unranked. A stalled worker is
+released and the pairing is offered again.
 
 ### Bot cleanup and restart
 

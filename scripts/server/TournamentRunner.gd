@@ -541,6 +541,42 @@ func on_match_launch_failed(room, reason: String) -> void:
 	_check_round_complete(tournament)
 
 
+## A bot-vs-bot pairing has been handed to a volunteer client's local worker.
+## It is not a live supervisor session, but the bracket still needs the
+## authoritative result id so a completed report can resolve this match.
+func on_match_assigned(room) -> void:
+	if lobby == null or room == null:
+		return
+	var tournament := get_tournament(str(room.tournament_id).strip_edges())
+	if tournament == null or tournament.status != TournamentScript.STATUS_LIVE:
+		return
+	var key := str(room.tournament_match_key).strip_edges()
+	var bracket_match := tournament.get_match(key)
+	if bracket_match.is_empty() or str(bracket_match.get("state", "")) != TournamentScript.MATCH_ROOM_OPEN:
+		return
+	tournament.set_match_assignment(key, str(room.room_id), str(room.assigned_match_id))
+	_store(tournament)
+	broadcast_snapshot(tournament)
+
+
+## The volunteer stopped before reporting. Reopen the pairing so it can be
+## offered to another local host; a settled/cancelled bracket is immutable.
+func on_match_assignment_released(room, reason: String) -> void:
+	if lobby == null or room == null:
+		return
+	var tournament := get_tournament(str(room.tournament_id).strip_edges())
+	if tournament == null or tournament.status in [TournamentScript.STATUS_FINISHED, TournamentScript.STATUS_CANCELLED]:
+		return
+	var bracket_match := tournament.get_match(str(room.tournament_match_key).strip_edges())
+	if bracket_match.is_empty() or str(bracket_match.get("state", "")) != TournamentScript.MATCH_ASSIGNED:
+		return
+	bracket_match["state"] = TournamentScript.MATCH_ROOM_OPEN
+	bracket_match["server_match_id"] = ""
+	bracket_match["note"] = reason.strip_edges().substr(0, 200)
+	_store(tournament)
+	broadcast_snapshot(tournament)
+
+
 func _resolve_authoritative_winner(tournament: Tournament, bracket_match: Dictionary, match_id: String) -> Dictionary:
 	lobby._ensure_match_history_store()
 	var entry: Dictionary = lobby.match_history_store.get_match_entry(match_id)
@@ -874,6 +910,13 @@ func _tick_assignments() -> void:
 				_log_capacity_blocker(tournament.id, blocker)
 				continue
 		lobby._assign_match(room)
+		# Bot-vs-bot pairings wait for a volunteer local worker instead of a
+		# supervisor match id. They are not launch failures and must not be
+		# voided while a worker is being found.
+		if lobby.is_tournament_bot_work_pending(str(room.room_id)):
+			_store(tournament)
+			broadcast_snapshot(tournament)
+			continue
 		var bracket_match := tournament.get_match(str(room.tournament_match_key))
 		if bracket_match.is_empty():
 			continue
@@ -1168,6 +1211,10 @@ func _void_stale_matches(tournament: Tournament) -> void:
 		var match_id := str(bracket_match.get("server_match_id", "")).strip_edges()
 		if match_id.is_empty() or lobby.get_match_session(match_id) != null:
 			continue
+		# Local bot workers only exist in _client_bot_jobs, not in the match
+		# supervisor, but they are still live pairings.
+		if lobby.is_tournament_bot_work_match(match_id):
+			continue
 		tournament.void_match(str(bracket_match.get("key", "")), "Match server was gone after lobby restart.")
 		bracket_match["server_match_id"] = ""
 
@@ -1426,7 +1473,12 @@ func _abort_tournament_match(tournament: Tournament, bracket_match: Dictionary, 
 		var room = lobby.rooms_by_id.get(room_id, null)
 		if room != null:
 			match_id = str(room.assigned_match_id).strip_edges()
-	if match_id.is_empty() or lobby.match_supervisor == null:
+	if match_id.is_empty():
+		return
+	if lobby.is_tournament_bot_work_match(match_id):
+		lobby.release_tournament_bot_work(match_id, reason)
+		return
+	if lobby.match_supervisor == null:
 		return
 	if lobby.match_supervisor.get_match(match_id) != null:
 		lobby.match_supervisor.close_match(match_id, MatchSessionScript.STATUS_ABANDONED, true, reason)

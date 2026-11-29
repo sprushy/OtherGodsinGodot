@@ -133,7 +133,8 @@ function Test-TournamentResultFile {
         [string]$ExpectedTournamentId,
         [string]$ExpectedMatchId,
         [string]$ExpectedMatchKey = 'r1m1',
-        [bool]$ExpectBotSelfPlay = $false
+        [bool]$ExpectBotSelfPlay = $false,
+        [string]$ExpectedServerMode = 'dedicated_headless'
     )
 
     if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -158,8 +159,8 @@ function Test-TournamentResultFile {
     if ($result.advances_rank -ne $false) {
         return "authoritative result advances_rank=$($result.advances_rank)"
     }
-    if ([string]$result.server_mode -ne 'dedicated_headless') {
-        return "authoritative result server_mode=$($result.server_mode)"
+    if ([string]$result.server_mode -ne $ExpectedServerMode) {
+        return "authoritative result server_mode=$($result.server_mode) expected=$ExpectedServerMode"
     }
     if ($result.has_bot -ne $true) {
         return "authoritative result has_bot=$($result.has_bot)"
@@ -363,12 +364,17 @@ if ($Tournament) {
                 $aKind = if ($aMatches.Count -gt 0) { [string]$aMatches[0].kind } else { '' }
                 $bKind = if ($bMatches.Count -gt 0) { [string]$bMatches[0].kind } else { '' }
                 $expectSelfPlay = ($aKind -eq 'bot' -and $bKind -eq 'bot')
+                # Human-vs-bot bracket matches stay on supervised dedicated
+                # authority; bot-vs-bot matches may be hosted by the volunteer
+                # client worker while the lobby still writes the result.
+                $expectedServerMode = if ($expectSelfPlay) { 'local_bot_host' } else { 'dedicated_headless' }
                 $matchResultPath = Find-TournamentResultFile -ResultsDir $resultsDir -MatchId ([string]$bracketMatch.server_match_id)
                 $matchError = Test-TournamentResultFile -Path $matchResultPath `
                     -ExpectedTournamentId $tournamentId `
                     -ExpectedMatchId ([string]$bracketMatch.server_match_id) `
                     -ExpectedMatchKey ([string]$bracketMatch.key) `
-                    -ExpectBotSelfPlay $expectSelfPlay
+                    -ExpectBotSelfPlay $expectSelfPlay `
+                    -ExpectedServerMode $expectedServerMode
                 if (-not [string]::IsNullOrWhiteSpace($matchError)) {
                     $verificationFailures += "authoritative result for $($bracketMatch.key): $matchError"
                     continue

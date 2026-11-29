@@ -743,10 +743,13 @@ func request_bot_work(
 	best_of: int = 1,
 	below_top_50: bool = false,
 	god_name: String = "",
-	new_bots_only: bool = false
+	new_bots_only: bool = false,
+	tournament_only: bool = false
 ) -> void:
 	if is_authenticated():
 		var payload := {"bot_id": bot_id, "excluded_list_ids": excluded_list_ids}
+		if tournament_only:
+			payload["tournament_only"] = true
 		if top_50:
 			payload["top_50"] = true
 		if below_top_50:
