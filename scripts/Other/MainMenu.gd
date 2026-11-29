@@ -25,6 +25,7 @@ const AudioSettingsScript = preload("res://scripts/core/AudioSettings.gd")
 const UIHoverSfxScript = preload("res://scripts/core/UIHoverSfx.gd")
 const MatchHistoryStoreScript = preload("res://scripts/server/MatchHistoryStore.gd")
 const RankedLadderViewScript = preload("res://scripts/ui/RankedLadderView.gd")
+const TournamentPanelScript = preload("res://scripts/ui/TournamentPanel.gd")
 const RankBadgeCatalog = preload("res://scripts/core/RankBadgeCatalog.gd")
 const RankBadgeScript = preload("res://scripts/ui/RankBadge.gd")
 const RankBadgePickerScript = preload("res://scripts/ui/RankBadgePicker.gd")
@@ -172,6 +173,8 @@ var _tournament_smoke_ticker_running: bool = false
 var _tournament_driver = null
 var lobby_server: LobbyServer = null
 var lobby_client: LobbyClient = null
+var tournament_container = null
+var tournament_panel = null
 var _current_room_snapshot: Dictionary = {}
 var _open_seek_rooms: Array[Dictionary] = []
 var _bot_match_live: Array = []
@@ -294,6 +297,7 @@ var _local_profile_id: String = ""
 var _selected_multiplayer_deck_id: String = ""
 var _multiplayer_deck_entries: Array[Dictionary] = []
 var _multiplayer_screen_hidden_menu_controls: Array[Control] = []
+var _tournament_screen_hidden_menu_controls: Array[Control] = []
 var _multiplayer_deck_change_button: Button = null
 var _deck_popup_anchor_button: Button = null
 var _deck_validator = DeckValidatorScript.new()
@@ -583,6 +587,7 @@ func _ready() -> void:
 	_build_resume_controls()
 	_build_active_match_rejoin_dialog()
 	_build_seek_format_controls()
+	_build_tournament_section()
 	_startup_trace("_ready: misc controls built")
 	_apply_main_menu_text_sizing()
 	_startup_trace("_ready: text sizing applied")
@@ -1656,6 +1661,7 @@ func _fit_embedded_game_to_container(game: Node) -> void:
 func _fit_to_viewport() -> void:
 	position = Vector2.ZERO
 	size = get_viewport().get_visible_rect().size
+	_fit_tournament_scroll_to_viewport()
 	_center_main_menu_container()
 	_layout_recent_activity_panel()
 	_layout_startup_splash_background()
@@ -1665,6 +1671,16 @@ func _fit_to_viewport() -> void:
 			_fit_embedded_game_to_container(game)
 	if _deck_picker_popup != null and is_instance_valid(_deck_picker_popup) and _deck_picker_popup.visible:
 		_position_multiplayer_deck_popup()
+
+func _fit_tournament_scroll_to_viewport() -> void:
+	var scroll_node: Node = null
+	if tournament_container != null and is_instance_valid(tournament_container):
+		scroll_node = tournament_container.get_node_or_null("TournamentScroll")
+	if not (scroll_node is ScrollContainer):
+		return
+	var viewport_size := get_viewport().get_visible_rect().size
+	var available_height := minf(620.0, maxf(260.0, viewport_size.y - MENU_VIEWPORT_MARGIN * 2.0 - 56.0))
+	(scroll_node as ScrollContainer).custom_minimum_size.y = available_height
 
 func _build_server_version_overlay() -> void:
 	if _server_version_label != null and is_instance_valid(_server_version_label):
@@ -1960,11 +1976,15 @@ func _handle_escape_navigation() -> bool:
 		else:
 			deck_builder.request_exit()
 		return true
+	if menu_container != null and menu_container.visible and tournament_container != null and tournament_container.visible:
+		_on_tournament_back_pressed()
+		return true
 	if menu_container != null and menu_container.visible and multiplayer_container != null and multiplayer_container.visible:
 		if _auth_onboarding_overlay == null or not is_instance_valid(_auth_onboarding_overlay):
 			_on_multiplayer_back_pressed()
 			return true
-	if menu_container != null and menu_container.visible and multiplayer_container != null and not multiplayer_container.visible:
+	if menu_container != null and menu_container.visible and multiplayer_container != null and not multiplayer_container.visible \
+			and (tournament_container == null or not tournament_container.visible):
 		_open_close_confirm_overlay()
 		return true
 	return false
@@ -2118,16 +2138,169 @@ func _on_multiplayer_back_pressed() -> void:
 	_fit_main_menu_container_to_contents()
 	_refresh_server_version_overlay_visibility()
 
+func _build_tournament_section() -> void:
+	if menu_container == null:
+		return
+	var tournaments_button = menu_container.get_node_or_null("TournamentsButton")
+	if tournaments_button == null:
+		tournaments_button = Button.new()
+		tournaments_button.name = "TournamentsButton"
+		tournaments_button.text = "Tournaments"
+		menu_container.add_child(tournaments_button)
+		var insert_index := multiplayer_button.get_index() if multiplayer_button != null else menu_container.get_child_count() - 1
+		menu_container.move_child(tournaments_button, insert_index)
+	if not tournaments_button.pressed.is_connected(_on_tournaments_pressed):
+		tournaments_button.pressed.connect(_on_tournaments_pressed)
+
+	if tournament_container == null:
+		tournament_container = menu_container.get_node_or_null("TournamentContainer")
+	if tournament_container == null:
+		tournament_container = VBoxContainer.new()
+		tournament_container.name = "TournamentContainer"
+		tournament_container.visible = false
+		tournament_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		menu_container.add_child(tournament_container)
+		tournament_container.theme = Theme.new()
+		tournament_container.theme.default_font = ThemeDB.fallback_font
+		var header := HBoxContainer.new()
+		header.name = "TournamentHeaderRow"
+		var back_button := Button.new()
+		back_button.name = "TournamentBackButton"
+		back_button.text = "Back"
+		back_button.pressed.connect(_on_tournament_back_pressed)
+		header.add_child(back_button)
+		var title := Label.new()
+		title.name = "TournamentTitleLabel"
+		title.text = "Tournaments"
+		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		header.add_child(title)
+		tournament_container.add_child(header)
+	menu_container.move_child(tournament_container, tournaments_button.get_index() + 1)
+	_fit_tournament_scroll_to_viewport()
+
+	var scroll = tournament_container.get_node_or_null("TournamentScroll")
+	if scroll == null:
+		scroll = ScrollContainer.new()
+		scroll.name = "TournamentScroll"
+		scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		tournament_container.add_child(scroll)
+	var panel = scroll.get_node_or_null("TournamentSection")
+	if panel == null:
+		panel = TournamentPanelScript.new()
+		scroll.add_child(panel)
+	tournament_panel = panel
+	if not panel.notice.is_connected(_on_tournament_notice):
+		panel.notice.connect(_on_tournament_notice)
+	if not panel.observe_requested.is_connected(_on_tournament_observe_requested):
+		panel.observe_requested.connect(_on_tournament_observe_requested)
+	if lobby_client != null:
+		panel.configure(lobby_client, Callable(self, "_get_tournament_deck_entries"))
+
+func _on_tournaments_pressed() -> void:
+	_open_tournament_screen()
+
+func _open_tournament_screen() -> void:
+	if tournament_container == null:
+		return
+	_restore_main_menu_controls_after_multiplayer_screen()
+	_restore_main_menu_controls_after_tournament_screen()
+	_hide_main_menu_controls_for_tournament_screen()
+	tournament_container.visible = true
+	_refresh_multiplayer_deck_options()
+	_refresh_auth_controls()
+	_fit_tournament_scroll_to_viewport()
+	_fit_main_menu_container_to_contents()
+	_refresh_server_version_overlay_visibility()
+	_refresh_audio_mute_buttons()
+	if tournament_panel != null:
+		tournament_panel.open()
+	if _has_active_lobby_connection():
+		return
+	var target_error := _validate_multiplayer_target()
+	if not target_error.is_empty():
+		return
+	var auth_error := _get_lobby_auth_input_error()
+	if not auth_error.is_empty():
+		return
+	_pending_host_room_creation = false
+	_pending_join_room_id = ""
+	_pending_rejoin_room_id = ""
+	_pending_observe_room_id = ""
+	_pending_seek_switch_join_room_id = ""
+	_pending_local_lobby_launch_on_connect_failure = false
+	_connect_to_browseable_lobby("Connecting to tournament lobby...")
+
+func _on_tournament_back_pressed() -> void:
+	if tournament_container != null:
+		tournament_container.visible = false
+	_restore_main_menu_controls_after_tournament_screen()
+	_fit_main_menu_container_to_contents()
+	_refresh_server_version_overlay_visibility()
+	_refresh_audio_mute_buttons()
+
+func _hide_main_menu_controls_for_tournament_screen() -> void:
+	if menu_container == null:
+		return
+	for child in menu_container.get_children():
+		if child == tournament_container or not (child is Control):
+			continue
+		var child_control := child as Control
+		if not child_control.visible:
+			continue
+		child_control.visible = false
+		if not _tournament_screen_hidden_menu_controls.has(child_control):
+			_tournament_screen_hidden_menu_controls.append(child_control)
+
+func _restore_main_menu_controls_after_tournament_screen() -> void:
+	if _tournament_screen_hidden_menu_controls.is_empty():
+		return
+	for hidden_control in _tournament_screen_hidden_menu_controls:
+		if hidden_control != null and is_instance_valid(hidden_control):
+			hidden_control.visible = true
+	_tournament_screen_hidden_menu_controls.clear()
+	_refresh_switch_account_button()
+	_refresh_account_identity_label()
+
+func _on_tournament_notice(message: String) -> void:
+	status_label.text = message
+
+func _on_tournament_observe_requested(room_id: String, has_bot: bool) -> void:
+	_on_tournament_back_pressed()
+	_open_multiplayer_screen()
+	_on_observe_match_requested(room_id, has_bot)
+
+func _get_tournament_deck_entries() -> Array:
+	var result: Array[Dictionary] = []
+	for entry_variant in _multiplayer_deck_entries:
+		if not entry_variant is Dictionary:
+			continue
+		var entry := entry_variant as Dictionary
+		var deck_id := str(entry.get("deck_id", "")).strip_edges()
+		if deck_id.is_empty():
+			continue
+		result.append({
+			"deck_id": deck_id,
+			"deck_name": str(entry.get("deck_name", deck_id)),
+			"is_legal": bool(entry.get("is_legal", false)),
+			"reason": str(entry.get("reason", "")),
+		})
+	return result
+
 func _is_multiplayer_screen_active() -> bool:
 	return multiplayer_container != null and multiplayer_container.visible
 
 func _reconcile_multiplayer_screen_for_menu() -> void:
-	if multiplayer_container == null:
-		return
-	if multiplayer_container.visible:
+	if multiplayer_container != null and multiplayer_container.visible:
 		_hide_main_menu_controls_for_multiplayer_screen()
-	else:
-		_restore_main_menu_controls_after_multiplayer_screen()
+		return
+	if tournament_container != null and tournament_container.visible:
+		_hide_main_menu_controls_for_tournament_screen()
+		return
+	_restore_main_menu_controls_after_multiplayer_screen()
+	_restore_main_menu_controls_after_tournament_screen()
 
 func _hide_main_menu_controls_for_multiplayer_screen() -> void:
 	if menu_container == null:
@@ -9732,6 +9905,8 @@ func _bind_lobby_client_signals() -> void:
 		lobby_client.lobby_auto_reconnect_failed.connect(_on_lobby_auto_reconnect_failed)
 	if not lobby_client.server_version_updated.is_connected(_on_server_version_updated):
 		lobby_client.server_version_updated.connect(_on_server_version_updated)
+	if tournament_panel != null:
+		tournament_panel.configure(lobby_client, Callable(self, "_get_tournament_deck_entries"))
 	_set_connected_server_version(lobby_client.current_server_version)
 
 func _on_lobby_connected() -> void:

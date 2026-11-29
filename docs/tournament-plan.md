@@ -420,40 +420,40 @@ safety valve, and the per-round deadline should account for waves
 
 ## Client UI
 
-Player side (`scripts/Other/MainMenu.gd`, multiplayer container, above the seek
-list):
+Implemented in `scripts/ui/TournamentPanel.gd` and wired from
+`scripts/Other/MainMenu.gd`. The main menu has a `Tournaments` button that opens
+its own `TournamentContainer` screen with a scrollable body and a `Back` button;
+it does not hide the panel below the multiplayer seek list. The panel uses the
+existing `LobbyClient` tournament API and signals.
 
-- `Tournaments` row: list of open/live tournaments with status, size, round,
-  entrant count (and bot count), and registration deadline.
-- `Register` opens the account deck picker (reuse the deck list already fetched
-  by `request_account_decks`) and sends `register_tournament`.
-- `Bracket` opens a scrollable bracket view built from `tournament_snapshot`:
-  rounds as columns, matches as rows, winners highlighted, own name marked, bot
-  entrants marked with a bot badge.
-- A pending tournament match shows as "Round 2 vs X - starting..." and the
-  normal `MATCH_ASSIGNED` flow takes over; the match UI shows the round label
-  from the match info.
-- `Watch` on a live bracket match sends `OBSERVE_ROOM` with the lobby room id
-  (existing spectator path).
+Player side:
 
-Admin side (next to `_bot_league_section`, visible only when
-`lobby_client.can_run_tournaments`):
+- Tournament list with status, size, round, entrant/bot count, and your entrant
+  status. Selecting a row requests that bracket snapshot.
+- Deck option populated from the saved account decks already fetched by
+  `request_account_decks`; `Register` and `Leave` call `register_tournament`
+  and `unregister_tournament`.
+- Bracket text built from `tournament_snapshot`: entrants with bot/human and
+  seed/status, plus each bracket match with state, score, and winner.
+- `Watch Match` on a match with a live lobby room uses the existing
+  `OBSERVE_ROOM` spectator path. Bracket snapshots expose `lobby_room_id` for
+  this.
+- The normal `MATCH_ASSIGNED` flow takes over for your own bracket match; the
+  match info still carries the round label.
 
-- Create dialog: name, size, Bo1/Bo3, deck policy, auto-advance, concurrency.
-- Status buttons: Open/Close registration, Seed, Start, Advance round, Pause,
-  Cancel.
-- Entrant table with disqualify and manual add (by username, for invites).
-- Bot controls: `Add bot` (count, optional god, optional ladder list id) and
-  `Fill bracket with bots`.
-- Live bracket with a per-match "Set winner" control for `void` matches.
-- A capacity line: "4 of 6 match slots available; next round needs 4".
+Admin side (visible only when `lobby_client.can_run_tournaments`):
 
-Suggested files: `scripts/ui/TournamentPanel.gd` and
-`scripts/ui/TournamentAdminPanel.gd`, both plain `VBoxContainer` builders
-matching the style of the existing bot-league section. Client requests go in
-`LobbyClient` (new `request_*` helpers + signals
-`tournament_list_updated`, `tournament_snapshot_updated`,
-`tournament_action_result`).
+- Create controls: name, 4/8/16 size, Bo1/Bo3, locked/per-round deck policy,
+  auto-advance, and concurrency.
+- Bot controls: add N bots with an optional god restriction, or fill the
+  remaining bracket slots with bots.
+- Status controls: Open Registration, Seed, Start, Pause, Resume, Advance
+  Round, and Cancel.
+- Result override: pick a match key and winner entrant for unresolved matches;
+  admin overrides remain audited on the server.
+
+The admin flag is cosmetic only. Every mutation is still authorized by
+`LobbyServer._is_admin_account`.
 
 ## Security And Fairness
 
@@ -498,9 +498,10 @@ matching the style of the existing bot-league section. Client requests go in
    stale-seek/player-host/join exclusions, bot session lifecycle).
    *Done when*: a 4-entrant bracket with one bot plays round 1 through the
    normal match flow and the winner advances without admin input.
-6. **Client UI** (player panel, bracket view, admin panel, bot add/fill,
-   watch button, round label in match UI).
-   *Done when*: a full 4-entrant event with a bot runs from two windows with no
+6. **Client UI** (`TournamentPanel.gd`, player list/register/bracket/watch and
+   admin create/seed/start/bot/status/override controls, main-menu Tournaments
+   button).
+   *Done when*: a full 4-entrant event with a bot runs from the client with no
    console commands.
 7. **Hardening** (restart resume, bot session recreation, no-show auto-forfeit,
    admin override, audit log, capacity warnings, 8-entrant run, bot-vs-bot
@@ -518,7 +519,11 @@ matching the style of the existing bot-league section. Client requests go in
   `tournament_id`, `r1m1`, `server_mode = dedicated_headless`, `has_bot = true`,
   `is_bot_self_play = false`, and `advances_rank = false`. The lobby snapshot
   simultaneously reports `finished` with the bot champion and a `done` final
-  match.
+  match. After the client panel and its dedicated screen wrapper were added,
+  this run passed again as `4GTQHKWB` / `match_KLAEL4R6` with
+  `HOST_RESULT: PASS:tournament_supervised_human_bot` and
+  `TOURNAMENT_RESULT_FILE: PASS`, confirming the panel loads in the client
+  scene without parse/runtime errors.
 - `scripts/tmp/run_lobby_smoke.ps1 -TournamentMultiRound` proves the full 4-entrant
   auto-advancing bracket: three server-owned bots fill the field, the generated
   admin/human account registers, and all three bracket matches (`r1m1`, `r1m2`,
@@ -527,8 +532,10 @@ matching the style of the existing bot-league section. Client requests go in
   and `match_RDJYABGA` (bot vs bot, `is_bot_self_play = true`). Every result has
   `server_mode = dedicated_headless`, `has_bot = true`, `advances_rank = false`,
   and the correct `tournament_match_key`; the final winner matches the bracket
-  champion. This covers multi-round and bot-vs-bot authority, but not the client
-  tournament UI.
+  champion. This covers multi-round and bot-vs-bot authority. The same smoke
+  run instantiates `TournamentPanel` in the client scene, so parse/runtime
+  startup errors in the panel are caught, but it does not click every UI
+  button.
 - Two-window manual run on the local lobby: admin creates a 4-entrant Bo1,
   one account registers, admin adds a bot, admin starts, human gets
   `MATCH_ASSIGNED` and plays the server bot, bracket advances, champion

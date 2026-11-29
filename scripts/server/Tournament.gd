@@ -489,6 +489,7 @@ func to_snapshot(viewer_account_id: String = "", include_decks: bool = false) ->
 			"b_name": display_name_for_entrant(b_id),
 			"winner_entrant_id": str(bracket_match.get("winner_entrant_id", "")),
 			"state": str(bracket_match.get("state", MATCH_PENDING)),
+			"lobby_room_id": str(bracket_match.get("lobby_room_id", "")),
 			"score": score.duplicate(true) if score is Dictionary else {},
 			"note": str(bracket_match.get("note", "")),
 			"viewer_is_participant": viewer_entrant_id == a_id or viewer_entrant_id == b_id,
