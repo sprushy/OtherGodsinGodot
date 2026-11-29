@@ -72,6 +72,20 @@ const DUMP_BOT_DECK_RESULTS := "dump_bot_deck_results"
 const DUMP_BOT_DECK_RESULTS_RESULT := "dump_bot_deck_results_result"
 const BOT_LEAGUE_RESULT := "bot_league_result"
 
+# Admin-run tournaments
+const LIST_TOURNAMENTS := "list_tournaments"
+const REQUEST_TOURNAMENT := "request_tournament"
+const REGISTER_TOURNAMENT := "register_tournament"
+const UNREGISTER_TOURNAMENT := "unregister_tournament"
+const ADMIN_CREATE_TOURNAMENT := "admin_create_tournament"
+const ADMIN_UPDATE_TOURNAMENT := "admin_update_tournament"
+const ADMIN_SET_TOURNAMENT_STATUS := "admin_set_tournament_status"
+const ADMIN_ADD_TOURNAMENT_BOT := "admin_add_tournament_bot"
+const ADMIN_REMOVE_TOURNAMENT_ENTRANT := "admin_remove_tournament_entrant"
+const ADMIN_ADVANCE_TOURNAMENT_ROUND := "admin_advance_tournament_round"
+const ADMIN_REPORT_TOURNAMENT_RESULT := "admin_report_tournament_result"
+const ADMIN_DISQUALIFY_ENTRANT := "admin_disqualify_entrant"
+
 const HELLO_OK := "hello_ok"
 const ROOM_LIST := "room_list"
 const ROOM_SNAPSHOT := "room_snapshot"
@@ -116,6 +130,9 @@ const BOT_QUARANTINED := "bot_quarantined"
 ## answers on debug/editor builds, so release builds never expose this list.
 const REQUEST_PLAYERS_ONLINE := "request_players_online"
 const PLAYERS_ONLINE := "players_online"
+const TOURNAMENT_LIST := "tournament_list"
+const TOURNAMENT_SNAPSHOT := "tournament_snapshot"
+const TOURNAMENT_RESULT := "tournament_result"
 
 static func make_message(message_type: String, payload: Dictionary = {}) -> Dictionary:
 	return {
@@ -391,10 +408,133 @@ static func validate_request(message: Dictionary) -> String:
 				return "The deck import code is invalid or too large."
 			if not deck_text is String or deck_text.strip_edges().is_empty() or deck_text.length() > 12000:
 				return "The deck list is invalid or too large."
+		LIST_TOURNAMENTS:
+			pass
+		REQUEST_TOURNAMENT, UNREGISTER_TOURNAMENT, ADMIN_ADVANCE_TOURNAMENT_ROUND:
+			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
+				return "Invalid tournament id."
+		REGISTER_TOURNAMENT:
+			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
+				return "Invalid tournament id."
+			if payload.has("deck_id"):
+				var deck_id = payload.get("deck_id", "")
+				if not deck_id is String or (deck_id as String).length() > 80:
+					return "Invalid saved deck selection."
+		ADMIN_CREATE_TOURNAMENT:
+			var tournament_name = payload.get("name", "")
+			if not tournament_name is String or (tournament_name as String).strip_edges().is_empty() \
+					or (tournament_name as String).length() > 80:
+				return "Enter a tournament name of at most 80 characters."
+			if not (int(payload.get("size", 4)) in [4, 8, 16]):
+				return "Unsupported bracket size."
+			if not (payload.get("best_of", 1) in [1, 3]):
+				return "Invalid match format."
+			if not (str(payload.get("deck_policy", "locked")) in ["locked", "per_round"]):
+				return "Invalid deck policy."
+			var concurrent := int(payload.get("max_concurrent_matches", 4))
+			if concurrent < 1 or concurrent > 16:
+				return "Invalid concurrent match limit."
+			if payload.has("auto_advance") and not payload.get("auto_advance") is bool:
+				return "Invalid auto-advance setting."
+		ADMIN_UPDATE_TOURNAMENT:
+			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
+				return "Invalid tournament id."
+			if payload.has("name"):
+				var updated_name = payload.get("name", "")
+				if not updated_name is String or (updated_name as String).strip_edges().is_empty() \
+						or (updated_name as String).length() > 80:
+					return "Enter a tournament name of at most 80 characters."
+			if payload.has("round_deadline_seconds"):
+				var deadline := int(payload.get("round_deadline_seconds", 0))
+				if deadline < 60 or deadline > 24 * 60 * 60:
+					return "Invalid round deadline."
+			if payload.has("registration_closes_unix"):
+				if not _is_valid_tournament_unix_timestamp(payload.get("registration_closes_unix", 0)):
+					return "Invalid registration deadline."
+			if payload.has("auto_advance") and not payload.get("auto_advance") is bool:
+				return "Invalid auto-advance setting."
+			if payload.has("max_concurrent_matches"):
+				var update_concurrent_value = payload.get("max_concurrent_matches", 4)
+				if not (update_concurrent_value is int or update_concurrent_value is float):
+					return "Invalid concurrent match limit."
+				var update_concurrent := int(update_concurrent_value)
+				if update_concurrent < 1 or update_concurrent > 16:
+					return "Invalid concurrent match limit."
+		ADMIN_SET_TOURNAMENT_STATUS:
+			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
+				return "Invalid tournament id."
+			if not (str(payload.get("action", "")) in [
+				"open_registration", "close_registration", "seed", "start", "pause", "resume", "cancel"
+			]):
+				return "Invalid tournament action."
+			if payload.has("seeds") and not payload.get("seeds") is Array:
+				return "Invalid seed order."
+			if payload.has("registration_closes_unix"):
+				if not _is_valid_tournament_unix_timestamp(payload.get("registration_closes_unix", 0)):
+					return "Invalid registration deadline."
+		ADMIN_ADD_TOURNAMENT_BOT:
+			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
+				return "Invalid tournament id."
+			var bot_count := int(payload.get("count", 1))
+			if bot_count < 1 or bot_count > 16:
+				return "Invalid bot count."
+			if payload.has("god_name"):
+				var god_name = payload.get("god_name", "")
+				if not god_name is String or (god_name as String).length() > 64:
+					return "Invalid bot god name."
+			if payload.has("list_id"):
+				var list_id = payload.get("list_id", "")
+				if not list_id is String or (list_id as String).length() > 80:
+					return "Invalid bot list id."
+		ADMIN_REMOVE_TOURNAMENT_ENTRANT, ADMIN_DISQUALIFY_ENTRANT:
+			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
+				return "Invalid tournament id."
+			var entrant_id = payload.get("entrant_id", "")
+			if not entrant_id is String or (entrant_id as String).strip_edges().is_empty() \
+					or (entrant_id as String).length() > 96:
+				return "Invalid entrant id."
+			if message_type == ADMIN_DISQUALIFY_ENTRANT and str(payload.get("reason", "")).length() > 300:
+				return "Disqualification reason is too long."
+		ADMIN_REPORT_TOURNAMENT_RESULT:
+			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
+				return "Invalid tournament id."
+			var match_key = payload.get("match_key", "")
+			if not match_key is String or (match_key as String).length() > 32:
+				return "Invalid bracket match id."
+			var winner_id = payload.get("winner_entrant_id", "")
+			if not winner_id is String or (winner_id as String).strip_edges().is_empty() \
+					or (winner_id as String).length() > 96:
+				return "Invalid winner selection."
+			if payload.has("score_a") or payload.has("score_b"):
+				if not (payload.has("score_a") and payload.has("score_b")):
+					return "Both scores are required for an override."
+				var score_a_value = payload.get("score_a", 0)
+				var score_b_value = payload.get("score_b", 0)
+				if not (score_a_value is int or score_a_value is float) \
+						or not (score_b_value is int or score_b_value is float):
+					return "Invalid override score."
+				if int(score_a_value) < 0 or int(score_a_value) > 99 \
+						or int(score_b_value) < 0 or int(score_b_value) > 99:
+					return "Invalid override score."
 		_:
 			return "Unknown lobby message type: %s" % message_type
 
 	return ""
+
+static func _is_valid_tournament_id(value) -> bool:
+	if not value is String:
+		return false
+	var resolved := (value as String).strip_edges()
+	return not resolved.is_empty() and resolved.length() <= 64
+
+
+static func _is_valid_tournament_unix_timestamp(value, allow_zero: bool = true) -> bool:
+	if not (value is int or value is float):
+		return false
+	var resolved := int(value)
+	if resolved == 0:
+		return allow_zero
+	return resolved > 0 and resolved <= 4102444800 # 2100-01-01 UTC
 
 static func is_valid_password_reset_code(code: String) -> bool:
 	if code.length() != PASSWORD_RESET_CODE_LENGTH:

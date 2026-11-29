@@ -73,6 +73,9 @@ signal league_round_robin_result_received(result: Dictionary)
 signal clear_league_bots_result_received(result: Dictionary)
 signal rebuild_league_records_result_received(result: Dictionary)
 signal dump_bot_deck_results_result_received(result: Dictionary)
+signal tournament_list_received(tournaments: Array)
+signal tournament_snapshot_received(snapshot: Dictionary)
+signal tournament_result_received(success: bool, message: String, tournament_id: String, action: String)
 signal connection_failed(message: String)
 signal disconnected_from_lobby()
 signal match_host_viability_requested()
@@ -96,6 +99,9 @@ var can_see_players_online: bool = false
 var can_host_top_50_bot_matches: bool = false
 var can_host_below_top_50_bot_matches: bool = false
 var can_view_quarantined_bots: bool = false
+var can_run_tournaments: bool = false
+var current_tournament_list: Array = []
+var current_tournament_snapshot: Dictionary = {}
 var current_allow_friend_observers_to_see_cards: bool = true
 var current_active_match_info: Dictionary = {}
 var current_room_snapshot: Dictionary = {}
@@ -174,6 +180,8 @@ func connect_to_server(
 	current_allow_friend_observers_to_see_cards = true
 	current_room_snapshot = {}
 	current_active_match_info = {}
+	current_tournament_list = []
+	current_tournament_snapshot = {}
 	current_preferred_account_deck_id = ""
 	_set_current_server_version("")
 	_pending_account_email = account_email.strip_edges()
@@ -416,6 +424,117 @@ func create_room(is_ranked: bool = true, best_of: int = 1) -> void:
 
 func list_rooms() -> void:
 	_send_request(LobbyProtocolScript.LIST_ROOMS)
+
+# --- Tournaments --------------------------------------------------------------
+
+## Public tournament views. Results arrive as TOURNAMENT_LIST / TOURNAMENT_SNAPSHOT.
+func list_tournaments() -> void:
+	if is_authenticated():
+		_send_request(LobbyProtocolScript.LIST_TOURNAMENTS)
+
+func request_tournament(tournament_id: String) -> void:
+	var resolved_id := tournament_id.strip_edges()
+	if is_authenticated() and not resolved_id.is_empty():
+		_send_request(LobbyProtocolScript.REQUEST_TOURNAMENT, {"tournament_id": resolved_id})
+
+func register_tournament(tournament_id: String, deck_id: String = "") -> void:
+	if not is_authenticated():
+		return
+	var payload := {"tournament_id": tournament_id.strip_edges()}
+	if not deck_id.strip_edges().is_empty():
+		payload["deck_id"] = deck_id.strip_edges()
+	_send_request(LobbyProtocolScript.REGISTER_TOURNAMENT, payload)
+
+func unregister_tournament(tournament_id: String) -> void:
+	if is_authenticated():
+		_send_request(LobbyProtocolScript.UNREGISTER_TOURNAMENT, {"tournament_id": tournament_id.strip_edges()})
+
+func _send_admin_tournament_request(type: String, action: String, payload: Dictionary) -> void:
+	if not is_authenticated() or not can_run_tournaments:
+		tournament_result_received.emit(
+			false,
+			"Tournament administration is not available for this account.",
+			str(payload.get("tournament_id", "")),
+			action
+		)
+		return
+	_send_request(type, payload)
+
+func admin_create_tournament(
+	name: String,
+	size: int = 4,
+	best_of: int = 1,
+	deck_policy: String = "locked",
+	auto_advance: bool = true,
+	max_concurrent_matches: int = 4
+) -> void:
+	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_CREATE_TOURNAMENT, "create", {
+		"name": name.strip_edges(),
+		"size": size,
+		"best_of": 3 if best_of == 3 else 1,
+		"deck_policy": "per_round" if deck_policy == "per_round" else "locked",
+		"auto_advance": auto_advance,
+		"max_concurrent_matches": clampi(max_concurrent_matches, 1, 16),
+	})
+
+func admin_update_tournament(tournament_id: String, settings: Dictionary) -> void:
+	var payload := settings.duplicate(true)
+	payload["tournament_id"] = tournament_id.strip_edges()
+	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_UPDATE_TOURNAMENT, "update", payload)
+
+func admin_set_tournament_status(tournament_id: String, action: String, extra: Dictionary = {}) -> void:
+	var payload := extra.duplicate(true)
+	payload["tournament_id"] = tournament_id.strip_edges()
+	payload["action"] = action
+	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_SET_TOURNAMENT_STATUS, action, payload)
+
+func admin_add_tournament_bot(tournament_id: String, count: int = 1, god_name: String = "", list_id: String = "") -> void:
+	var payload := {
+		"tournament_id": tournament_id.strip_edges(),
+		"count": clampi(count, 1, 16),
+	}
+	if not god_name.strip_edges().is_empty():
+		payload["god_name"] = god_name.strip_edges()
+	if not list_id.strip_edges().is_empty():
+		payload["list_id"] = list_id.strip_edges()
+	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_BOT, "add_bot", payload)
+
+func admin_remove_tournament_entrant(tournament_id: String, entrant_id: String) -> void:
+	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_REMOVE_TOURNAMENT_ENTRANT, "remove_entrant", {
+		"tournament_id": tournament_id.strip_edges(),
+		"entrant_id": entrant_id.strip_edges(),
+	})
+
+func admin_disqualify_tournament_entrant(tournament_id: String, entrant_id: String, reason: String = "") -> void:
+	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_DISQUALIFY_ENTRANT, "disqualify", {
+		"tournament_id": tournament_id.strip_edges(),
+		"entrant_id": entrant_id.strip_edges(),
+		"reason": reason.strip_edges().substr(0, 300),
+	})
+
+func admin_advance_tournament_round(tournament_id: String) -> void:
+	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_ADVANCE_TOURNAMENT_ROUND, "advance_round", {
+		"tournament_id": tournament_id.strip_edges(),
+	})
+
+func admin_report_tournament_result(
+	tournament_id: String,
+	match_key: String,
+	winner_entrant_id: String,
+	score_a: int = -1,
+	score_b: int = -1,
+	reason: String = ""
+) -> void:
+	var payload := {
+		"tournament_id": tournament_id.strip_edges(),
+		"match_key": match_key.strip_edges(),
+		"winner_entrant_id": winner_entrant_id.strip_edges(),
+		"reason": reason.strip_edges().substr(0, 300),
+	}
+	if score_a >= 0 and score_b >= 0:
+		payload["score_a"] = score_a
+		payload["score_b"] = score_b
+	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_REPORT_TOURNAMENT_RESULT, "report_result", payload)
 
 ## Roster request. The lobby answers for debug/editor builds and for admin
 ## accounts (can_see_players_online, set during login). Release servers
@@ -796,6 +915,7 @@ func lobby_event(message: Dictionary) -> void:
 			can_host_top_50_bot_matches = bool(payload.get("can_host_top_50_bot_matches", false))
 			can_host_below_top_50_bot_matches = bool(payload.get("can_host_below_top_50_bot_matches", false))
 			can_view_quarantined_bots = bool(payload.get("can_view_quarantined_bots", false))
+			can_run_tournaments = bool(payload.get("can_run_tournaments", false))
 			_cancel_initial_auth_request()
 			_cancel_auth_response_timeout()
 			_finish_auto_reconnect()
@@ -825,6 +945,7 @@ func lobby_event(message: Dictionary) -> void:
 			can_host_top_50_bot_matches = bool(payload.get("can_host_top_50_bot_matches", false))
 			can_host_below_top_50_bot_matches = bool(payload.get("can_host_below_top_50_bot_matches", false))
 			can_view_quarantined_bots = bool(payload.get("can_view_quarantined_bots", false))
+			can_run_tournaments = bool(payload.get("can_run_tournaments", false))
 			_cancel_initial_auth_request()
 			_cancel_auth_response_timeout()
 			_finish_auto_reconnect()
@@ -988,6 +1109,23 @@ func lobby_event(message: Dictionary) -> void:
 		LobbyProtocolScript.DUMP_BOT_DECK_RESULTS_RESULT:
 			if is_authenticated():
 				dump_bot_deck_results_result_received.emit(payload)
+		LobbyProtocolScript.TOURNAMENT_LIST:
+			if is_authenticated():
+				var tournaments = payload.get("tournaments", [])
+				current_tournament_list = tournaments.duplicate(true) if tournaments is Array else []
+				tournament_list_received.emit(current_tournament_list)
+		LobbyProtocolScript.TOURNAMENT_SNAPSHOT:
+			if is_authenticated():
+				current_tournament_snapshot = payload.duplicate(true)
+				tournament_snapshot_received.emit(current_tournament_snapshot)
+		LobbyProtocolScript.TOURNAMENT_RESULT:
+			if is_authenticated():
+				tournament_result_received.emit(
+					bool(payload.get("success", false)),
+					str(payload.get("message", "")),
+					str(payload.get("tournament_id", "")),
+					str(payload.get("action", ""))
+				)
 		LobbyProtocolScript.ISSUE_REPORT_RESULT:
 			issue_report_result.emit(bool(payload.get("success", false)), str(payload.get("message", "")))
 		LobbyProtocolScript.BOT_PROPOSAL_RESULT:
@@ -1244,6 +1382,7 @@ func _clear_session_fields() -> void:
 	can_host_top_50_bot_matches = false
 	can_host_below_top_50_bot_matches = false
 	can_view_quarantined_bots = false
+	can_run_tournaments = false
 	current_session_id = ""
 	current_reconnect_token = ""
 	current_profile_id = ""

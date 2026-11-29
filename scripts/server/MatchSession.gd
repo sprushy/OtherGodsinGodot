@@ -20,6 +20,11 @@ var player_session_ids: Array[String] = []
 var status: String = STATUS_STARTING
 var server_mode: String = SERVER_MODE_IN_PROCESS_HOST
 var is_ranked: bool = true
+## Server-authoritative tournament metadata. Tournament matches are unranked,
+## but the match server still records a result file when tournament_id is set.
+var tournament_id: String = ""
+var tournament_match_key: String = ""
+var tournament_round_label: String = ""
 var launch_config_path: String = ""
 var status_file_path: String = ""
 var process_id: int = 0
@@ -392,6 +397,9 @@ func to_match_info(session_id: String = "") -> Dictionary:
 		"status": status,
 		"server_mode": server_mode,
 		"is_ranked": is_ranked,
+		"tournament_id": tournament_id,
+		"tournament_match_key": tournament_match_key,
+		"tournament_round_label": tournament_round_label,
 		"series": get_series_snapshot(),
 	}
 	if not session_id.is_empty():
@@ -475,6 +483,9 @@ func to_launch_config() -> Dictionary:
 		"status": status,
 		"server_mode": server_mode,
 		"is_ranked": is_ranked,
+		"tournament_id": tournament_id,
+		"tournament_match_key": tournament_match_key,
+		"tournament_round_label": tournament_round_label,
 		"reconnect_window_seconds": reconnect_window_seconds,
 		"created_unix": created_unix,
 		"status_file_path": status_file_path,
@@ -521,6 +532,9 @@ static func from_launch_config(config: Dictionary) -> MatchSession:
 	session.match_websocket_url = str(config.get("match_websocket_url", "")).strip_edges()
 	session.server_mode = str(config.get("server_mode", SERVER_MODE_IN_PROCESS_HOST))
 	session.is_ranked = bool(config.get("is_ranked", true))
+	session.tournament_id = str(config.get("tournament_id", "")).strip_edges()
+	session.tournament_match_key = str(config.get("tournament_match_key", "")).strip_edges()
+	session.tournament_round_label = str(config.get("tournament_round_label", "")).strip_edges()
 	session.reconnect_window_seconds = int(config.get("reconnect_window_seconds", 90))
 	session.created_unix = int(config.get("created_unix", session.created_unix))
 	session.configure_series_format(int(config.get("series_best_of", 1)))
@@ -596,6 +610,9 @@ static func from_match_info(match_info: Dictionary) -> MatchSession:
 	session.status = str(match_info.get("status", STATUS_ACTIVE))
 	session.server_mode = str(match_info.get("server_mode", SERVER_MODE_IN_PROCESS_HOST))
 	session.is_ranked = bool(match_info.get("is_ranked", true))
+	session.tournament_id = str(match_info.get("tournament_id", "")).strip_edges()
+	session.tournament_match_key = str(match_info.get("tournament_match_key", "")).strip_edges()
+	session.tournament_round_label = str(match_info.get("tournament_round_label", "")).strip_edges()
 	session.host_session_id = str(match_info.get("host_session_id", "")).strip_edges()
 	session.host_reachable_ip = str(match_info.get("host_reachable_ip", "")).strip_edges()
 	session.host_reachable_port = int(match_info.get("host_reachable_port", 0))

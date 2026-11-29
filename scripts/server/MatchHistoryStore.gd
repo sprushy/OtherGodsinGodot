@@ -79,6 +79,20 @@ func record_completed_match(
 		"status": "finished",
 		"players": player_entries,
 	}
+	var series_snapshot: Dictionary = match_session.get_series_snapshot()
+	if not series_snapshot.is_empty():
+		entry["series"] = series_snapshot
+	var tournament_id := str(match_session.tournament_id).strip_edges()
+	if not tournament_id.is_empty():
+		entry["tournament_id"] = tournament_id
+		entry["tournament_match_key"] = str(match_session.tournament_match_key).strip_edges()
+		entry["tournament_round_label"] = str(match_session.tournament_round_label).strip_edges()
+		# Durable supervision proof: the launch config is removed on close, but
+		# the bracket result must show that authority stayed on a dedicated
+		# headless server and that a server-owned bot seat was present.
+		entry["server_mode"] = str(match_session.server_mode)
+		entry["has_bot"] = match_session.get_human_player_count() < match_session.player_session_ids.size()
+		entry["is_bot_self_play"] = match_session.is_bot_self_play()
 	if _uses_dedicated_results:
 		# Each match subprocess writes its own file. Both players' results are
 		# committed together and no subprocess rewrites another match's history.
@@ -841,6 +855,18 @@ func _match_finished_before(left_id: String, right_id: String) -> bool:
 	var left_time := float(_matches_by_id.get(left_id, {}).get("played_unix", 0))
 	var right_time := float(_matches_by_id.get(right_id, {}).get("played_unix", 0))
 	return left_time < right_time if left_time != right_time else left_id < right_id
+
+## Public read used by server consumers (for example tournament brackets) that
+## need the authoritative result after a dedicated match closes.
+func get_match_entry(match_id: String) -> Dictionary:
+	var resolved_match_id := match_id.strip_edges()
+	if resolved_match_id.is_empty():
+		return {}
+	_ensure_loaded()
+	if _uses_dedicated_results:
+		_load_dedicated_results()
+	return _get_match_entry(resolved_match_id)
+
 
 func _get_match_entry(match_id: String) -> Dictionary:
 	var entry = _matches_by_id.get(match_id, {})

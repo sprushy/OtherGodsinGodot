@@ -13,6 +13,12 @@ var status: String = STATUS_WAITING
 var is_ranked: bool = true
 var is_bot_self_play: bool = false
 var best_of: int = 1
+## Set only by server-authoritative tournament pairings. Public rooms leave
+## these blank so normal seek/bot-challenge behavior is unchanged.
+var tournament_id: String = ""
+var tournament_match_key: String = ""
+var tournament_name: String = ""
+var tournament_round_label: String = ""
 var members: Array[String] = []
 var ready_by_session_id: Dictionary = {}
 var deck_submission_by_session_id: Dictionary = {}
@@ -173,6 +179,10 @@ func to_snapshot(sessions_by_id: Dictionary) -> Dictionary:
 		"status": status,
 		"is_ranked": is_ranked,
 		"best_of": best_of,
+		"tournament_id": tournament_id,
+		"tournament_match_key": tournament_match_key,
+		"tournament_name": tournament_name,
+		"tournament_round_label": tournament_round_label,
 		"member_count": members.size(),
 		"max_players": MAX_PLAYERS,
 		"members": member_snapshots,
@@ -192,6 +202,10 @@ func to_room_list_entry(sessions_by_id: Dictionary) -> Dictionary:
 		"host_is_bot": host_is_bot,
 		"is_ranked": is_ranked,
 		"best_of": best_of,
+		"tournament_id": tournament_id,
+		"tournament_match_key": tournament_match_key,
+		"tournament_name": tournament_name,
+		"tournament_round_label": tournament_round_label,
 		"member_count": members.size(),
 		"max_players": MAX_PLAYERS,
 		"status": status,

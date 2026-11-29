@@ -20,6 +20,7 @@ const PracticeAutofillDeckFactoryScript = preload("res://scripts/server/Practice
 const RankedBotDeckPoolScript = preload("res://scripts/server/RankedBotDeckPool.gd")
 const RankedProgressionScript = preload("res://scripts/server/RankedProgression.gd")
 const RankBadgeCatalog = preload("res://scripts/core/RankBadgeCatalog.gd")
+const TournamentRunnerScript = preload("res://scripts/server/TournamentRunner.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
 const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
 const LOBBY_EVENT_TYPE := "__lobby_event__"
@@ -108,6 +109,7 @@ var friend_store = null
 var deck_validator = null
 var match_history_store = null
 var server_bot_deck_factory = null
+var tournament_runner = null
 
 var _seek_timeout_check_elapsed: float = 0.0
 var _server_bot_seed_counter: int = 0
@@ -220,9 +222,12 @@ func _ready() -> void:
 	_ensure_match_history_store()
 	_ensure_server_bot_deck_factory()
 	_ensure_match_supervisor()
+	_ensure_tournament_runner()
 	_ensure_network_manager()
 
 func _process(delta: float) -> void:
+	if tournament_runner != null:
+		tournament_runner.tick(delta)
 	if not is_listening:
 		_seek_timeout_check_elapsed = 0.0
 		return
@@ -577,6 +582,42 @@ func _handle_request(peer_id: int, message: Dictionary) -> void:
 			_handle_report_host_viability(peer_id, payload)
 		LobbyProtocolScript.REQUEST_PLAYERS_ONLINE:
 			_handle_request_players_online(peer_id)
+		LobbyProtocolScript.LIST_TOURNAMENTS, LobbyProtocolScript.REQUEST_TOURNAMENT, \
+				LobbyProtocolScript.REGISTER_TOURNAMENT, LobbyProtocolScript.UNREGISTER_TOURNAMENT, \
+				LobbyProtocolScript.ADMIN_CREATE_TOURNAMENT, LobbyProtocolScript.ADMIN_UPDATE_TOURNAMENT, \
+				LobbyProtocolScript.ADMIN_SET_TOURNAMENT_STATUS, LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_BOT, \
+				LobbyProtocolScript.ADMIN_REMOVE_TOURNAMENT_ENTRANT, \
+				LobbyProtocolScript.ADMIN_ADVANCE_TOURNAMENT_ROUND, \
+				LobbyProtocolScript.ADMIN_REPORT_TOURNAMENT_RESULT, \
+				LobbyProtocolScript.ADMIN_DISQUALIFY_ENTRANT:
+			_ensure_tournament_runner()
+			var tournament_session: Dictionary = _get_session_for_peer(peer_id)
+			var tournament_payload: Dictionary = payload.duplicate(true)
+			match message_type:
+				LobbyProtocolScript.LIST_TOURNAMENTS:
+					tournament_runner.handle_list(peer_id, tournament_session)
+				LobbyProtocolScript.REQUEST_TOURNAMENT:
+					tournament_runner.handle_snapshot(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.REGISTER_TOURNAMENT:
+					tournament_runner.handle_register(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.UNREGISTER_TOURNAMENT:
+					tournament_runner.handle_unregister(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.ADMIN_CREATE_TOURNAMENT:
+					tournament_runner.handle_create(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.ADMIN_UPDATE_TOURNAMENT:
+					tournament_runner.handle_update(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.ADMIN_SET_TOURNAMENT_STATUS:
+					tournament_runner.handle_status(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_BOT:
+					tournament_runner.handle_add_bot(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.ADMIN_REMOVE_TOURNAMENT_ENTRANT:
+					tournament_runner.handle_remove_entrant(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.ADMIN_ADVANCE_TOURNAMENT_ROUND:
+					tournament_runner.handle_advance_round(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.ADMIN_REPORT_TOURNAMENT_RESULT:
+					tournament_runner.handle_report_result(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.ADMIN_DISQUALIFY_ENTRANT:
+					tournament_runner.handle_disqualify(peer_id, tournament_session, tournament_payload)
 
 func _can_accept_password_recovery(peer_id: int) -> bool:
 	if peer_id == 1:
@@ -926,6 +967,7 @@ func _complete_login_for_peer(
 		"can_host_top_50_bot_matches": _is_admin_account(existing),
 		"can_host_below_top_50_bot_matches": _can_host_below_top_50_bot_matches(existing),
 		"can_view_quarantined_bots": _is_admin_account(existing),
+		"can_run_tournaments": _is_admin_account(existing),
 		"room": room_snapshot,
 		"active_match_info": active_match_info,
 	})
@@ -997,6 +1039,7 @@ func _handle_reconnect_request(peer_id: int, payload: Dictionary) -> void:
 		"can_host_top_50_bot_matches": _is_admin_account(session),
 		"can_host_below_top_50_bot_matches": _can_host_below_top_50_bot_matches(session),
 		"can_view_quarantined_bots": _is_admin_account(session),
+		"can_run_tournaments": _is_admin_account(session),
 		"room": room_snapshot,
 		"active_match_info": active_match_info,
 	})
@@ -3600,6 +3643,9 @@ func _duplicate_dictionary(value) -> Dictionary:
 func _is_available_server_bot_seek(room: LobbyRoom) -> bool:
 	if room == null or room.status == LobbyRoomScript.STATUS_IN_MATCH:
 		return false
+	# Tournament pairings are not public seeks, even when they contain a bot.
+	if not str(room.tournament_id).strip_edges().is_empty():
+		return false
 	if room.members.size() != 1:
 		return false
 	var only_session_id := str(room.members[0]).strip_edges()
@@ -3628,7 +3674,9 @@ func _maintain_bot_self_play() -> void:
 	var background: Array = []
 	var foreground := 0
 	for match_session in match_supervisor.active_matches.values():
-		if match_session.is_bot_self_play():
+		# Tournament bot seats are bracket work, not opportunistic ladder
+		# self-play. Never shed them when a human match needs capacity.
+		if match_session.is_bot_self_play() and str(match_session.tournament_id).strip_edges().is_empty():
 			background.append(match_session)
 		else:
 			foreground += 1
@@ -3817,6 +3865,9 @@ func _join_room_for_session(session_id: String, room_id: String) -> void:
 			room_id_by_session.erase(session_id)
 
 	var room: LobbyRoom = rooms_by_id[normalized_room_id]
+	if not str(room.tournament_id).strip_edges().is_empty():
+		_send_error_to_session(session_id, "This room is reserved for a tournament match.")
+		return
 	if room.status == LobbyRoomScript.STATUS_IN_MATCH:
 		_send_error_to_session(session_id, "Room %s is already in a match." % normalized_room_id)
 		return
@@ -4478,11 +4529,19 @@ func _assign_match(room: LobbyRoom) -> void:
 	# client (in-process authority, like practice matches), keeping dedicated
 	# server subprocesses free for human-vs-human matches. The lobby still
 	# brokers the pairing and records the reported result.
-	if _is_server_bot_challenge_room(room):
+	# Tournament bots are server-owned seats in a supervised match. Never route
+	# them through the client-authoritative local bot challenge path: the result
+	# must come from the match server for the bracket to trust it.
+	if room.tournament_id.is_empty() and _is_server_bot_challenge_room(room):
 		_assign_local_bot_match(room, player_decks_by_session, player_identity_by_session)
 		return
 
 	var spectator_visibility := {} if room.is_bot_self_play else _build_spectator_visibility_by_session(room.members)
+	var tournament_context := {
+		"tournament_id": room.tournament_id,
+		"tournament_match_key": room.tournament_match_key,
+		"tournament_round_label": room.tournament_round_label,
+	}
 	# Unranked matches prefer a player-hosted (listen-server) topology when the
 	# seek creator can host: one player runs the authoritative match and the
 	# opponent connects directly, sparing a dedicated subprocess. Ranked matches
@@ -4499,7 +4558,12 @@ func _assign_match(room: LobbyRoom) -> void:
 		player_identity_by_session,
 		spectator_visibility,
 		room.is_ranked,
-		room.best_of
+		room.best_of,
+		"",
+		"",
+		0,
+		0,
+		tournament_context
 	)
 	_finalize_match_assignment(room, match_session)
 
@@ -4789,6 +4853,11 @@ const PLAYER_HOST_FALLBACK_MESSAGE := "Hosted match unavailable — using dedica
 func _should_try_player_host(room: LobbyRoom) -> bool:
 	if room == null:
 		return false
+	# Tournament results must come from dedicated authority, even for an
+	# unranked human-vs-bot pairing. Player hosts would strip the launch
+	# config and leave the bracket without an authoritative result file.
+	if not str(room.tournament_id).strip_edges().is_empty():
+		return false
 	# Public TLS routing targets dedicated matches, not a player's UDP listener.
 	if match_supervisor != null and not match_supervisor.public_websocket_url.is_empty():
 		return false
@@ -4828,6 +4897,11 @@ func _begin_player_host_assignment(
 	var reachable_ip := str(host_session.get("host_reachable_ip", "")).strip_edges()
 	var reachable_port := int(host_session.get("host_reachable_port", 0))
 	var bind_port := int(host_session.get("host_bind_port", reachable_port))
+	var tournament_context := {
+		"tournament_id": str(room.tournament_id).strip_edges(),
+		"tournament_match_key": str(room.tournament_match_key).strip_edges(),
+		"tournament_round_label": str(room.tournament_round_label).strip_edges(),
+	}
 	var match_session = match_supervisor.create_match(
 		room.room_id,
 		room.members,
@@ -4839,7 +4913,8 @@ func _begin_player_host_assignment(
 		host_session_id,
 		reachable_ip,
 		reachable_port,
-		bind_port
+		bind_port,
+		tournament_context
 	)
 	if match_session == null or not match_session.is_player_host():
 		# Supervisor declined the player-host path; fall back immediately.
@@ -5041,6 +5116,8 @@ func _fail_dedicated_match_assignment(room: LobbyRoom, message: String) -> void:
 	var room_id := str(room.room_id).strip_edges()
 	var match_id := str(room.assigned_match_id).strip_edges()
 	_trace("dedicated match assignment failed for %s room %s: %s" % [match_id, room_id, message])
+	if not str(room.tournament_id).strip_edges().is_empty() and tournament_runner != null:
+		tournament_runner.on_match_launch_failed(room, message)
 	if room.is_bot_self_play and match_supervisor != null:
 		match_supervisor.close_match(match_id, MatchSessionScript.STATUS_ABANDONED, true, message)
 		return
@@ -5052,6 +5129,11 @@ func _fail_dedicated_match_assignment(room: LobbyRoom, message: String) -> void:
 
 func _try_assign_match(room: LobbyRoom) -> void:
 	if room == null or room.status == LobbyRoomScript.STATUS_IN_MATCH or not room.can_start():
+		return
+	# Tournament pairings are launched only by TournamentRunner's assignment
+	# queue. Generic ready/deck/reconnect handlers must not start the match,
+	# otherwise the bracket misses the authoritative server_match_id.
+	if not str(room.tournament_id).strip_edges().is_empty():
 		return
 	if not _room_has_all_members_connected(room):
 		return
@@ -5123,6 +5205,79 @@ func _emit_room_updates(room: LobbyRoom) -> void:
 	_broadcast_room_snapshot(room)
 	_broadcast_room_lists()
 
+## Resolve one saved account deck into the same submission shape used by room
+## selection and tournament registration. `found` is false only when the deck
+## could not be loaded; an illegal deck is still `found` with `valid=false` so
+## the normal room UI can display the validator error.
+func _resolve_account_deck_submission(account_id: String, deck_id: String, mark_preferred: bool = true) -> Dictionary:
+	var resolved_account_id := account_id.strip_edges()
+	var resolved_deck_id := deck_id.strip_edges()
+	if resolved_account_id.is_empty():
+		return {"found": false, "valid": false, "message": "Sign in to choose a saved deck.", "deck": {}}
+	_ensure_deck_store()
+	_ensure_profile_store()
+	_ensure_deck_validator()
+	if deck_store == null or deck_validator == null:
+		return {"found": false, "valid": false, "message": "Deck storage is unavailable.", "deck": {}}
+	if resolved_deck_id.is_empty():
+		return {"found": false, "valid": false, "message": "Choose one of your saved decks.", "deck": {}}
+	var saved_deck: Dictionary = deck_store.get_deck(resolved_account_id, resolved_deck_id)
+	if saved_deck.is_empty():
+		return {"found": false, "valid": false, "message": "That saved deck was not found on the server.", "deck": {}}
+	var saved_cards = saved_deck.get("cards", {})
+	if not (saved_cards is Dictionary):
+		return {"found": false, "valid": false, "message": "That saved deck is missing its cards.", "deck": {}}
+	var deck_name := str(saved_deck.get("name", "")).strip_edges()
+	var cards := (saved_cards as Dictionary).duplicate(true)
+	var reinforcements: Dictionary = {}
+	var special_setup: Dictionary = {}
+	var saved_reinforcements = saved_deck.get("reinforcements", {})
+	if saved_reinforcements is Dictionary:
+		reinforcements = (saved_reinforcements as Dictionary).duplicate(true)
+	var saved_special_setup = saved_deck.get("special_setup", {})
+	if saved_special_setup is Dictionary:
+		special_setup = (saved_special_setup as Dictionary).duplicate(true)
+	var validation: Dictionary = deck_validator.validate_deck(cards, special_setup, reinforcements)
+	if mark_preferred and profile_store != null:
+		profile_store.set_preferred_deck_id_for_account(resolved_account_id, resolved_deck_id)
+	var submission := {
+		"deck_name": deck_name,
+		"deck_id": resolved_deck_id,
+		"cards": cards,
+		"special_setup": special_setup,
+		"reinforcements": reinforcements,
+		"validation": validation,
+		"is_purpose_deck": false,
+		"deck_hash": LobbyRoomScript.compute_deck_hash(deck_name, cards, special_setup, reinforcements),
+	}
+	return {
+		"found": true,
+		"valid": bool(validation.get("is_valid", false)),
+		"message": str(validation.get("error", "")).strip_edges(),
+		"deck": submission,
+	}
+
+
+func _store_deck_submission_in_room(
+	room: LobbyRoom,
+	session_id: String,
+	submission: Dictionary
+) -> bool:
+	if submission.is_empty():
+		return false
+	var validation: Dictionary = submission.get("validation", {})
+	return room.submit_deck(
+		session_id,
+		str(submission.get("deck_name", "")),
+		str(submission.get("deck_id", "")),
+		_duplicate_dictionary(validation.get("cards", submission.get("cards", {}))),
+		validation,
+		_duplicate_dictionary(validation.get("special_setup", submission.get("special_setup", {}))),
+		_duplicate_dictionary(validation.get("reinforcements", submission.get("reinforcements", {}))),
+		bool(submission.get("is_purpose_deck", false))
+	)
+
+
 func _submit_deck_for_session(
 	session_id: String,
 	deck_name: String,
@@ -5138,88 +5293,65 @@ func _submit_deck_for_session(
 		return
 	var session: Dictionary = sessions_by_id.get(session_id, {})
 	var account_id: String = str(session.get("account_id", "")).strip_edges()
-	var resolved_deck_name := deck_name.strip_edges()
-	var resolved_deck_id := deck_id.strip_edges()
-	var resolved_cards: Dictionary = {}
-	var resolved_reinforcements: Dictionary = {}
-	var resolved_special_setup: Dictionary = {}
+	var submission: Dictionary = {}
 	if not account_id.is_empty():
-		_ensure_deck_store()
-		_ensure_profile_store()
-		if deck_store == null:
-			_send_error_to_session(session_id, "Deck storage is unavailable.")
+		var resolved := _resolve_account_deck_submission(account_id, deck_id)
+		if not bool(resolved.get("found", false)):
+			_send_error_to_session(session_id, str(resolved.get("message", "Unable to load that deck.")))
 			return
-		if resolved_deck_id.is_empty():
-			_send_error_to_session(session_id, "Choose one of your saved decks.")
-			return
-		var saved_deck: Dictionary = deck_store.get_deck(account_id, resolved_deck_id)
-		if saved_deck.is_empty():
-			_send_error_to_session(session_id, "That saved deck was not found on the server.")
-			return
-		resolved_deck_name = str(saved_deck.get("name", resolved_deck_name)).strip_edges()
-		var saved_cards = saved_deck.get("cards", {})
-		if not (saved_cards is Dictionary):
-			_send_error_to_session(session_id, "That saved deck is missing its cards.")
-			return
-		resolved_cards = (saved_cards as Dictionary).duplicate(true)
-		var saved_reinforcements = saved_deck.get("reinforcements", {})
-		if saved_reinforcements is Dictionary:
-			resolved_reinforcements = (saved_reinforcements as Dictionary).duplicate(true)
-		var saved_special_setup = saved_deck.get("special_setup", {})
-		if saved_special_setup is Dictionary:
-			resolved_special_setup = (saved_special_setup as Dictionary).duplicate(true)
-		if profile_store != null:
-			profile_store.set_preferred_deck_id_for_account(account_id, resolved_deck_id)
+		submission = resolved.get("deck", {}) as Dictionary
 	else:
 		if not (cards is Dictionary):
 			_send_error_to_session(session_id, "Deck submission was missing cards.")
 			return
-		resolved_cards = (cards as Dictionary).duplicate(true)
-		var submitted_reinforcements = reinforcements
-		if submitted_reinforcements is Dictionary:
-			resolved_reinforcements = (submitted_reinforcements as Dictionary).duplicate(true)
-		var submitted_special_setup = special_setup
-		if submitted_special_setup is Dictionary:
-			resolved_special_setup = (submitted_special_setup as Dictionary).duplicate(true)
-	_ensure_deck_validator()
-	if deck_validator == null:
-		_send_error_to_session(session_id, "Deck validator is unavailable.")
-		return
-	# Purpose decks (campaign scenarios, scripted smoke runs) are allowed to
-	# violate normal construction rules and bypass validation entirely. They
-	# must never come from normal matchmaking - only from trusted callers that
-	# set is_purpose_deck=true in the submit_deck payload.
-	var is_purpose_deck := bool(resolved_special_setup.get("is_purpose_deck", false)) \
-		or bool(payload_is_purpose_deck)
-	var validation: Dictionary = {}
-	if is_purpose_deck:
-		validation = {
-			"is_valid": true,
+		_ensure_deck_validator()
+		if deck_validator == null:
+			_send_error_to_session(session_id, "Deck validator is unavailable.")
+			return
+		var resolved_cards := (cards as Dictionary).duplicate(true)
+		var resolved_reinforcements: Dictionary = {}
+		var resolved_special_setup: Dictionary = {}
+		if reinforcements is Dictionary:
+			resolved_reinforcements = (reinforcements as Dictionary).duplicate(true)
+		if special_setup is Dictionary:
+			resolved_special_setup = (special_setup as Dictionary).duplicate(true)
+		# Purpose decks (campaign scenarios, scripted smoke runs) are allowed to
+		# violate normal construction rules and bypass validation entirely. They
+		# must never come from normal matchmaking - only from trusted callers that
+		# set is_purpose_deck=true in the submit_deck payload.
+		var is_purpose_deck := bool(resolved_special_setup.get("is_purpose_deck", false)) \
+			or bool(payload_is_purpose_deck)
+		var validation: Dictionary = {}
+		if is_purpose_deck:
+			validation = {
+				"is_valid": true,
+				"cards": resolved_cards,
+				"special_setup": resolved_special_setup,
+				"reinforcements": resolved_reinforcements,
+				"is_purpose_deck": true,
+			}
+		else:
+			validation = deck_validator.validate_deck(
+				resolved_cards,
+				resolved_special_setup,
+				resolved_reinforcements
+			)
+		submission = {
+			"deck_name": deck_name.strip_edges(),
+			"deck_id": "",
 			"cards": resolved_cards,
 			"special_setup": resolved_special_setup,
 			"reinforcements": resolved_reinforcements,
-			"is_purpose_deck": true,
+			"validation": validation,
+			"is_purpose_deck": is_purpose_deck,
+			"deck_hash": LobbyRoomScript.compute_deck_hash(
+				deck_name.strip_edges(), resolved_cards, resolved_special_setup, resolved_reinforcements),
 		}
-	else:
-		validation = deck_validator.validate_deck(
-			resolved_cards,
-			resolved_special_setup,
-			resolved_reinforcements
-		)
 	var room: LobbyRoom = rooms_by_id[room_id]
-	if not room.submit_deck(
-		session_id,
-		resolved_deck_name,
-		resolved_deck_id,
-		validation.get("cards", {}),
-		validation,
-		validation.get("special_setup", {}),
-		validation.get("reinforcements", {}),
-		is_purpose_deck
-	):
+	if not _store_deck_submission_in_room(room, session_id, submission):
 		_send_error_to_session(session_id, "Unable to store selected deck.")
 		return
-	var deck_is_valid := bool(validation.get("is_valid", false))
+	var deck_is_valid := bool((submission.get("validation", {}) as Dictionary).get("is_valid", false))
 	room.set_ready(session_id, deck_is_valid)
 	_emit_room_updates(room)
 	if deck_is_valid:
@@ -5356,6 +5488,9 @@ func _expire_stale_seeks() -> void:
 		if room_variant == null or not (room_variant is LobbyRoom):
 			continue
 		var room: LobbyRoom = room_variant
+		# TournamentRunner owns tournament deadlines and brief room-open windows.
+		if not str(room.tournament_id).strip_edges().is_empty():
+			continue
 		if not _is_available_server_bot_seek(room) and room.has_waited_for_opponent_too_long(SEEK_TIMEOUT_SECONDS):
 			expired_room_ids.append(room_id)
 	if expired_room_ids.is_empty():
@@ -5375,6 +5510,10 @@ func _expire_disconnected_room_members() -> void:
 		var room_id := str(room_id_variant)
 		var room: LobbyRoom = rooms_by_id.get(room_id, null)
 		if room == null or room.status == LobbyRoomScript.STATUS_IN_MATCH:
+			continue
+		# A missing tournament entrant is resolved by the bracket deadline, not
+		# by the generic seek-expiry path.
+		if not str(room.tournament_id).strip_edges().is_empty():
 			continue
 		var expired_sessions: Array[String] = []
 		for session_id in room.members:
@@ -5466,6 +5605,13 @@ func _close_room(room_id: String, message: String = "") -> void:
 		return
 	var room: LobbyRoom = rooms_by_id[room_id]
 	var affected_sessions: Array[String] = []
+	var preserve_bot_sessions: Dictionary = {}
+	# Tournament bots stay registered across rounds; a finished match room is
+	# single-use, but its server-owned seats are still bracket entrants.
+	if not str(room.tournament_id).strip_edges().is_empty() and tournament_runner != null:
+		for session_id in room.members:
+			if _is_server_bot_session(str(session_id)) and tournament_runner.is_bot_session_in_use(str(session_id)):
+				preserve_bot_sessions[str(session_id)] = true
 	for session_id in room.members:
 		affected_sessions.append(session_id)
 	var room_match_id := str(room.assigned_match_id).strip_edges()
@@ -5481,7 +5627,7 @@ func _close_room(room_id: String, message: String = "") -> void:
 		_notify_session_room_cleared(session_id)
 		if not message.strip_edges().is_empty():
 			_send_error_to_session(session_id, message)
-		if _is_server_bot_session(session_id):
+		if _is_server_bot_session(session_id) and not preserve_bot_sessions.has(session_id):
 			sessions_by_id.erase(session_id)
 
 func _notify_session_room_cleared(session_id: String) -> void:
@@ -5532,6 +5678,8 @@ func _get_open_seek_room_ids_for_owner(seek_owner_key: String) -> Array[String]:
 			continue
 		var room: LobbyRoom = room_variant
 		if not room.is_waiting_for_opponent():
+			continue
+		if not str(room.tournament_id).strip_edges().is_empty():
 			continue
 		if _get_seek_owner_key_for_room(room) != seek_owner_key:
 			continue
@@ -5754,6 +5902,11 @@ func _ensure_match_history_store() -> void:
 		return
 	match_history_store = MatchHistoryStoreScript.new(MatchHistoryStoreScript.DEFAULT_STORAGE_FILE_NAME, true)
 
+func _ensure_tournament_runner() -> void:
+	if tournament_runner != null:
+		return
+	tournament_runner = TournamentRunnerScript.new(self)
+
 func _ensure_multiplayer_api() -> MultiplayerAPI:
 	if use_default_multiplayer:
 		if get_tree() == null:
@@ -5796,6 +5949,16 @@ func _on_match_closed(match_id: String, room_id: String, final_status: String) -
 		return
 	var room: LobbyRoom = rooms_by_id[room_id]
 	if room.assigned_match_id != match_id:
+		return
+	# Tournament rooms are single-use. Resolve the bracket before the normal
+	# bot-room short-circuit so human-vs-bot results still advance the bracket.
+	if not str(room.tournament_id).strip_edges().is_empty():
+		if tournament_runner != null:
+			tournament_runner.on_match_closed(room, final_status)
+		if rooms_by_id.has(room_id):
+			_close_room(room_id)
+		_ensure_server_bot_seeks()
+		_broadcast_room_lists()
 		return
 	if _room_has_server_bot(room):
 		_close_room(room_id)

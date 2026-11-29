@@ -217,8 +217,24 @@ func _run_step() -> void:
 	if not game_manager.has_resolved_turn_upkeep():
 		_submit_action({"type": "upkeep_choice", "choice": "draw"})
 		return
-	# Minimal main phase: end the turn so the host can act. (Player 2 cooperates.)
-	_submit_action({"type": "end_turn", "discard_uids": []})
+	# Minimal main phase: end the turn so the other seat can act. Drop any cards
+	# over the hand limit first; the server rejects end_turn otherwise.
+	_submit_action({"type": "end_turn", "discard_uids": _get_end_turn_discard_uids()})
+
+
+func _get_end_turn_discard_uids() -> Array[String]:
+	var discard_uids: Array[String] = []
+	if bot_player == null or bot_player.hand_zone == null:
+		return discard_uids
+	var excess := bot_player.hand_zone.cards.size() - Player.MAX_HAND_SIZE
+	if excess <= 0:
+		return discard_uids
+	for card in bot_player.hand_zone.cards:
+		if discard_uids.size() >= excess:
+			break
+		if card != null and not discard_uids.has(card.uid):
+			discard_uids.append(card.uid)
+	return discard_uids
 
 func _should_act() -> bool:
 	if not _active or game_manager == null or game_input == null or bot_player == null:

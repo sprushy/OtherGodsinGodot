@@ -82,7 +82,8 @@ func create_match(
 	player_host_session_id: String = "",
 	player_host_reachable_ip: String = "",
 	player_host_reachable_port: int = 0,
-	player_host_bind_port: int = 0
+	player_host_bind_port: int = 0,
+	tournament_context: Dictionary = {}
 ):
 	last_create_match_error = ""
 	var match_id: String = _generate_match_id()
@@ -100,6 +101,9 @@ func create_match(
 	)
 	session.spectator_visible_player_indices_by_session = spectator_visible_player_indices_by_session.duplicate(true)
 	session.is_ranked = is_ranked
+	session.tournament_id = str(tournament_context.get("tournament_id", "")).strip_edges()
+	session.tournament_match_key = str(tournament_context.get("tournament_match_key", "")).strip_edges()
+	session.tournament_round_label = str(tournament_context.get("tournament_round_label", "")).strip_edges()
 	var require_dedicated := session.get_human_player_count() < player_session_ids.size()
 	# Player-hosted (listen-server) matches never bind a supervisor port: the
 	# host binds its own endpoint and match info points clients at

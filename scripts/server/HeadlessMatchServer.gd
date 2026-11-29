@@ -704,7 +704,11 @@ func _finish_runtime_shutdown() -> void:
 	queue_free()
 
 func _record_match_result(winner: Player, loser: Player) -> Dictionary:
-	if match_session == null or game_manager == null or not match_session.is_ranked:
+	if match_session == null or game_manager == null:
+		return {}
+	# Tournament brackets are unranked, but still need an authoritative result
+	# file. _is_ranked_ladder_match() keeps advances_rank=false for these games.
+	if not match_session.is_ranked and str(match_session.tournament_id).strip_edges().is_empty():
 		return {}
 	var winner_index: int = game_manager.players.find(winner)
 	var loser_index: int = game_manager.players.find(loser)

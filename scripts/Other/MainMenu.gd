@@ -159,6 +159,17 @@ var _smoke_finished: bool = false
 # Gates the post-launch bot-attachment phase and the smoke-mode deck fallback.
 var _hunting_tactics_smoke_active: bool = false
 var _hunting_tactics_bot_attached: bool = false
+# Smoke-only supervised tournament proof: the same account is both admin and
+# human entrant, and its client seat is driven by NetworkClientSmokeBot while the
+# server bot seat runs under MatchSupervisor authority.
+var _tournament_smoke_active: bool = false
+var _tournament_smoke_id: String = ""
+var _tournament_smoke_stage: String = ""
+var _tournament_smoke_failure: String = ""
+var _tournament_smoke_multi_round: bool = false
+var _tournament_deck_saved: bool = false
+var _tournament_smoke_ticker_running: bool = false
+var _tournament_driver = null
 var lobby_server: LobbyServer = null
 var lobby_client: LobbyClient = null
 var _current_room_snapshot: Dictionary = {}
@@ -274,6 +285,10 @@ var _pending_room_best_of: int = 1
 var _pending_local_lobby_launch_on_connect_failure: bool = false
 var _spawned_lobby_process_id: int = 0
 var _dedicated_lobby_connect_attempts_remaining: int = 0
+## Smoke-only deadline for the spawned dedicated lobby to publish its ready
+## file. The lobby can spend longer than the old ten connect retries building
+## the card catalog and bot pools before it signals readiness.
+var _dedicated_lobby_ready_wait_started_msec: int = 0
 var _local_profile_store = null
 var _local_profile_id: String = ""
 var _selected_multiplayer_deck_id: String = ""
@@ -4063,6 +4078,8 @@ func _update_local_bot_hosting_state() -> void:
 ## hosting capacity, when hosting is already enabled, or when the player already
 ## has a pending match action, so it never blocks playing or spectating.
 func _maybe_start_default_bot_hosting() -> void:
+	if _tournament_smoke_active:
+		return
 	if _bot_match_hosting_enabled:
 		return
 	if lobby_client == null or not lobby_client.is_authenticated():
@@ -4844,6 +4861,12 @@ func _deferred_authenticated_lobby_connect(connect_status: String = "Connecting 
 
 func _run_pending_multiplayer_action() -> void:
 	if lobby_client == null:
+		return
+	if _tournament_smoke_active:
+		# _on_host_game_pressed() only supplies the dedicated lobby and login.
+		# The tournament state machine owns pairing from here.
+		_pending_host_room_creation = false
+		_begin_tournament_smoke_flow()
 		return
 	if _pending_host_room_creation:
 		var is_ranked := _pending_room_is_ranked
@@ -9480,6 +9503,7 @@ func _on_host_game_pressed() -> void:
 	ready_button.visible = false
 	status_label.text = "Starting dedicated lobby server..."
 	_dedicated_lobby_connect_attempts_remaining = 20
+	_dedicated_lobby_ready_wait_started_msec = Time.get_ticks_msec()
 	_spawned_lobby_process_id = _launch_dedicated_lobby_server()
 	if _spawned_lobby_process_id <= 0:
 		status_label.text = "Could not start the dedicated lobby server. Make sure OtherGodsServer.exe is installed with the client."
@@ -9556,18 +9580,26 @@ func _connect_local_host_to_dedicated_lobby() -> void:
 		status_label.text = auth_error
 		_fail_smoke_if_enabled("AUTH_ERROR:%s" % auth_error)
 		return
+	if _smoke_config.has("lobby_ready_file"):
+		var ready_file := str(_smoke_config.get("lobby_ready_file", "")).strip_edges()
+		if not ready_file.is_empty() and not FileAccess.file_exists(ready_file):
+			# Do not spend connection retries while the spawned lobby is still
+			# booting; that startup can take many seconds in the editor.
+			var ready_timeout_seconds := maxf(1.0, float(_smoke_config.get("timeout", 25.0)))
+			var ready_elapsed_msec := Time.get_ticks_msec() - _dedicated_lobby_ready_wait_started_msec
+			if float(ready_elapsed_msec) >= ready_timeout_seconds * 1000.0:
+				status_label.text = "Dedicated lobby server did not become ready."
+				_fail_smoke_if_enabled("LOBBY_READY_TIMEOUT")
+				return
+			var ready_wait_timer := get_tree().create_timer(0.5)
+			ready_wait_timer.timeout.connect(Callable(self, "_connect_local_host_to_dedicated_lobby"))
+			return
 	_write_smoke_trace("host_connect_attempt remaining=%d" % _dedicated_lobby_connect_attempts_remaining)
 	if _dedicated_lobby_connect_attempts_remaining <= 0:
 		status_label.text = "Dedicated lobby server did not become available."
 		_fail_smoke_if_enabled("LOBBY_HOST_CONNECT_TIMEOUT")
 		return
 	_dedicated_lobby_connect_attempts_remaining -= 1
-	if _smoke_config.has("lobby_ready_file"):
-		var ready_file := str(_smoke_config.get("lobby_ready_file", "")).strip_edges()
-		if not ready_file.is_empty() and not FileAccess.file_exists(ready_file):
-			var ready_wait_timer := get_tree().create_timer(0.5)
-			ready_wait_timer.timeout.connect(Callable(self, "_connect_local_host_to_dedicated_lobby"))
-			return
 	var wait_seconds := 0.8 if _spawned_lobby_process_id > 0 else 0.25
 	await get_tree().create_timer(wait_seconds).timeout
 	var should_delay_connect := _should_delay_fresh_lobby_connect()
@@ -9655,6 +9687,11 @@ func _bind_lobby_client_signals() -> void:
 		lobby_client.account_deck_list_received.connect(_on_account_deck_list_received)
 	if not lobby_client.account_deck_saved.is_connected(_on_account_deck_saved):
 		lobby_client.account_deck_saved.connect(_on_account_deck_saved)
+	if _tournament_smoke_active:
+		if lobby_client.has_signal("tournament_result_received") and not lobby_client.tournament_result_received.is_connected(_on_tournament_smoke_result):
+			lobby_client.tournament_result_received.connect(_on_tournament_smoke_result)
+		if not lobby_client.account_deck_saved.is_connected(_on_tournament_smoke_deck_saved):
+			lobby_client.account_deck_saved.connect(_on_tournament_smoke_deck_saved)
 	if not lobby_client.account_deck_deleted.is_connected(_on_account_deck_deleted):
 		lobby_client.account_deck_deleted.connect(_on_account_deck_deleted)
 	if not lobby_client.profile_summary_received.is_connected(_on_profile_summary_received):
@@ -10076,6 +10113,17 @@ func _apply_room_snapshot(snapshot: Dictionary) -> void:
 			local_member = (member as Dictionary).duplicate(true)
 		member_lines.append("%s%s - %s, %s, %s" % [player_name, host_text, ready_text, connect_text, deck_text])
 
+	if not local_member.is_empty():
+		_write_smoke_trace("room_local_deck room=%s session=%s is_ready=%s has_valid_deck=%s selected_deck_id=%s selected_deck_hash=%s deck_error=%s" % [
+			room_id,
+			str(local_member.get("session_id", "")),
+			str(bool(local_member.get("is_ready", false))),
+			str(bool(local_member.get("has_valid_deck", false))),
+			str(local_member.get("selected_deck_id", "")),
+			str(local_member.get("selected_deck_hash", "")),
+			str(local_member.get("deck_error", "")),
+		])
+
 	var guidance := "Waiting for another player to join your seek."
 	if int(snapshot.get("member_count", 0)) >= int(snapshot.get("max_players", 2)):
 		if has_disconnected_member:
@@ -10148,6 +10196,9 @@ func _on_local_match_assigned(match_info: Dictionary) -> void:
 	call_deferred("_launch_host_match_after_lobby_handoff", match_info)
 
 func _on_local_bot_match_assigned(match_info: Dictionary) -> void:
+	if _tournament_smoke_active:
+		_fail_smoke_if_enabled("tournament_used_local_bot_path")
+		return
 	if _match_launch_queued:
 		return
 	_manual_rejoin_room_id = ""
@@ -10752,7 +10803,11 @@ func _release_local_bot_spectate_mapping() -> void:
 func _on_remote_match_assigned(match_info: Dictionary) -> void:
 	var is_manual_rejoin_assignment := _is_manual_rejoin_assignment(match_info)
 	if _match_launch_queued and not is_manual_rejoin_assignment:
-		return
+		# A multi-round tournament can assign this client a later round after
+		# its previous match socket closed and the bracket advanced.
+		if not (_tournament_smoke_active and _tournament_smoke_stage == "wait_finished"):
+			return
+		_match_launch_queued = false
 	_observe_room_in_flight = ""
 	_manual_rejoin_room_id = ""
 	_pending_rematch_room_id = ""
@@ -10760,6 +10815,18 @@ func _on_remote_match_assigned(match_info: Dictionary) -> void:
 	_match_launch_queued = true
 	_save_active_match_resume(match_info)
 	_write_smoke_trace("remote_match_assigned match=%s" % str(match_info.get("match_id", "")))
+	if _tournament_smoke_active:
+		_detach_tournament_driver()
+		_tournament_smoke_stage = "wait_bot_ready"
+		_write_smoke_match_id(str(match_info.get("match_id", "")))
+		var assignment_error := _validate_tournament_match_info(match_info)
+		if not assignment_error.is_empty():
+			_fail_smoke_if_enabled(assignment_error)
+			return
+		_write_smoke_trace("tournament_flow:assignment key=%s match=%s" % [
+			str(match_info.get("tournament_match_key", "")),
+			str(match_info.get("match_id", "")),
+		])
 	# A player-hosted (listen-server) assignment for a remote lobby tells this
 	# client to run the authoritative match (is_match_host=true). Route it
 	# through the host launch path so it binds the local port and enables
@@ -10917,6 +10984,9 @@ func _launch_assigned_match(
 	if _hunting_tactics_smoke_active:
 		await _drive_hunting_tactics_smoke(false)
 		return
+	if _tournament_smoke_active:
+		await _drive_tournament_smoke(match_info)
+		return
 	_finish_smoke_if_enabled("PASS:client_launched_match")
 
 func _match_has_bot(match_info: Dictionary) -> bool:
@@ -11063,6 +11133,207 @@ func _get_hunting_tactics_local_player_index(mock_game) -> int:
 	if mock_game.game_manager != null and not mock_game.game_manager.players.is_empty():
 		return 0
 	return -1
+
+# --- Supervised tournament smoke ---------------------------------------------
+
+func _begin_tournament_smoke_flow() -> void:
+	if not _tournament_smoke_active or not _tournament_smoke_stage.is_empty():
+		return
+	_tournament_smoke_stage = "wait_deck"
+	_write_smoke_trace("tournament_flow:start")
+	_start_tournament_smoke_ticker()
+
+
+func _start_tournament_smoke_ticker() -> void:
+	if _tournament_smoke_ticker_running:
+		return
+	_tournament_smoke_ticker_running = true
+	_queue_tournament_smoke_tick()
+
+
+func _queue_tournament_smoke_tick() -> void:
+	if not _tournament_smoke_active or _smoke_finished or not _tournament_smoke_ticker_running:
+		return
+	get_tree().create_timer(0.25).timeout.connect(_on_tournament_smoke_tick, CONNECT_ONE_SHOT)
+
+
+func _on_tournament_smoke_tick() -> void:
+	if _smoke_finished:
+		return
+	if not _tournament_smoke_failure.is_empty():
+		var failure := _tournament_smoke_failure
+		_tournament_smoke_failure = ""
+		_detach_tournament_driver()
+		_fail_smoke_if_enabled(failure)
+		return
+	match _tournament_smoke_stage:
+		"wait_deck":
+			if lobby_client == null or not lobby_client.is_authenticated():
+				pass
+			elif not lobby_client.can_run_tournaments:
+				_tournament_smoke_failure = "tournament_admin_capability_missing"
+			elif _tournament_deck_saved:
+				_tournament_smoke_stage = "wait_create"
+				# A two-entrant bracket collapses to r1m1; the full smoke fills a
+				# 4-slot bracket with three server-owned bot entrants.
+				var bot_count := 3 if _tournament_smoke_multi_round else 1
+				_write_smoke_trace("tournament_flow:create bots=%d" % bot_count)
+				lobby_client.admin_create_tournament("Tournament Smoke", 4, 1, "locked", true, 1)
+		"wait_game_over", "wait_finished":
+			# The dedicated server may close its socket before this client sees
+			# game_manager.is_game_over. The lobby's finished snapshot plus the
+			# authoritative result file are the durable bracket proof.
+			var mock_game = get_node_or_null("GameContainer/MockGame")
+			if mock_game != null and mock_game.game_manager != null and mock_game.game_manager.is_game_over \
+					and _tournament_smoke_stage == "wait_game_over":
+				_tournament_smoke_stage = "wait_finished"
+				_write_smoke_trace("tournament_flow:game_over turn=%d" % mock_game.game_manager.turn_number)
+			_check_tournament_smoke_finished()
+	_queue_tournament_smoke_tick()
+
+
+func _on_tournament_smoke_deck_saved(deck) -> void:
+	if not _tournament_smoke_active:
+		return
+	if str((deck as Dictionary).get("deck_id", "")).strip_edges() == "smoke_default":
+		_tournament_deck_saved = true
+		_write_smoke_trace("tournament_flow:deck_saved")
+
+
+func _on_tournament_smoke_result(
+	success: bool,
+	message: String,
+	tournament_id: String,
+	action: String
+) -> void:
+	if not _tournament_smoke_active:
+		return
+	_write_smoke_trace("tournament_result action=%s success=%s id=%s message=%s" % [
+		action, str(success), tournament_id, message,
+	])
+	if not success:
+		_tournament_smoke_failure = "tournament_%s_failed:%s" % [action, message]
+		return
+	match action:
+		"create":
+			_tournament_smoke_id = tournament_id.strip_edges()
+			if _tournament_smoke_id.is_empty():
+				_tournament_smoke_failure = "tournament_create_missing_id"
+				return
+			_write_smoke_tournament_id(_tournament_smoke_id)
+			_tournament_smoke_stage = "wait_add_bot"
+			lobby_client.admin_add_tournament_bot(
+				_tournament_smoke_id,
+				3 if _tournament_smoke_multi_round else 1
+			)
+		"add_bot":
+			_tournament_smoke_stage = "wait_open_registration"
+			lobby_client.admin_set_tournament_status(_tournament_smoke_id, "open_registration")
+		"open_registration":
+			_tournament_smoke_stage = "wait_register"
+			lobby_client.register_tournament(_tournament_smoke_id, "smoke_default")
+		"register":
+			_tournament_smoke_stage = "wait_start"
+			lobby_client.set_account_preferred_deck("smoke_default")
+			lobby_client.admin_set_tournament_status(_tournament_smoke_id, "start")
+		"start":
+			_tournament_smoke_stage = "wait_assigned"
+			lobby_client.request_tournament(_tournament_smoke_id)
+			_write_smoke_trace("tournament_flow:started id=%s" % _tournament_smoke_id)
+
+
+func _validate_tournament_match_info(match_info: Dictionary) -> String:
+	if str(match_info.get("tournament_id", "")).strip_edges() != _tournament_smoke_id:
+		return "tournament_assignment_wrong_id"
+	var match_key := str(match_info.get("tournament_match_key", "")).strip_edges()
+	if not match_key.begins_with("r") or not match_key.contains("m"):
+		return "tournament_assignment_wrong_match_key"
+	var round_number := match_key.substr(1).split("m")[0].strip_edges()
+	if str(match_info.get("tournament_round_label", "")).strip_edges() != "Round %s" % round_number:
+		return "tournament_assignment_wrong_round"
+	if bool(match_info.get("is_ranked", true)):
+		return "tournament_assignment_was_ranked"
+	if str(match_info.get("server_mode", "")) != MatchSessionScript.SERVER_MODE_DEDICATED_HEADLESS:
+		return "tournament_assignment_not_dedicated"
+	if bool(match_info.get("is_match_host", false)) or bool(match_info.get("observer_mode", false)):
+		return "tournament_assignment_wrong_seat"
+	if not bool(match_info.get("has_bot", false)) or bool(match_info.get("is_bot_self_play", false)):
+		return "tournament_assignment_wrong_pairing"
+	return ""
+
+
+func _drive_tournament_smoke(match_info: Dictionary) -> void:
+	var mock_game = get_node_or_null("GameContainer/MockGame")
+	if mock_game == null or mock_game.game_manager == null or mock_game.match_manager == null:
+		_fail_smoke_if_enabled("tournament_missing_game")
+		return
+	var attach_wait_frames := maxi(60, int(_smoke_config.get("bot_attach_wait_frames", 900)))
+	if not await _wait_for_tournament_bot_ready(mock_game, attach_wait_frames):
+		_fail_smoke_if_enabled("tournament_client_bot_ready_timeout")
+		return
+	var local_index := _get_hunting_tactics_local_player_index(mock_game)
+	if local_index < 0 or local_index >= mock_game.game_manager.players.size():
+		_fail_smoke_if_enabled("tournament_client_player_index_invalid")
+		return
+	_tournament_driver = NetworkClientSmokeBot.new()
+	_tournament_driver.attach(mock_game.game_manager, mock_game.match_manager, mock_game.match_client, local_index)
+	_tournament_smoke_stage = "wait_game_over"
+	_write_smoke_trace("tournament_driver_attached local=%d match=%s" % [
+		local_index, str(match_info.get("match_id", "")),
+	])
+
+
+func _wait_for_tournament_bot_ready(mock_game, max_frames: int) -> bool:
+	for frame_index in range(max_frames):
+		if _is_hunting_tactics_bot_ready(mock_game):
+			_write_smoke_trace("tournament_bot_ready frame=%d local=%d turn=%d" % [
+				frame_index,
+				_get_hunting_tactics_local_player_index(mock_game),
+				mock_game.game_manager.turn_number,
+			])
+			return true
+		await get_tree().process_frame
+	return false
+
+
+func _check_tournament_smoke_finished() -> void:
+	if lobby_client == null:
+		return
+	var snapshot := lobby_client.current_tournament_snapshot
+	if str(snapshot.get("tournament_id", "")).strip_edges() != _tournament_smoke_id:
+		return
+	if str(snapshot.get("status", "")) != "finished":
+		return
+	var champion_id := str(snapshot.get("champion_entrant_id", "")).strip_edges()
+	if champion_id.is_empty():
+		_tournament_smoke_failure = "tournament_finished_without_champion"
+		return
+	var final_key := "r%dm1" % maxi(1, int(snapshot.get("round", 1)))
+	var final_match: Dictionary = {}
+	for match_variant in snapshot.get("matches", []):
+		if match_variant is Dictionary and str((match_variant as Dictionary).get("key", "")) == final_key:
+			final_match = match_variant as Dictionary
+			break
+	if final_match.is_empty() \
+			or str(final_match.get("state", "")) != "done" \
+			or str(final_match.get("winner_entrant_id", "")).strip_edges() != champion_id:
+		_tournament_smoke_failure = "tournament_final_match_did_not_match_champion"
+		return
+	_detach_tournament_driver()
+	_write_smoke_trace("tournament_flow:finished key=%s champion=%s" % [
+		final_key,
+		str(snapshot.get("champion_name", "")),
+	])
+	_finish_smoke_if_enabled(
+		"PASS:tournament_supervised_multi_round" if _tournament_smoke_multi_round \
+		else "PASS:tournament_supervised_human_bot"
+	)
+
+
+func _detach_tournament_driver() -> void:
+	if _tournament_driver != null and _tournament_driver.has_method("detach"):
+		_tournament_driver.detach()
+	_tournament_driver = null
 
 func _detach_hunting_tactics_bots(host_bot, client_bot) -> void:
 	if host_bot != null and host_bot.has_method("detach"):
@@ -11576,6 +11847,7 @@ func _cleanup_lobby(clear_session: bool) -> void:
 		_pending_leave_room_id = ""
 		_pending_local_lobby_launch_on_connect_failure = false
 		_dedicated_lobby_connect_attempts_remaining = 0
+		_dedicated_lobby_ready_wait_started_msec = 0
 		_last_submitted_lobby_room_id = ""
 		_last_submitted_lobby_deck_id = ""
 		_last_submitted_lobby_deck_hash = ""
@@ -11966,7 +12238,7 @@ func _maybe_save_smoke_account_deck(visible_decks: Array) -> void:
 					"Bearded Axe": 3,
 					"Blot Sacrifice": 3,
 					"Fall of the Mighty": 2,
-					"Circle of Rebirth": 3,
+					"Runic Shortsword": 3,
 					"Alu": 2,
 				},
 			}
@@ -12023,6 +12295,11 @@ func _on_account_deck_list_received(decks, preferred_deck_id: String = "") -> vo
 	# unsaved deck_id, so proactively persist the smoke deck here; the room snapshot
 	# retry loop will then select it successfully once the save lands.
 	_maybe_save_smoke_account_deck(visible_decks)
+	if _tournament_smoke_active:
+		for visible_deck in visible_decks:
+			if str(visible_deck.get("deck_id", "")).strip_edges() == "smoke_default":
+				_tournament_deck_saved = true
+				break
 	_replace_account_decks_cache(visible_decks)
 	for local_deck in merged_decks.get("decks_to_upload", []):
 		_upload_local_account_deck(local_deck)
@@ -13759,7 +14036,7 @@ func _maybe_submit_current_profile_deck(room_id: String, snapshot: Dictionary) -
 					"Bearded Axe": 3,
 					"Blot Sacrifice": 3,
 					"Fall of the Mighty": 2,
-					"Circle of Rebirth": 3,
+					"Runic Shortsword": 3,
 					"Alu": 2,
 				},
 			}
@@ -13877,6 +14154,16 @@ func _start_smoke_mode() -> void:
 	if smoke_password.is_empty():
 		smoke_password = "smoke-test-password"
 	_set_selected_account_password(smoke_password)
+	# Lobby smoke roles sign in with a newly generated account. A reconnect
+	# token restored from the developer's real profile would fail and make
+	# LobbyClient fall back to a password login for that generated account,
+	# which has never been registered on the smoke server.
+	if role in ["host", "client", "hunting_tactics_host", "hunting_tactics_client", "tournament_admin"]:
+		_lobby_session_id = ""
+		_lobby_reconnect_token = ""
+		_startup_autologin_pending = false
+		_startup_autologin_in_progress = false
+		_account_switch_pending = false
 
 	var timeout_seconds := float(_smoke_config.get("timeout", 25.0))
 	var timeout_timer := get_tree().create_timer(timeout_seconds)
@@ -13893,6 +14180,14 @@ func _start_smoke_mode() -> void:
 			_wait_for_smoke_room_code()
 			return
 		_join_smoke_room(room_code)
+		return
+
+	if role == "tournament_admin":
+		# Reuse the dedicated lobby handshake, but replace the default host seek
+		# with the tournament admin/entrant flow once login completes.
+		_tournament_smoke_active = true
+		_tournament_smoke_multi_round = bool(_smoke_config.get("tournament_multi_round", false))
+		_on_host_game_pressed()
 		return
 
 	if role == "hunting_tactics_host":
@@ -15762,6 +16057,9 @@ func _parse_smoke_config(args: Array) -> Dictionary:
 		"room_file": str(config.get("smoke_room_file", "")),
 		"result_file": str(config.get("smoke_result_file", "")),
 		"trace_file": str(config.get("smoke_trace_file", "")),
+		"match_file": str(config.get("smoke_match_file", "")),
+		"tournament_file": str(config.get("smoke_tournament_file", "")),
+		"tournament_multi_round": str(config.get("smoke_tournament_multi_round", "0")).to_lower() in ["1", "true"],
 		"lobby_server_trace_file": str(config.get("smoke_lobby_server_trace_file", "")),
 		"lobby_server_log_file": str(config.get("smoke_lobby_server_log_file", "")),
 		"lobby_pid_file": str(config.get("smoke_lobby_pid_file", "")),
@@ -15804,17 +16102,30 @@ func _read_smoke_room_code() -> String:
 	return room_code
 
 func _write_smoke_result(message: String) -> void:
+	_write_smoke_config_text_file("result_file", message)
+
+
+func _write_smoke_match_id(match_id: String) -> void:
+	_write_smoke_config_text_file("match_file", match_id.strip_edges())
+
+
+func _write_smoke_tournament_id(tournament_id: String) -> void:
+	_write_smoke_config_text_file("tournament_file", tournament_id.strip_edges())
+
+
+func _write_smoke_config_text_file(config_key: String, text: String) -> void:
 	if _smoke_config.is_empty():
 		return
-	var result_file := str(_smoke_config.get("result_file", "")).strip_edges()
-	if result_file.is_empty():
+	var target_path := str(_smoke_config.get(config_key, "")).strip_edges()
+	if target_path.is_empty():
 		return
-	var file := FileAccess.open(result_file, FileAccess.WRITE)
+	var file := FileAccess.open(target_path, FileAccess.WRITE)
 	if file == null:
 		return
-	file.store_string(message)
+	file.store_string(text)
 	file.flush()
 	file.close()
+
 
 func _write_smoke_trace(message: String) -> void:
 	if _smoke_config.is_empty():
