@@ -92,6 +92,7 @@ func run() -> bool:
 	_check_dedicated_ranked_history(failures)
 	_check_ranked_bot_pool(failures)
 	_check_quarantined_bot_release(failures)
+	_check_legacy_quarantine_recheck(failures)
 	_check_bo3_bot_ladder_separation(failures)
 	_check_cross_format_bot_identity_sync(failures)
 	_check_reused_bot_list_id_names(failures)
@@ -8482,7 +8483,8 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 		variety_results.append(_bot_pool_result("variety_%d" % i, "distinct", {}, "win"))
 	var variety_pool := RankedBotDeckPoolScript.new()
 	variety_pool.refresh(variety_results)
-	if not variety_pool.can_play_list("Thor", "distinct") or variety_pool.can_play_list("Thor", "variety_list_0"):
+	if not variety_pool.can_play_list("Thor", "distinct") or variety_pool.can_play_list("Thor", "variety_list_0") \
+			or not variety_pool.select_deck({}, rng, 0, true).is_empty():
 		failures.append("A challenger with a better equal-length record did not replace the weakest incumbent")
 
 	var streak_results: Array[Dictionary] = []
@@ -8529,72 +8531,84 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 			or player_loss_summary["challenger"].get("losses") != 1:
 		failures.append("A self-play loss stopped counting toward bot pool evaluation")
 
-## A quarantined bot that climbs back over the release win rate (60%) returns
-## to the main pool; without a free ladder slot it waits until one opens.
 func _check_quarantined_bot_release(failures: PackedStringArray) -> void:
-	var results: Array[Dictionary] = []
-	for i in range(RankedBotDeckPoolScript.LISTS_PER_GOD - 1):
-		results.append(_bot_pool_result("release_seed_%d" % i, "", {"Thor": 1, "Common": 30, "Release %d" % i: 10}, "win"))
-	results.append(_bot_pool_result("release_roomy_win", "release_roomy", {}, "win"))
-	results.append(_bot_pool_result("release_roomy_loss", "release_roomy", {}, "loss", true))
+	var results: Array[Dictionary] = [
+		_bot_pool_result("release_win", "release", {"Thor": 1, "Common": 40}, "win"),
+		_bot_pool_result("release_loss", "release", {}, "loss", true),
+	]
 	var pool := RankedBotDeckPoolScript.new()
+	var rng := RandomNumberGenerator.new()
 	pool.refresh(results)
-	if pool.can_play_list("Thor", "release_roomy") or pool.get_quarantined_ladder_summary().is_empty():
-		failures.append("A 1-1 bot was not quarantined before the release rule could apply")
-	# One comeback win reaches a 60% win rate but not the 20-game minimum, so
-	# the bot stays quarantined; release fires once the rate holds over 20
-	# games and a ladder slot is free.
-	results.append(_bot_pool_result("release_roomy_comeback", "release_roomy", {}, "win"))
+	if pool.can_play_list("Thor", "release") or pool.select_deck({}, rng, 0, true).get("list_id") != "release":
+		failures.append("A weak 1-1 bot was unavailable in weak matchmaking")
+	var comeback := _bot_pool_result("release_comeback", "release", {}, "win")
+	var full_results := results.duplicate()
+	results.append(comeback)
 	pool.refresh(results)
-	if pool.can_play_list("Thor", "release_roomy") or pool.get_quarantined_ladder_summary().is_empty():
-		failures.append("A quarantined bot under the 20-game release minimum was released early")
-	for game in range(17):
-		results.append(_bot_pool_result("release_roomy_comeback_%d" % game, "release_roomy", {}, "win"))
-	pool.refresh(results)
-	if not pool.can_play_list("Thor", "release_roomy") or not pool.get_quarantined_ladder_summary().is_empty():
-		failures.append("A quarantined bot above the release win rate over 20 games was not returned to the main pool")
-	# Refill the ladder, quarantine a second bot, and refill again so no slot
-	# is free when its record qualifies for release.
-	results.append(_bot_pool_result("release_filler", "release_filler", {}, "win"))
-	results.append(_bot_pool_result("release_blocked_win", "release_blocked", {}, "win"))
-	results.append(_bot_pool_result("release_blocked_loss", "release_blocked", {}, "loss", true))
-	results.append(_bot_pool_result("release_filler_two", "release_filler_two", {}, "win"))
-	pool.refresh(results)
-	if pool.can_play_list("Thor", "release_blocked"):
-		failures.append("A bot quarantined while the ladder was full was not held in the quarantine pool")
-	for game in range(18):
-		results.append(_bot_pool_result("release_blocked_comeback_%d" % game, "release_blocked", {}, "win"))
-	pool.refresh(results)
-	if pool.can_play_list("Thor", "release_blocked"):
-		failures.append("A quarantined bot was released without a free ladder slot")
-	# Retiring another bot frees a slot; the held bot's next win releases it.
-	results.append(_bot_pool_result("release_seed_2_loss", "release_seed_2", {}, "loss", true))
-	results.append(_bot_pool_result("release_blocked_final_win", "release_blocked", {}, "win"))
-	pool.refresh(results)
-	var held_ids := {}
-	for entry in pool.get_quarantined_ladder_summary():
-		held_ids[str(entry["list_id"])] = true
-	if not pool.can_play_list("Thor", "release_blocked") \
-			or not held_ids.has("release_seed_2") or held_ids.has("release_blocked"):
-		failures.append("A quarantined bot above the release win rate stayed held after a ladder slot opened")
-	# finalize_league keeps the quarantined seeded bot on the ladder; releasing
-	# it only clears the quarantine flags.
+	if not pool.can_play_list("Thor", "release") or not pool.get_quarantined_ladder_summary().is_empty():
+		failures.append("A recovered bot did not reclaim an available ladder slot")
+
+	for i in range(RankedBotDeckPoolScript.LISTS_PER_GOD):
+		full_results.append(_bot_pool_result("full_slot_%d" % i, "full_bot_%d" % i, {"Thor": 1, "Slot %d" % i: 40}, "win"))
+	full_results.append(comeback)
+	full_results.append(_bot_pool_result("displacing_win", "displacing", {"Thor": 1, "Different": 40}, "win"))
+	var full_pool := RankedBotDeckPoolScript.new()
+	full_pool.refresh(full_results)
+	if full_pool.can_play_list("Thor", "release") or not full_pool.select_deck({}, rng, 0, true).is_empty() \
+			or not full_pool.get_quarantined_ladder_summary().is_empty():
+		failures.append("A recovered or displaced bot entered weak matchmaking on a full ladder")
+	var inactive: Array = full_pool._by_god["Thor"]["inactive_lists"]
+	if inactive.size() != 2 or int(inactive[0]["wins"]) != 2 or int(inactive[1]["wins"]) != 1:
+		failures.append("Ladder capacity handling lost the records of recovered or displaced bots")
+
 	var league_pool := RankedBotDeckPoolScript.new()
 	league_pool.register_league_list("Thor", {
-		"deck_name": "Thor: Held League Bot", "cards": {"Thor": 1, "Common": 30},
+		"deck_name": "Thor: Held League Bot", "cards": {"Thor": 1, "Common": 40},
 		"reinforcements": {}, "special_setup": {},
 	}, "held_league_bot")
 	league_pool.finalize_league(["Thor"] as Array[String])
-	if not bool(league_pool.get_ladder_summary()["gods"][0]["lists"][0]["quarantined"]):
-		failures.append("finalize_league did not quarantine the seeded league bot")
-	for game in range(19):
-		league_pool._apply_result(_bot_pool_result("held_league_comeback_%d" % game, "held_league_bot", {"Thor": 1, "Common": 30}, "win"))
+	for game in range(2):
+		league_pool._apply_result(_bot_pool_result("league_win_%d" % game, "held_league_bot", {}, "win"))
 	if league_pool.can_play_list("Thor", "held_league_bot"):
-		failures.append("A quarantined on-ladder bot was released under the 20-game minimum")
-	league_pool._apply_result(_bot_pool_result("held_league_comeback_final", "held_league_bot", {"Thor": 1, "Common": 30}, "win"))
+		failures.append("An intentionally held league bot was released before three matches")
+	league_pool._apply_result(_bot_pool_result("league_win_final", "held_league_bot", {}, "win"))
 	if not league_pool.can_play_list("Thor", "held_league_bot") \
 			or not league_pool.get_quarantined_ladder_summary().is_empty():
-		failures.append("A quarantined on-ladder bot was not released after reaching the release win rate over 20 games")
+		failures.append("A recovered league bot still had quarantine flags")
+
+
+func _check_legacy_quarantine_recheck(failures: PackedStringArray) -> void:
+	var pool := RankedBotDeckPoolScript.new()
+	for id in ["strong", "unbeaten", "weak", "excluded"]:
+		pool._apply_result(_bot_pool_result(id, id, {"Thor": 1, id: 40}, "win"))
+	var god_pool: Dictionary = pool._by_god["Thor"]
+	for list: Dictionary in god_pool["lists"]:
+		match list["list_id"]:
+			"strong":
+				list["wins"] = 9
+				list["losses"] = 1
+			"weak":
+				list["losses"] = 4
+			"excluded":
+				list["excluded_from_matchmaking"] = true
+		pool._hold_retired_list(god_pool, list)
+	god_pool["lists"].clear()
+	var path := "user://preflight_legacy_quarantine_%d.json" % OS.get_process_id()
+	var saved := JsonStoreScript.save_json(path, {"by_god": pool._by_god}, "PreflightProbe")
+	var restored := RankedBotDeckPoolScript.new()
+	if not saved or not restored.load_state(path):
+		failures.append("Could not load the legacy quarantine fixture")
+	else:
+		var held_ids := {}
+		for entry: Dictionary in restored.get_quarantined_ladder_summary():
+			held_ids[str(entry["list_id"])] = true
+		if held_ids.size() != 2 or not held_ids.has("weak") or not held_ids.has("excluded") \
+				or not restored.needs_save() \
+				or int(restored.get_deck_details("strong").get("wins", 0)) != 9 \
+				or int(restored.get_deck_details("unbeaten").get("wins", 0)) != 1 \
+				or restored.select_deck({}, RandomNumberGenerator.new(), 0, true).get("list_id") != "weak":
+			failures.append("Saved quarantine recheck failed to restore winning bots and retain the weak bot")
+	DirAccess.remove_absolute(path)
 
 ## A user-submitted bot must carry its replayed ladder record into every hosted
 ## match so its rank badge keeps updating, instead of restarting at zero stars.
