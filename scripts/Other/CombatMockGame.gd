@@ -616,13 +616,6 @@ var _sharur_escape_prompt_panel: Control = null
 var _tezcatlipoca_shift_prompt_panel: Control = null
 var _wheel_of_fire_prompt_panel: Control = null
 var _nusku_active_core_flame_panel: Control = null
-var _pending_gala_tura: Card = null
-var _pending_gala_tura_selected: Array[Card] = []
-var _queued_gala_tura_prompt_targets: Array[Card] = []
-# Consecutive failed submissions for the current Water of Life prompt. After
-# two rejections the overlay rebuild loop stops so a permanently rejected
-# choice cannot strand the player (and the match) in a retry cycle.
-var _gala_tura_submit_failure_count: int = 0
 var _pending_sharur_escape_card: Card = null
 var _pending_sharur_escape_reason: String = ""
 var _active_wheel_of_fire_prompt: WheelOfFire = null
@@ -14683,7 +14676,7 @@ func _show_card_selection_overlay(
 	submit_button_text: String = "",
 	submit_callback: Callable = Callable()
 ) -> void:
-	if cards.is_empty():
+	if cards.is_empty() and not (multi_select and on_cancel.is_valid()):
 		_set_action_label_text(title_text + ": no valid cards.")
 		return
 
@@ -14731,7 +14724,7 @@ func _show_card_selection_overlay(
 	_overlay_status_label = Label.new()
 	_overlay_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_overlay_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_overlay_status_label.visible = multi_select
+	_overlay_status_label.visible = multi_select and not cards.is_empty()
 	vbox.add_child(_overlay_status_label)
 	_update_overlay_multi_select_status()
 
@@ -14771,6 +14764,7 @@ func _show_card_selection_overlay(
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.custom_minimum_size = Vector2(0, VisualCard.CARD_HEIGHT + 56)
 	scroll.mouse_filter = Control.MOUSE_FILTER_STOP
+	scroll.visible = not cards.is_empty()
 	vbox.add_child(scroll)
 
 	var fan := CardOverlayFanScript.new()
@@ -14844,7 +14838,7 @@ func _show_card_selection_overlay(
 		decline_button.pressed.connect(_on_card_selection_overlay_cancel_pressed)
 		vbox.add_child(decline_button)
 
-	if submit_button_text.strip_edges() != "" and submit_callback.is_valid() and multi_select:
+	if submit_button_text.strip_edges() != "" and submit_callback.is_valid() and multi_select and not cards.is_empty():
 		var submit_button := Button.new()
 		submit_button.text = submit_button_text
 		submit_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -14979,9 +14973,12 @@ func _update_overlay_multi_select_status() -> void:
 		_overlay_status_label.text = "Selected %d." % _overlay_selected_cards.size()
 
 func _submit_overlay_multi_select() -> void:
+	var submitted_overlay := _zone_overlay
 	if _overlay_submit_callback.is_valid():
 		_overlay_submit_callback.call(_overlay_selected_cards.duplicate())
-	_dismiss_zone_overlay()
+	# The command can synchronously open the next choice.
+	if _zone_overlay == submitted_overlay:
+		_dismiss_zone_overlay()
 
 func _build_selection_overlay_card_preview(card: Card, reveal_hidden_card: bool = false) -> Control:
 	if not reveal_hidden_card and _should_hide_card_in_selection_overlay(card):
@@ -15058,6 +15055,7 @@ func _dismiss_zone_overlay() -> void:
 		_zone_overlay.queue_free()
 	_zone_overlay = null
 	_raven_prime_overlay = null
+	_gala_tura_prompt_panel = null
 	_deck_overlay_zone = null
 	_deck_overlay_cards.clear()
 	_deck_overlay_title = null
@@ -15160,43 +15158,22 @@ func _resync_raven_prime_prompts_from_match_state() -> void:
 					int(entry.get("prompt_id", -1))
 				)
 
-# Same dead-lock insurance as the raven prime resync above, for Gala-Tura's
-# Water of Life destroyed choice: a pending choice blocks every other command,
-# and a full-state refresh can hide the overlay while the choice is still
-# authoritative. Rebuild it from the pending interaction list on every UI
-# refresh (local authoritative games only; the server re-sends prompts to
-# networked clients with its broadcasts).
+# Rebuild a lost overlay while the authoritative Water of Life choice is pending.
 func _resync_gala_tura_prompt_from_match_state() -> void:
 	if _is_observer_mode or game_manager == null or match_manager == null:
 		return
-	if _game_finished or _match_reconnect_waiting:
+	if _game_finished or _match_reconnect_waiting or _is_networked_client:
 		return
-	if _is_networked_client:
+	if _is_card_selection_overlay_visible() and _zone_overlay == _gala_tura_prompt_panel:
 		return
-	if _pending_gala_tura != null or _gala_tura_submit_failure_count >= 2:
-		return
-	var local_seat := -1
-	if network_manager != null:
-		local_seat = int(network_manager.local_player_index)
-	if local_seat < 0 or local_seat >= game_manager.players.size():
-		return
-	var local_player := game_manager.players[local_seat]
-	for entry in match_manager.get_pending_ui_interaction_entries():
-		if entry.get("player", null) != local_player:
+	for entry in match_manager.get_pending_state_refresh_ui_interactions():
+		var player := entry.get("player") as Player
+		if player == null or not _is_player_local(player):
 			continue
 		if str(entry.get("type", "")) != "gala_tura_destroyed":
 			continue
 		var data: Dictionary = entry.get("data", {})
-		var gala_tura := game_manager.get_card_by_uid(str(data.get("source_uid", ""))) as GalaTura
-		if gala_tura == null:
-			return
-		_pending_gala_tura = gala_tura
-		_pending_gala_tura_selected.clear()
-		_queued_gala_tura_prompt_targets = _resolve_prompt_payload_targets(data)
-		_gala_tura_submit_failure_count = 0
-		# Defer the overlay build: this resync runs inside the UI refresh, and
-		# _show_gala_tura_prompt refreshes the UI itself.
-		call_deferred("_show_gala_tura_prompt")
+		_queue_gala_tura_destroyed_prompt(data)
 		return
 
 func _get_card_zone_label(card: Card) -> String:
@@ -21328,101 +21305,21 @@ func _begin_harii_jarl_click_selection() -> void:
 	)
 	update_ui()
 
-func _queue_gala_tura_destroyed_prompt(card: GalaTura, prompt_targets: Array = []) -> void:
-	if card == null or game_manager == null:
+func _queue_gala_tura_destroyed_prompt(data: Dictionary) -> void:
+	if game_manager == null:
 		return
-	var targets: Array[Card] = _resolve_prompt_targets(card.get_destroyed_trigger_targets(game_manager), prompt_targets)
-	if targets.is_empty():
-		var no_target_text: String = card.card_name + " found no creatures to return."
-		if _stack_resolution_paused:
-			_resume_after_deferred_resolution(no_target_text)
-		else:
-			_set_action_label_text(no_target_text)
-			update_ui()
+	var card := game_manager.get_card_by_uid(str(data.get("source_uid", ""))) as GalaTura
+	if card == null:
 		return
-	if _executing_stack_action and not _stack_resolution_paused:
-		_pause_stack_resolution(card.card_owner)
-	_pending_gala_tura = card
-	_pending_gala_tura_selected.clear()
-	_queued_gala_tura_prompt_targets = targets.duplicate()
-	_gala_tura_submit_failure_count = 0
-	_show_gala_tura_prompt()
-
-func _show_gala_tura_prompt() -> void:
-	var card := _pending_gala_tura
-	if card == null or game_manager == null:
-		_hide_gala_tura_prompt()
-		update_ui()
-		return
-	_sanitize_gala_tura_selection()
-	var valid_targets: Array[Card] = _resolve_prompt_targets(card.get_destroyed_trigger_targets(game_manager), _queued_gala_tura_prompt_targets)
-	var remaining_targets: Array[Card] = []
-	for target in valid_targets:
-		if target not in _pending_gala_tura_selected:
-			remaining_targets.append(target)
-
-	if remaining_targets.is_empty():
-		var no_target_text: String = card.card_name + " found no creatures to return."
-		_hide_gala_tura_prompt()
-		if _stack_resolution_paused:
-			_resume_after_deferred_resolution(no_target_text)
-		else:
-			_set_action_label_text(no_target_text)
-			update_ui()
-		return
-
-	var gala_tura := card
-	var on_submit := func(chosen_cards: Array[Card]) -> void:
-		var chosen_uids: Array[String] = []
-		for chosen_card in chosen_cards:
-			if chosen_card != null:
-				chosen_uids.append(chosen_card.uid)
-		if _submit_prompt_choice_command({
-			"type": "gala_tura_destroyed_choice",
-			"source_uid": gala_tura.uid,
-			"chosen_uids": chosen_uids,
-		}):
-			_hide_gala_tura_prompt()
-			update_ui()
-			return
-		_gala_tura_submit_failure_count += 1
-		# _submit_overlay_multi_select closes this overlay after the callback
-		# returns, so rebuild it on the next idle frame to keep the decision
-		# retryable instead of stranding the player with a dead overlay. Stop
-		# after repeated rejections: a permanently refused choice must not put
-		# the player in a rebuild/retry cycle. If the server still has the
-		# prompt pending, the UI refresh resync re-offers it instead.
-		if _gala_tura_submit_failure_count < 2:
-			_set_action_label_text("Could not submit the match decision. Please try again.")
-			call_deferred("_show_gala_tura_prompt")
-			update_ui()
-			return
-		_set_action_label_text("Could not submit the match decision. The Water of Life choice was refused; it will return if it is still pending.")
-		update_ui()
-
-	var on_decline := func() -> void:
-		if _submit_prompt_choice_command({
-			"type": "gala_tura_destroyed_choice",
-			"source_uid": gala_tura.uid,
-			"chosen_uids": [],
-		}):
-			_hide_gala_tura_prompt()
-			update_ui()
-			return
-		_gala_tura_submit_failure_count += 1
-		if _gala_tura_submit_failure_count < 2:
-			_set_action_label_text("Could not submit the match decision. Please try again.")
-			call_deferred("_show_gala_tura_prompt")
-			update_ui()
-			return
-		_set_action_label_text("Could not submit the match decision. The Water of Life choice was refused; it will return if it is still pending.")
-		update_ui()
-
+	var offered_uids: Array = data.get("target_uids", [])
+	var targets: Array[Card] = []
+	if not offered_uids.is_empty():
+		targets = _resolve_prompt_targets(card.get_destroyed_trigger_targets(game_manager), offered_uids)
 	_show_card_selection_overlay(
-		gala_tura.card_name + ": Water of Life",
-		remaining_targets,
+		card.card_name + ": Water of Life",
+		targets,
 		Callable(),
-		on_decline,
+		_submit_gala_tura_choice.bind([], data),
 		"",
 		"Decline",
 		false,
@@ -21432,25 +21329,29 @@ func _show_gala_tura_prompt() -> void:
 		true,
 		GalaTura.MAX_RETURN_COUNT,
 		"Submit",
-		on_submit
+		_submit_gala_tura_choice.bind(data)
 	)
-	_set_action_label_text("%s: click up to %d graveyard creatures to return, then Submit or Decline." % [gala_tura.card_name, GalaTura.MAX_RETURN_COUNT])
+	_gala_tura_prompt_panel = _zone_overlay
+	if targets.is_empty():
+		_set_action_label_text(card.card_name + " has no creatures left to return. Choose Decline to continue.")
+	else:
+		_set_action_label_text("%s: click up to %d graveyard creatures to return, then Submit or Decline." % [card.card_name, GalaTura.MAX_RETURN_COUNT])
 	update_ui()
 
-func _sanitize_gala_tura_selection() -> void:
-	if _pending_gala_tura == null or game_manager == null:
-		_pending_gala_tura_selected.clear()
-		return
-	var valid_targets: Array[Card] = _resolve_prompt_targets(_pending_gala_tura.get_destroyed_trigger_targets(game_manager), _queued_gala_tura_prompt_targets)
-	var cleaned: Array[Card] = []
-	for selected_creature in _pending_gala_tura_selected:
-		var card := _resolve_live_prompt_target(selected_creature)
-		if card == null or card not in valid_targets or card in cleaned:
-			continue
-		cleaned.append(card)
-		if cleaned.size() >= 3:
-			break
-	_pending_gala_tura_selected = cleaned
+func _submit_gala_tura_choice(chosen_cards: Array, data: Dictionary) -> void:
+	var chosen_uids: Array[String] = []
+	for chosen_card: Card in chosen_cards:
+		chosen_uids.append(chosen_card.uid)
+	# Submitting in-process can synchronously present another Water of Life choice.
+	_hide_gala_tura_prompt()
+	var submitted := game_input != null and game_input.submit_action({
+		"type": "gala_tura_destroyed_choice",
+		"source_uid": data.get("source_uid", ""),
+		"chosen_uids": chosen_uids,
+	})
+	if not submitted and _is_networked_client:
+		_queue_gala_tura_destroyed_prompt(data)
+	update_ui()
 
 func _queue_kur_jara_tree_of_life_destroy_prompt(card: KurJara) -> void:
 	if card == null or game_manager == null:
@@ -21630,13 +21531,9 @@ func _hide_kur_jara_tree_of_life_prompt() -> void:
 	_pending_kur_jara_selected.clear()
 
 func _hide_gala_tura_prompt() -> void:
-	if _gala_tura_prompt_panel != null and is_instance_valid(_gala_tura_prompt_panel):
-		_gala_tura_prompt_panel.queue_free()
+	if _zone_overlay != null and _zone_overlay == _gala_tura_prompt_panel:
+		_dismiss_zone_overlay()
 	_gala_tura_prompt_panel = null
-	_pending_gala_tura = null
-	_pending_gala_tura_selected.clear()
-	_queued_gala_tura_prompt_targets.clear()
-	_gala_tura_submit_failure_count = 0
 
 func _resolve_foolish_optimism_prompt(
 	card: FoolishOptimism,
@@ -29452,14 +29349,7 @@ func _on_match_ui_interaction(player_index: int, type: String, data: Dictionary)
 		"nergal_lion_impact":
 			_queue_nergal_lion_impact_prompt_from_data(data)
 		"gala_tura_destroyed":
-			var card := game_manager.get_card_by_uid(data.get("source_uid", "")) as GalaTura
-			if card != null:
-				var prompt_targets: Array[Card] = []
-				for target_uid in data.get("target_uids", []):
-					var target_card := game_manager.get_card_by_uid(str(target_uid))
-					if target_card != null:
-						prompt_targets.append(target_card)
-				_queue_gala_tura_destroyed_prompt(card, prompt_targets)
+			_queue_gala_tura_destroyed_prompt(data)
 		"durinn_secondborn_impact":
 			var card := game_manager.get_card_by_uid(data.get("source_uid", "")) as DurinnSecondborn
 			if card != null:
@@ -31950,14 +31840,7 @@ func _apply_ui_interaction(event_data: Dictionary) -> void:
 		"nergal_lion_impact":
 			_queue_nergal_lion_impact_prompt_from_data(payload)
 		"gala_tura_destroyed":
-			var card := game_manager.get_card_by_uid(payload.get("source_uid", "")) as GalaTura
-			if card != null:
-				var prompt_targets: Array[Card] = []
-				for target_uid in payload.get("target_uids", []):
-					var target_card := game_manager.get_card_by_uid(str(target_uid))
-					if target_card != null:
-						prompt_targets.append(target_card)
-				_queue_gala_tura_destroyed_prompt(card, prompt_targets)
+			_queue_gala_tura_destroyed_prompt(payload)
 		"durinn_secondborn_impact":
 			var card := game_manager.get_card_by_uid(payload.get("source_uid", "")) as DurinnSecondborn
 			if card != null:

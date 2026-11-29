@@ -16176,20 +16176,28 @@ func _run_card_test_gala_tura_smoke() -> void:
 		_fail_smoke_if_enabled("card_test_gala_tura_missing_on_board")
 		return
 
+	var second_gala_tura := GalaTura.new()
+	card_test._place_test_board_card(card_test.player2, card_test.player2.frontline_zones[0], second_gala_tura)
+	var second_target := Berserker.new()
+	card_test._add_test_graveyard_card(card_test.player2, second_target)
 	if not card_test.game_manager.request_send_to_graveyard(gala_tura, Callable(), false, true):
 		_fail_smoke_if_enabled("card_test_gala_tura_destroy_failed")
+		return
+	if not card_test.game_manager.request_send_to_graveyard(second_gala_tura, Callable(), false, true):
+		_fail_smoke_if_enabled("card_test_gala_tura_second_destroy_failed")
 		return
 
 	# Wait for the Water of Life destroyed trigger prompt to appear.
 	if not await _wait_for_card_test_turn2_smoke_condition(
 		func() -> bool:
-			return card_test._pending_gala_tura != null,
+			return card_test._is_card_selection_overlay_visible() \
+				and card_test.match_manager.has_pending_ui_interaction(card_test.player1, "gala_tura_destroyed", gala_tura.uid),
 		240
 	):
 		_fail_smoke_if_enabled("card_test_gala_tura_prompt_timeout")
 		return
 
-	# Select up to 2 valid graveyard creature targets and submit.
+	# Submit through the overlay while a second Water of Life choice is queued.
 	var targets: Array[Card] = []
 	for card in card_test.player1.graveyard_zone.cards:
 		if card == null:
@@ -16204,36 +16212,46 @@ func _run_card_test_gala_tura_smoke() -> void:
 		_fail_smoke_if_enabled("card_test_gala_tura_no_targets")
 		return
 
-	var chosen_uids: Array[String] = []
 	for target in targets:
-		chosen_uids.append(target.uid)
+		card_test._toggle_overlay_multi_select(target)
+	card_test._submit_overlay_multi_select()
 
-	if not card_test.game_input.submit_action({
-		type = "gala_tura_destroyed_choice",
-		source_uid = gala_tura.uid,
-		chosen_uids = chosen_uids,
-	}):
-		_fail_smoke_if_enabled("card_test_gala_tura_submit_failed")
+	if not await _wait_for_card_test_turn2_smoke_condition(
+		func() -> bool:
+			return card_test._is_card_selection_overlay_visible() \
+				and card_test.match_manager.has_pending_ui_interaction(card_test.player2, "gala_tura_destroyed", second_gala_tura.uid),
+		240
+	):
+		_fail_smoke_if_enabled("card_test_gala_tura_second_prompt_missing")
 		return
-	card_test._dismiss_zone_overlay()
-	card_test._hide_gala_tura_prompt()
+	# A selected creature can leave the graveyard before the command lands.
+	card_test._toggle_overlay_multi_select(second_target)
+	card_test.game_manager.send_to_deck_bottom_with_hook(second_target)
+	card_test._submit_overlay_multi_select()
+	if not await _wait_for_card_test_turn2_smoke_condition(
+		func() -> bool:
+			return card_test._is_card_selection_overlay_visible() \
+				and not card_test._overlay_submit_callback.is_null() \
+				and card_test._overlay_card_wrappers.is_empty(),
+		240
+	):
+		_fail_smoke_if_enabled("card_test_gala_tura_stale_selection_stranded")
+		return
+	card_test._on_card_selection_overlay_cancel_pressed()
+	if card_test.match_manager.get_pending_ui_interaction_count() != 0:
+		_fail_smoke_if_enabled("card_test_gala_tura_decline_failed")
+		return
 
 	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
 		_fail_smoke_if_enabled("card_test_gala_tura_resolution_timeout")
 		return
 
-	# Verify the chosen creatures left the graveyard (returned to deck bottom).
-	var still_in_grave := 0
-	for chosen_uid in chosen_uids:
-		for card in card_test.player1.graveyard_zone.cards:
-			if card != null and card.uid == chosen_uid:
-				still_in_grave += 1
-				break
-	if still_in_grave > 0:
-		_fail_smoke_if_enabled("card_test_gala_tura_not_returned count=%d" % still_in_grave)
+	var deck := card_test.player1.deck_zone as Zone
+	if deck.cards.slice(-targets.size()) != targets:
+		_fail_smoke_if_enabled("card_test_gala_tura_not_shelved")
 		return
 
-	_finish_smoke_if_enabled("PASS:card_test_gala_tura targets=%d" % chosen_uids.size())
+	_finish_smoke_if_enabled("PASS:card_test_gala_tura targets=%d second_prompt_declined=true" % targets.size())
 
 func _run_card_test_saving_grace_baldr_smoke() -> void:
 	var card_test = _show_embedded_game("CardTest")
