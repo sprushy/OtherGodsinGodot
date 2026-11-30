@@ -5838,12 +5838,14 @@ func _plan_call_of_the_crossing(god: HermesPsychopompus, danger: int, attacks: A
 	var baseline_score := int(baseline.get("score", 0))
 	var can_attack_after_summon := not defensive and game_manager.turn_number > 1 \
 		and not game_manager.has_resolved_attack_this_turn and not game_manager.attack_restrictions.has(bot_player)
+	var cost := setup_cost + HermesPsychopompus.SUMMON_MANA_COST
+	if cost > mana_budget:
+		return best
 	for ghost in ghosts:
 		var discard_cost := god.get_ghost_discard_cost(ghost)
 		var discard_uids := _get_ghost_summon_discard_uids(discard_cost)
 		if discard_uids.size() != discard_cost:
 			continue
-		var cost := setup_cost
 		var mana_after_summon := mana_budget - cost
 		var grave_fill := _crossing_grave_fill_value(god, discard_uids)
 		var value := _ghost_body_presence_value(ghost) \
@@ -6934,7 +6936,7 @@ func _projected_opponent_combat_setups(removed: Array, budget: int, draw_budget:
 	if lanes.is_empty():
 		return {"attackers": attackers, "plans": plans}
 	var normal: Array[Dictionary] = [{"attacker": null, "cost": 0, "draw_only": false}]
-	var god_summons: Array[Dictionary] = [{"attacker": null, "discard": 0, "shelve_cost": 0}]
+	var god_summons: Array[Dictionary] = [{"attacker": null, "discard": 0, "shelve_cost": 0, "mana_cost": 0}]
 	var top := opponent.deck_zone.known_top_card
 	var can_draw := not opponent.deck_zone.cards.is_empty() and game_manager.can_player_add_to_hand_now(opponent)
 	var forced_defensive := game_manager._any_active_structure_forces_defensive_summon(removed)
@@ -6962,14 +6964,16 @@ func _projected_opponent_combat_setups(removed: Array, budget: int, draw_budget:
 				continue
 			var recruit := _projected_opponent_summon(card, god_lane, removed)
 			if recruit != null:
-				god_summons.append({"attacker": recruit, "discard": god.get_ghost_discard_cost(card), "shelve_cost": 0, "from_top": card == top})
+				god_summons.append({"attacker": recruit, "discard": god.get_ghost_discard_cost(card),
+					"shelve_cost": 0, "mana_cost": HermesPsychopompus.SUMMON_MANA_COST, "from_top": card == top})
 				attackers.append(recruit)
 	else:
 		var champions_call := _projected_champions_call(removed)
 		var manifestation := champions_call.get("attacker") as Card
 		if manifestation != null:
 			manifestation.current_zone = god_lane
-			god_summons.append({"attacker": manifestation, "discard": 0, "shelve_cost": champions_call["summon_cost"], "manifestation": true})
+			god_summons.append({"attacker": manifestation, "discard": 0, "shelve_cost": champions_call["summon_cost"],
+				"mana_cost": 0, "manifestation": true})
 			attackers.append(manifestation)
 
 	for draw: bool in [false, true]:
@@ -6987,8 +6991,9 @@ func _projected_opponent_combat_setups(removed: Array, budget: int, draw_budget:
 				if god_recruit != null and ((recruit != null and lanes.size() < 2) \
 						or ability["discard"] > available_discards or (draw and ability.get("from_top", false))):
 					continue
-				var cost := int(summon["cost"]) + maxi(0, int(ability["shelve_cost"]) \
-					- available_discards * GodCard.CHAMPIONS_CALL_SHELVE_MANA_VALUE)
+				var cost := int(summon["cost"]) + int(ability.get("mana_cost", 0)) \
+						+ maxi(0, int(ability["shelve_cost"]) \
+						- available_discards * GodCard.CHAMPIONS_CALL_SHELVE_MANA_VALUE)
 				if god_recruit != null and forced_defensive:
 					cost += game_manager.get_creature_action_mana_cost(god_recruit, "change stance")
 				if cost <= money:

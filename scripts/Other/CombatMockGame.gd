@@ -4618,6 +4618,7 @@ func _process(delta: float) -> void:
 	_sync_turn_clocktower()
 	_sync_local_scheduled_callbacks()
 	_sync_local_priority_recovery()
+	_sync_network_priority_recovery()
 	_sync_deferred_turn_action_after_opponent_priority()
 	_update_waiting_overlay()
 	_sync_pending_board_drag_attack_after_reveal()
@@ -5000,6 +5001,17 @@ func _sync_local_priority_recovery() -> void:
 	if _is_priority_prompt_visible() or _is_intercept_prompt_visible():
 		return
 	_schedule_priority_recovery_check()
+
+func _sync_network_priority_recovery() -> void:
+	if not _is_networked_client or _network_priority_prompt_data.is_empty():
+		return
+	if _awaiting_initial_full_state or _match_reconnect_waiting or _game_finished:
+		return
+	if _is_priority_prompt_visible() or _is_intercept_prompt_visible() or _has_active_modal_prompt():
+		return
+	# A transient selection or UI refresh can hide a prompt after delivery.
+	# Restore it from the current server state once the board can show it again.
+	_restore_priority_prompt_from_authoritative_state()
 
 func _kick_local_stack_progress() -> void:
 	if _is_networked_client or match_manager == null:
@@ -18761,7 +18773,7 @@ func _on_psychopompus_ability_requested(god: HermesPsychopompus, ability: String
 		HermesPsychopompus.CALL_OF_THE_CROSSING:
 			if god.can_summon_ghost(game_manager):
 				_show_card_selection_overlay(
-					"Choose a Ghost to summon (discard half its Level, min 1)", god.get_summonable_ghosts(),
+					"Choose a Ghost to summon (discard half its Level, min 1, and 1 mana)", god.get_summonable_ghosts(),
 					_begin_psychopompus_summon_lane_selection.bind(god.uid), Callable(),
 					_get_selection_cursor_mode_for_source(god)
 				)
@@ -31740,11 +31752,6 @@ func _apply_ui_interaction(event_data: Dictionary) -> void:
 	
 	match type:
 		"priority":
-			if _is_local_authoritative_upkeep_pending():
-				if _is_priority_prompt_visible():
-					_hide_priority_prompt()
-				_update_waiting_overlay()
-				return
 			var prompt_player_index := int(event_data.get("player_index", local_idx))
 			if local_idx >= 0 and prompt_player_index != local_idx:
 				if _is_priority_prompt_visible():
@@ -32446,6 +32453,8 @@ func _restore_priority_prompt_from_authoritative_state() -> void:
 		else match_manager.get_pending_priority_prompt_data(local_player)
 	if prompt_data.is_empty():
 		return
+	if _is_networked_client and _should_ignore_handled_priority_prompt(local_idx, prompt_data):
+		return
 	_apply_priority_prompt_for_player(local_idx, prompt_data)
 
 func _sync_network_turn_entry_ui_from_state() -> void:
@@ -32658,11 +32667,6 @@ func _format_connection_retry_status(data: Dictionary, base_text: String) -> Str
 	return "%s..." % base_text
 
 func _apply_priority_offered(data: Dictionary) -> void:
-	if _is_local_authoritative_upkeep_pending():
-		if _is_priority_prompt_visible():
-			_hide_priority_prompt()
-		_update_waiting_overlay()
-		return
 	var local_idx := _get_local_priority_player_index()
 	var priority_idx := int(data.get("player_index", local_idx))
 	if local_idx >= 0 and priority_idx != local_idx:
@@ -32677,13 +32681,13 @@ func _apply_priority_prompt_for_player(player_index: int, data: Dictionary) -> v
 		return
 	if player_index != _get_local_priority_player_index():
 		return
+	if _is_networked_client:
+		_network_priority_prompt_data = data
 	if _is_local_authoritative_upkeep_pending():
 		if _is_priority_prompt_visible():
 			_hide_priority_prompt()
 		_update_waiting_overlay()
 		return
-	if _is_networked_client:
-		_network_priority_prompt_data = data
 	var prompt_signature := _build_priority_prompt_payload_signature(player_index, data)
 	if _should_ignore_handled_priority_prompt(player_index, data):
 		_update_waiting_overlay()
