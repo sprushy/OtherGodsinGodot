@@ -8,6 +8,7 @@ extends BoxContainer
 
 signal observe_requested(room_id: String, has_bot: bool)
 signal notice_changed(message: String)
+signal volunteer_work_requested
 
 const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
 const TournamentScript = preload("res://scripts/server/Tournament.gd")
@@ -15,9 +16,84 @@ const TournamentBracketPreviewScript = preload("res://scripts/ui/TournamentBrack
 const TournamentBracketViewScript = preload("res://scripts/ui/TournamentBracketView.gd")
 const RankBadgeScript = preload("res://scripts/ui/RankBadge.gd")
 
+
+## ItemList with optional drag-source / drop-target support for tournament entrants.
+class EntrantDragList extends ItemList:
+	var owner_panel: Node = null
+	var allow_drag := false
+	var allow_drop := false
+
+
+	func configure(panel_node: Node, drag_source: bool, drop_target: bool) -> void:
+		owner_panel = panel_node
+		allow_drag = drag_source
+		allow_drop = drop_target
+
+
+	func _get_drag_data(at_position: Vector2) -> Variant:
+		if not allow_drag or owner_panel == null:
+			return null
+		var index := get_item_at_position(at_position)
+		if index < 0:
+			var selected := get_selected_items()
+			if selected.is_empty():
+				return null
+			index = selected[0]
+		if index < 0 or index >= item_count or is_item_disabled(index):
+			return null
+		var entrant_key := str(get_item_metadata(index)).strip_edges()
+		if entrant_key.is_empty():
+			return null
+		set_drag_preview(_create_preview(get_item_text(index)))
+		return {
+			"kind": "ladder_entrant",
+			"owner_panel": owner_panel,
+			"source_list": self,
+			"key": entrant_key,
+		}
+
+
+	func _can_drop_data(_at_position: Vector2, data: Variant) -> bool:
+		if not allow_drop or owner_panel == null or not _is_entrant_drag(data):
+			return false
+		return bool(owner_panel.call("_can_add_ladder_key", str(data["key"])))
+
+
+	func _drop_data(_at_position: Vector2, data: Variant) -> void:
+		if not _can_drop_data(_at_position, data):
+			return
+		owner_panel.call("_add_ladder_key", str(data["key"]))
+
+
+	func _is_entrant_drag(data: Variant) -> bool:
+		if not data is Dictionary:
+			return false
+		var payload := data as Dictionary
+		return payload.get("kind") == "ladder_entrant" \
+			and payload.get("owner_panel") == owner_panel \
+			and not str(payload.get("key", "")).strip_edges().is_empty()
+
+
+	func _create_preview(text: String) -> Control:
+		var preview := PanelContainer.new()
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color("1b2333")
+		style.border_color = Color("75644c")
+		style.set_border_width_all(1)
+		style.set_corner_radius_all(5)
+		style.set_content_margin_all(8)
+		preview.add_theme_stylebox_override("panel", style)
+		var label := Label.new()
+		label.text = text
+		label.custom_minimum_size.x = clampf(size.x, 120.0, 320.0)
+		preview.add_child(label)
+		return preview
+
+
 var _lobby_client: LobbyClient = null
 var _configured_client: LobbyClient = null
 var _decks_provider: Callable = Callable()
+var _pending_host_tournament_id: String = ""
 
 var _tournaments: Array[Dictionary] = []
 var _snapshot: Dictionary = {}
@@ -51,12 +127,12 @@ var _roster_column: VBoxContainer
 var _entrant_actions: VBoxContainer
 var _ladder_column: VBoxContainer
 var _roster: Label
-var _roster_list: ItemList
+var _roster_list: EntrantDragList
 var _remove_entrant_button: Button
 var _username_input: LineEdit
 var _add_user_button: Button
 var _ladder_search: LineEdit
-var _ladder_list: ItemList
+var _ladder_list: EntrantDragList
 var _ladder_status: Label
 var _previous_ladder_button: Button
 var _next_ladder_button: Button
@@ -96,7 +172,7 @@ var _seed_order_dirty := false
 var _start_button: Button = null
 var _pause_button: Button = null
 var _resume_button: Button = null
-var _retry_void_bot_matches_button: Button = null
+var _retry_void_matches_button: Button = null
 var _advance_button: Button = null
 var _cancel_button: Button = null
 var _expand_row: HBoxContainer
@@ -128,6 +204,7 @@ func configure(client: LobbyClient, decks_provider: Callable) -> void:
 		_disconnect_client_signals(_configured_client)
 	if not is_instance_valid(_configured_client) or _configured_client != client:
 		_ladder_best_of = 0
+		_pending_host_tournament_id = ""
 	_lobby_client = client
 	_configured_client = client
 	_decks_provider = decks_provider
@@ -370,16 +447,25 @@ func _build_entrants_page() -> void:
 	var roster_header := _add_row(_roster_column)
 	var roster_title := _make_label(roster_header, "Roster", true)
 	roster_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	roster_title.tooltip_text = "Drop ladder entrants here to add them."
 	_remove_entrant_button = _make_button(roster_header, "Remove", _on_remove_entrant_pressed)
 	_remove_entrant_button.tooltip_text = "Remove the selected entrant before the bracket starts."
 	_remove_entrant_button.hide()
 	_roster = _make_label(_roster_column, "", false)
-	_roster_list = ItemList.new()
+	_roster_list = EntrantDragList.new()
+	_roster_list.configure(self, false, true)
 	_roster_list.custom_minimum_size.y = 72
 	_roster_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_roster_list.mouse_default_cursor_shape = Control.CURSOR_ARROW
+	_roster_list.tooltip_text = "Drop ladder entrants here to add them to the tournament."
 	_roster_list.item_selected.connect(_on_roster_item_selected)
 	_roster_column.add_child(_roster_list)
+	# Let the whole roster column accept drops, not just the list's rows.
+	_roster_column.set_drag_forwarding(
+		Callable(),
+		Callable(_roster_list, "can_drop_data"),
+		Callable(_roster_list, "drop_data"),
+	)
 
 	_ladder_column = VBoxContainer.new()
 	_ladder_column.add_theme_constant_override("separation", 10)
@@ -390,6 +476,7 @@ func _build_entrants_page() -> void:
 	var ladder_header := _add_row(_ladder_column)
 	var ladder_title := _make_label(ladder_header, "Add from the ladder", true)
 	ladder_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ladder_title.tooltip_text = "Drag a ladder entry onto the Roster list to add it."
 	var ladder_filter := OptionButton.new()
 	ladder_filter.add_item("Bots")
 	ladder_filter.add_item("Players")
@@ -404,9 +491,12 @@ func _build_entrants_page() -> void:
 	search_row.add_child(_ladder_search)
 	_make_button(search_row, "Search", _on_ladder_search_pressed)
 
-	_ladder_list = ItemList.new()
+	_ladder_list = EntrantDragList.new()
+	_ladder_list.configure(self, true, false)
 	_ladder_list.custom_minimum_size.y = 86
 	_ladder_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_ladder_list.mouse_default_cursor_shape = Control.CURSOR_ARROW
+	_ladder_list.tooltip_text = "Drag an entry onto the Roster list to add it."
 	_ladder_list.item_selected.connect(_on_ladder_item_selected)
 	_ladder_column.add_child(_ladder_list)
 	_ladder_status = _make_label(_ladder_column, "", false)
@@ -452,9 +542,9 @@ func _build_run_page(parent: VBoxContainer) -> void:
 	_resume_button = _make_button(status_row_two, "Resume", _on_resume_pressed)
 	_advance_button = _make_button(status_row_two, "Advance Round", _on_advance_pressed)
 	_cancel_button = _make_button(status_row_two, "Cancel Tournament", _on_cancel_pressed)
-	_retry_void_bot_matches_button = _make_button(parent, "Retry Void Bot Matches", _admin_status_action.bind("retry_void_bot_matches"))
-	_retry_void_bot_matches_button.tooltip_text = "Requeue eligible bot matches and resume the current round."
-	_retry_void_bot_matches_button.hide()
+	_retry_void_matches_button = _make_button(parent, "Retry Void Matches", _on_retry_void_matches_pressed)
+	_retry_void_matches_button.tooltip_text = "Requeue eligible void matches and resume the current round."
+	_retry_void_matches_button.hide()
 
 	_expand_row = _add_row(parent)
 	_capacity_label = _make_label(_expand_row, "", false)
@@ -580,6 +670,7 @@ func _on_tournament_selected(index: int) -> void:
 	if tournament_id.is_empty():
 		return
 	_selected_tournament_id = tournament_id
+	_pending_host_tournament_id = ""
 	_snapshot.clear()
 	_lobby_client.request_tournament(tournament_id)
 	_refresh_player_controls()
@@ -615,6 +706,24 @@ func _on_tournament_snapshot_received(snapshot: Dictionary) -> void:
 	_rebuild_roster()
 	_refresh_admin_controls()
 	_maybe_request_ladder()
+	if incoming_id == _pending_host_tournament_id:
+		_pending_host_tournament_id = ""
+		if _has_queued_bot_pairing():
+			volunteer_work_requested.emit()
+
+
+func _has_queued_bot_pairing() -> bool:
+	if _snapshot.get("status") != TournamentScript.STATUS_LIVE:
+		return false
+	var bot_ids: Dictionary = {}
+	for entrant: Dictionary in _snapshot.get("entrants", []):
+		if entrant.get("kind") == "bot":
+			bot_ids[entrant.get("entrant_id", "")] = true
+	for pairing: Dictionary in _snapshot.get("matches", []):
+		if pairing.get("state") == TournamentScript.MATCH_ROOM_OPEN and pairing.get("round") == _snapshot.get("round") \
+				and bot_ids.has(pairing.get("a_entrant_id")) and bot_ids.has(pairing.get("b_entrant_id")):
+			return true
+	return false
 
 
 func _on_tournament_result_received(success: bool, message: String, tournament_id: String, action: String) -> void:
@@ -627,6 +736,10 @@ func _on_tournament_result_received(success: bool, message: String, tournament_i
 		_username_input.clear()
 	if action == "seed" and tournament_id == _selected_tournament_id:
 		_seed_order_dirty = false
+	if tournament_id == _selected_tournament_id and action in [
+		"start", "resume", "retry_void_matches", "retry_void_bot_matches", "advance_round",
+	]:
+		_pending_host_tournament_id = tournament_id
 	_refresh_all()
 
 
@@ -873,6 +986,13 @@ func _seed_entry_before(a: Dictionary, b: Dictionary) -> bool:
 		if a_seed == 0 or b_seed == 0:
 			return a_seed > 0
 		return a_seed < b_seed
+	# Unseeded entrants default to the lobby's ladder order, so the admin can
+	# save the rank seeding unchanged.
+	if a_seed == 0 and b_seed == 0:
+		var a_rating := float(a.get("rating", 0.0))
+		var b_rating := float(b.get("rating", 0.0))
+		if a_rating != b_rating:
+			return a_rating > b_rating
 	return str(a.get("player_name", "")).nocasecmp_to(str(b.get("player_name", ""))) < 0
 
 
@@ -1094,8 +1214,10 @@ func _refresh_admin_controls() -> void:
 		_pause_button.disabled = status != "live"
 	if _resume_button != null:
 		_resume_button.disabled = status != "paused"
-	if _retry_void_bot_matches_button != null:
-		_retry_void_bot_matches_button.visible = int(_snapshot.get("retryable_void_bot_matches", 0)) > 0
+	if _retry_void_matches_button != null:
+		var retry_count := int(_snapshot.get("retryable_void_matches", _snapshot.get("retryable_void_bot_matches", 0)))
+		_retry_void_matches_button.visible = retry_count > 0
+		_retry_void_matches_button.text = "Retry Void Matches" if _snapshot.has("retryable_void_matches") else "Retry Void Bot Matches"
 	if _advance_button != null:
 		_advance_button.disabled = status != "live"
 	if _cancel_button != null:
@@ -1175,15 +1297,36 @@ func _refresh_entrant_buttons() -> void:
 	_next_ladder_button.disabled = not format_matches or _ladder_loading or _ladder_page >= _ladder_last_page
 	_add_ladder_entrant_button.disabled = true
 	var selected := _ladder_list.get_selected_items()
-	if not _can_add_entrants or not format_matches or _ladder_loading or selected.is_empty():
+	if selected.is_empty():
 		return
+	_add_ladder_entrant_button.disabled = not _can_add_ladder_key(str(_ladder_list.get_item_metadata(selected[0])))
+
+
+func _can_add_ladder_key(entrant_key: String) -> bool:
+	var key := entrant_key.strip_edges()
+	if key.is_empty() or _selected_tournament_id.is_empty():
+		return false
+	if not _can_add_entrants or not is_instance_valid(_lobby_client) or not _lobby_client.is_authenticated():
+		return false
+	var format_matches := _ladder_best_of == int(_snapshot.get("best_of", 0)) and not _snapshot.is_empty()
+	if not format_matches or _ladder_loading:
+		return false
 	if _ladder_filter == LobbyProtocolScript.LADDER_FILTER_BOTS:
-		var list_id := str(_ladder_list.get_item_metadata(selected[0]))
 		for entrant in _snapshot.get("entrants", []):
 			var bot: Dictionary = entrant.get("bot", {})
-			if str(bot.get("list_id", "")) == list_id:
-				return
-	_add_ladder_entrant_button.disabled = false
+			if str(bot.get("list_id", "")) == key:
+				return false
+	return true
+
+
+func _add_ladder_key(entrant_key: String) -> void:
+	var key := entrant_key.strip_edges()
+	if key.is_empty() or not _can_add_ladder_key(key) or not _require_client():
+		return
+	if _ladder_filter == LobbyProtocolScript.LADDER_FILTER_BOTS:
+		_lobby_client.admin_add_tournament_bot(_selected_tournament_id, 1, "", key)
+	else:
+		_lobby_client.admin_add_tournament_user(_selected_tournament_id, key)
 
 
 func _selected_roster_entrant_id() -> String:
@@ -1296,14 +1439,12 @@ func _on_ladder_item_selected(_index: int) -> void:
 
 
 func _on_add_ladder_entrant_pressed() -> void:
-	if _add_ladder_entrant_button.disabled or not _require_client():
+	if _add_ladder_entrant_button.disabled:
 		return
-	var index := _ladder_list.get_selected_items()[0]
-	var entrant_key := str(_ladder_list.get_item_metadata(index))
-	if _ladder_filter == LobbyProtocolScript.LADDER_FILTER_BOTS:
-		_lobby_client.admin_add_tournament_bot(_selected_tournament_id, 1, "", entrant_key)
-	else:
-		_lobby_client.admin_add_tournament_user(_selected_tournament_id, entrant_key)
+	var selected := _ladder_list.get_selected_items()
+	if selected.is_empty():
+		return
+	_add_ladder_key(str(_ladder_list.get_item_metadata(selected[0])))
 
 
 func _on_username_changed(_username: String) -> void:
@@ -1413,6 +1554,10 @@ func _on_pause_pressed() -> void:
 
 func _on_resume_pressed() -> void:
 	_admin_status_action("resume")
+
+
+func _on_retry_void_matches_pressed() -> void:
+	_admin_status_action("retry_void_matches" if _snapshot.has("retryable_void_matches") else "retry_void_bot_matches")
 
 
 func _on_cancel_pressed() -> void:

@@ -44,6 +44,7 @@ class VolunteerLobbyClient extends LobbyClient:
 	var started: Array[String] = []
 	var submitted: Array[Dictionary] = []
 	var cancelled: Array[String] = []
+	var tournament_work_requested := false
 
 	func _ready() -> void:
 		pass
@@ -59,9 +60,9 @@ class VolunteerLobbyClient extends LobbyClient:
 		_below_top_50: bool = false,
 		_god_name: String = "",
 		_new_bots_only: bool = false,
-		_tournament_only: bool = false
+		tournament_only: bool = false
 	) -> void:
-		pass
+		tournament_work_requested = tournament_only
 
 	func report_bot_work_started(job_id: String, _turn_count: int = 0) -> void:
 		started.append(job_id)
@@ -178,6 +179,33 @@ func _check_volunteer_matches(decks: Array[Dictionary], failures: PackedStringAr
 	menu.add_child(lobby_client)
 	menu.lobby_client = lobby_client
 	get_root().add_child(scene)
+	menu._build_tournament_screen()
+	menu.multiplayer_container.hide()
+	menu.tournament_container.show()
+	lobby_client.can_run_tournaments = true
+	var tournament := Tournament.new()
+	tournament.id = "volunteer_smoke_bracket"
+	tournament.status = Tournament.STATUS_LIVE
+	tournament.round = 1
+	tournament.bracket_size = 2
+	tournament.entrants.assign([
+		{"entrant_id": "bot_a", "kind": "bot", "player_name": "Bot A", "seed": 1},
+		{"entrant_id": "bot_b", "kind": "bot", "player_name": "Bot B", "seed": 2},
+	])
+	tournament.matches.assign([{
+		"key": "r1m1", "round": 1, "slot": 1, "state": Tournament.MATCH_ROOM_OPEN,
+		"a_entrant_id": "bot_a", "b_entrant_id": "bot_b",
+	}])
+	lobby_client.tournament_snapshot_received.emit(tournament.to_snapshot())
+	if menu._bot_match_hosting_enabled:
+		failures.append("Viewing a tournament enabled volunteer hosting without a bracket action.")
+	lobby_client.tournament_result_received.emit(true, "Requeued.", tournament.id, "retry_void_bot_matches")
+	lobby_client.tournament_snapshot_received.emit(tournament.to_snapshot())
+	await create_timer(2.25).timeout
+	if not lobby_client.tournament_work_requested or not menu.tournament_container.visible \
+			or menu.multiplayer_container.visible or not menu._tournament_bot_hosting_status.visible:
+		failures.append("Retrying a bot pairing did not request tournament work directly from the bracket.")
+	menu._on_stop_hosting_bot_matches_pressed()
 	_match_ids.assign(["volunteer_smoke_%d_a" % OS.get_process_id(), "volunteer_smoke_%d_b" % OS.get_process_id()])
 	for match_id in _match_ids:
 		menu._request_local_bot_match(false)
@@ -196,6 +224,9 @@ func _check_volunteer_matches(decks: Array[Dictionary], failures: PackedStringAr
 			menu._bot_match_hosting_enabled = false
 			if menu.observed_room != "WATCH1":
 				failures.append("The watch request did not reach the lobby flow.")
+			if not menu.tournament_container.visible or menu.multiplayer_container.visible:
+				failures.append("The watch request moved the spectator out of the tournament screen.")
+			menu._on_tournament_back_pressed()
 			menu._on_multiplayer_back_pressed()
 			menu._suspend_lobby_for_practice()
 			if menu.lobby_client != lobby_client or menu._get_local_bot_match_count() != MATCH_COUNT \

@@ -975,6 +975,7 @@ const HAND_OVERLAY_Z_INDEX := HOVER_PREVIEW_Z_INDEX + 5
 const BOARD_DRAG_FOLLOWERS_TARGET_HIGHLIGHT_Z_INDEX := TRANSIENT_UI_Z_INDEX - 24
 const BOARD_DRAG_TARGET_OVERLAP_RATIO := 0.08
 const HAND_DRAG_TARGET_OVERLAP_RATIO := 0.18
+const HAND_DRAG_RETURN_MARGIN := 12.0
 const FOLLOWER_CASUALTY_BASELINE := 100
 const FOLLOWER_CASUALTY_MAX_RECORDS := 99
 const FOLLOWER_CASUALTY_ENTER_SECONDS := 0.82
@@ -3189,10 +3190,25 @@ func _position_devour_cancel_prompt() -> void:
 	var viewport_size := get_viewport_rect().size
 	_devour_cancel_prompt.global_position = (viewport_size - prompt_size) * 0.5
 
+func _is_hand_drag_return_position(global_pos: Vector2) -> bool:
+	if not is_instance_valid(_fan_container):
+		return false
+	var fan_pos := _fan_container.get_global_transform().affine_inverse() * global_pos
+	for hand_vc in _hand_visual_cards:
+		var vc := _get_valid_visual_card(hand_vc)
+		if vc == null:
+			continue
+		# A dragged card can be temporarily reparented, but retains its fan-local transform.
+		var card_pos := vc.get_transform().affine_inverse() * fan_pos
+		if Rect2(Vector2.ZERO, vc.size).grow(HAND_DRAG_RETURN_MARGIN).has_point(card_pos):
+			return true
+	return false
+
 func _get_hand_drag_target_zone_ui(vc: VisualCard) -> BoardZoneUI:
 	if not vc.is_drag_targeting() or game_manager == null or _game_finished \
 			or _has_active_modal_prompt() \
-			or _should_prepare_magical_card_on_drop(vc.card_data):
+			or _should_prepare_magical_card_on_drop(vc.card_data) \
+			or _is_hand_drag_return_position(get_global_mouse_position()):
 		return null
 	var drag_rect := vc.get_drag_preview_global_rect()
 	var drag_area := maxf(1.0, drag_rect.get_area())
@@ -4611,19 +4627,10 @@ func _process(delta: float) -> void:
 	_capture_action_log_message()
 	_update_hand_hover_preview()
 	_update_hand_context_menu_dismissal()
-	_sync_board_creature_drag_preview_from_input_state()
 	_sync_tez_titlacauan_cursor_overlay()
 	if not _game_finished:
 		_sync_follower_casualty_overlay()
 	_update_follower_count_hover()
-
-func _sync_board_creature_drag_preview_from_input_state() -> void:
-	if not _bdrag_active:
-		return
-	if Input.is_key_pressed(KEY_S):
-		_bdrag_set_preview_mode(true, true)
-	elif Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
-		_bdrag_set_preview_mode(true, false)
 
 func _now_msec() -> int:
 	return Time.get_ticks_msec()
@@ -6625,6 +6632,9 @@ func start_game(
 	
 	_clear_god_dialogue_bubbles()
 	_last_god_dialogue_msec_by_player.clear()
+	# Finish yielding for launch before opening the transport. A fast rejoin
+	# can deliver its snapshot as soon as the server approves the seat.
+	await get_tree().process_frame
 	game_manager = GameManager.new()
 	match_manager = MatchManager.new(game_manager)
 	prompt_router = PromptRouterScript.new(game_manager)
@@ -6653,7 +6663,6 @@ func start_game(
 	print("MatchManager initialized: ", match_manager)
 	_connect_match_manager_ui_signals()
 
-	await get_tree().process_frame
 	var default_match_setup = DefaultMatchSetupScript.new()
 	var match_players: Dictionary = _build_initial_match_players(default_match_setup, server_match_session, match_info)
 	player1 = match_players.get("player1", null)
@@ -6688,7 +6697,6 @@ func start_game(
 		get_tree().create_timer(INITIAL_MATCH_STATE_TIMEOUT_SECONDS).timeout.connect(
 			_on_initial_match_state_timeout.bind(sync_generation), CONNECT_ONE_SHOT
 		)
-		_sync_priority_preferences_to_match(true)
 		_set_action_label_text("Joining match. Waiting for server state...")
 		update_ui()
 		_update_waiting_overlay()
@@ -11263,9 +11271,10 @@ func draw_hand() -> void:
 		var vc := VisualCard.new()
 		vc.set_hand_mode(true)
 		vc.set_tap_to_play(_uses_small_screen_play_controls())
-		vc.set_hand_drag_targeting_enabled(
+		vc.set_hand_drag_options(
 			(card.targets and (card is SpellCard or card is CharmCard)) or card is EquipmentCard,
-			Callable(self, "_get_hand_drag_drop_position")
+			_get_hand_drag_drop_position,
+			_is_hand_drag_return_position
 		)
 		var cost_lines := _get_hand_render_entry_cost_lines(entry)
 		vc.setup(
@@ -23391,6 +23400,7 @@ func _on_creature_drag_started(card: Card, from_zone: Zone) -> void:
 			break
 	_bdrag_preview_defensive = card.creature_mode == Card.CreatureMode.DEFENSIVE
 	_bdrag_preview_stealth = false
+	_bdrag_apply_held_stance_modifiers()
 
 func _try_start_summoned_creature_drag_during_linger(event: InputEvent) -> bool:
 	if not (event is InputEventMouseButton) or event.button_index != MOUSE_BUTTON_LEFT or not event.pressed:
@@ -23547,16 +23557,21 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton \
 			and event.button_index == MOUSE_BUTTON_RIGHT \
 			and event.pressed:
-		_bdrag_set_preview_mode(true, false)
+		_bdrag_toggle_stance_preview(false)
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey \
 			and event.pressed \
-			and not event.echo \
-			and event.keycode == KEY_S:
-		_bdrag_set_preview_mode(true, true)
-		get_viewport().set_input_as_handled()
-		return
+			and not event.echo:
+		var key_event := event as InputEventKey
+		if key_event.keycode == KEY_S or key_event.physical_keycode == KEY_S:
+			_bdrag_toggle_stance_preview(true)
+			get_viewport().set_input_as_handled()
+			return
+		if key_event.keycode == KEY_D or key_event.physical_keycode == KEY_D:
+			_bdrag_toggle_stance_preview(false)
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventMouseMotion:
 		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			_bdrag_cancel()
@@ -23581,22 +23596,11 @@ func _input(event: InputEvent) -> void:
 		# and resume hover/drag input for the next creature without an extra click.
 
 func _try_handle_hand_creature_drag_preview_modifier(event: InputEvent) -> bool:
-	var apply_defensive := false
-	var apply_stealth := false
-	if event is InputEventMouseButton:
-		var mouse_button_event := event as InputEventMouseButton
-		apply_defensive = mouse_button_event.pressed and mouse_button_event.button_index == MOUSE_BUTTON_RIGHT
-	elif event is InputEventKey:
-		var key_event := event as InputEventKey
-		apply_stealth = key_event.pressed and not key_event.echo and key_event.keycode == KEY_S
-	if not apply_defensive and not apply_stealth:
-		return false
 	for hand_vc in _hand_visual_cards:
 		var vc := _get_valid_visual_card(hand_vc)
 		if vc == null or not is_instance_valid(vc):
 			continue
-		var handled := vc.apply_creature_drag_stealth_preview() if apply_stealth else vc.apply_creature_drag_defensive_preview()
-		if handled:
+		if vc.handle_creature_drag_stance_input(event):
 			get_viewport().set_input_as_handled()
 			return true
 	return false
@@ -23810,6 +23814,26 @@ func _bdrag_set_preview_mode(defensive: bool, stealth: bool) -> void:
 		_bdrag_visual.queue_free()
 		_bdrag_visual = null
 		_bdrag_start_visual()
+
+func _bdrag_toggle_stance_preview(stealth: bool) -> void:
+	if not _bdrag_active:
+		return
+	if stealth:
+		if _bdrag_preview_stealth:
+			_bdrag_set_preview_mode(false, false)
+		else:
+			_bdrag_set_preview_mode(true, true)
+		return
+	if _bdrag_preview_defensive and not _bdrag_preview_stealth:
+		_bdrag_set_preview_mode(false, false)
+	else:
+		_bdrag_set_preview_mode(true, false)
+
+func _bdrag_apply_held_stance_modifiers() -> void:
+	if Input.is_key_pressed(KEY_S):
+		_bdrag_set_preview_mode(true, true)
+	elif Input.is_key_pressed(KEY_D) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+		_bdrag_set_preview_mode(true, false)
 
 func _bdrag_start_visual() -> void:
 	if _bdrag_card == null or _bdrag_from_zone == null:
@@ -31441,6 +31465,7 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 		"match_join_ok":
 			_current_match_info.merge(data, true)
 			_refresh_forfeit_match_button_visibility()
+			_sync_priority_preferences_to_match(true)
 			_set_action_label_text("Match authenticated. Waiting for state sync...")
 			update_ui()
 			_update_waiting_overlay()
@@ -31600,6 +31625,13 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 			update_ui()
 		"reinforcement_phase":
 			_show_reinforcement_phase(data)
+			# When rejoining between games, this is the playable state for
+			# the seat. The server sends the board when the next game starts.
+			if _match_launch_loading:
+				_awaiting_initial_full_state = false
+				_match_launch_loading = false
+				_update_waiting_overlay()
+				match_loading_finished.emit()
 		"reinforcement_submission_accepted":
 			_current_match_info["selected_deck_cards"] = _reinforcement_main_cards.duplicate(true)
 			_current_match_info["selected_deck_reinforcements"] = _reinforcement_side_cards.duplicate(true)
@@ -32586,6 +32618,7 @@ func _on_initial_match_state_timeout(generation: int) -> void:
 	var reason := "The match server connected but did not send a playable game state."
 	if _is_observer_mode:
 		reason = "Could not load the live match. The host may be unreachable or the match may have ended."
+	push_warning("Match %s load timed out: %s" % [str(_current_match_info.get("match_id", "")), reason])
 	_awaiting_initial_full_state = false
 	_set_action_label_text(reason)
 	update_ui()

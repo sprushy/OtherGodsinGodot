@@ -37,8 +37,10 @@ var _drag_rot_tween: Tween = null
 var _drag_ghost_pivot: Vector2 = Vector2.ZERO
 var _drag_target_rotation: float = 0.0
 var _drag_stealth: bool = false
+var _last_creature_drag_stance_event_id: int = -1
 var _hand_drag_targeting_enabled: bool = false
 var _hand_drag_drop_position_resolver: Callable
+var _hand_drag_return_check: Callable
 var _drag_hand_placeholder: bool = false
 var _drag_hand_modulate: Color = Color.WHITE
 const _DRAG_PREPARE_OVERLAY_NAME := "DragPrepareOverlay"
@@ -935,9 +937,10 @@ func proxy_mouse_button_press(button_index: MouseButton, global_mouse_pos: Vecto
 func is_hand_interacting() -> bool:
 	return _picked_up or _dragging
 
-func set_hand_drag_targeting_enabled(enabled: bool, drop_position_resolver: Callable = Callable()) -> void:
-	_hand_drag_targeting_enabled = enabled
+func set_hand_drag_options(targeting_enabled: bool, drop_position_resolver: Callable, return_check: Callable) -> void:
+	_hand_drag_targeting_enabled = targeting_enabled
 	_hand_drag_drop_position_resolver = drop_position_resolver
+	_hand_drag_return_check = return_check
 
 func is_drag_targeting() -> bool:
 	return _dragging and _hand_drag_targeting_enabled and not _drag_stealth
@@ -1092,27 +1095,59 @@ func _toggle_rotation() -> void:
 	_refresh_defense_shield_overlay()
 	_refresh_dynamic_labels()
 
+func _set_creature_drag_stance(stealth: bool, defensive: bool) -> void:
+	_drag_stealth = stealth
+	if defensive != is_rotated:
+		_toggle_rotation()
+	_refresh_drag_summon_preview()
+
 func apply_creature_drag_defensive_preview() -> bool:
 	if card_data == null or card_data.card_type != Card.CardType.CREATURE or not _dragging:
 		return false
 	if is_rotated and not _drag_stealth:
-		return true
-	_drag_stealth = false
-	if not is_rotated:
-		_toggle_rotation()
-	_refresh_drag_summon_preview()
+		_set_creature_drag_stance(false, false)
+	else:
+		_set_creature_drag_stance(false, true)
 	return true
 
 func apply_creature_drag_stealth_preview() -> bool:
 	if card_data == null or card_data.card_type != Card.CardType.CREATURE or not _dragging:
 		return false
 	if is_rotated and _drag_stealth:
-		return true
-	_drag_stealth = true
-	if not is_rotated:
-		_toggle_rotation()
-	_refresh_drag_summon_preview()
+		_set_creature_drag_stance(false, false)
+	else:
+		_set_creature_drag_stance(true, true)
 	return true
+
+func handle_creature_drag_stance_input(event: InputEvent) -> bool:
+	if card_data == null or card_data.card_type != Card.CardType.CREATURE or not _dragging:
+		return false
+	var event_id := event.get_instance_id()
+	if event_id == _last_creature_drag_stance_event_id:
+		return false
+	var handled := false
+	if event is InputEventMouseButton:
+		var mouse_event := event as InputEventMouseButton
+		if mouse_event.pressed and mouse_event.button_index == MOUSE_BUTTON_RIGHT:
+			handled = apply_creature_drag_defensive_preview()
+	elif event is InputEventKey:
+		var key_event := event as InputEventKey
+		if key_event.pressed and not key_event.echo:
+			if key_event.keycode == KEY_S or key_event.physical_keycode == KEY_S:
+				handled = apply_creature_drag_stealth_preview()
+			elif key_event.keycode == KEY_D or key_event.physical_keycode == KEY_D:
+				handled = apply_creature_drag_defensive_preview()
+	if handled:
+		_last_creature_drag_stance_event_id = event_id
+	return handled
+
+func _apply_held_creature_drag_stance() -> void:
+	if card_data == null or card_data.card_type != Card.CardType.CREATURE or not _dragging:
+		return
+	if Input.is_key_pressed(KEY_S):
+		_set_creature_drag_stance(true, true)
+	elif Input.is_key_pressed(KEY_D) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+		_set_creature_drag_stance(false, true)
 
 func _build_rotation_ghost(from_angle: float) -> Control:
 	var floating_parent := _get_floating_parent()
@@ -1182,17 +1217,18 @@ func _input(event: InputEvent) -> void:
 				_drag_stealth = not _drag_stealth
 				_set_drag_prepare_preview(_drag_stealth)
 				_refresh_drag_stats_preview()
-			elif card_data.card_type == Card.CardType.CREATURE:
-				apply_creature_drag_defensive_preview()
+			else:
+				handle_creature_drag_stance_input(event)
 			get_viewport().set_input_as_handled()
 	elif event is InputEventKey and event.pressed and not event.echo and _dragging:
-		if event.keycode == KEY_S and _can_toggle_drag_prepare():
+		var key_event := event as InputEventKey
+		var is_s_key: bool = key_event.keycode == KEY_S or key_event.physical_keycode == KEY_S
+		if is_s_key and _can_toggle_drag_prepare():
 			_drag_stealth = not _drag_stealth
 			_set_drag_prepare_preview(_drag_stealth)
 			_refresh_drag_stats_preview()
 			get_viewport().set_input_as_handled()
-		elif event.keycode == KEY_S and card_data.card_type == Card.CardType.CREATURE:
-			apply_creature_drag_stealth_preview()
+		elif handle_creature_drag_stance_input(event):
 			get_viewport().set_input_as_handled()
 
 func _update_ghost_position() -> void:
@@ -1274,7 +1310,6 @@ func _get_floating_parent() -> Node:
 func _process(delta: float) -> void:
 	if not _dragging:
 		return
-	_sync_creature_drag_preview_from_input_state()
 	if not (_drag_ghost and is_instance_valid(_drag_ghost)):
 		return
 	# Advance rotation toward target in the same tick as the position update so
@@ -1289,14 +1324,6 @@ func _process(delta: float) -> void:
 	if rotation_changed:
 		_update_ghost_position()
 
-func _sync_creature_drag_preview_from_input_state() -> void:
-	if card_data == null or card_data.card_type != Card.CardType.CREATURE:
-		return
-	if Input.is_key_pressed(KEY_S):
-		apply_creature_drag_stealth_preview()
-	elif Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
-		apply_creature_drag_defensive_preview()
-
 func _start_drag() -> void:
 	_hide_hover_panel()
 	# Flush any in-flight hand-rotation ghost so _inner is fully visible and
@@ -1310,6 +1337,7 @@ func _start_drag() -> void:
 	if tree == null or floating_parent == null:
 		return
 	_dragging = true
+	_last_creature_drag_stance_event_id = -1
 	_drag_ghost = _build_drag_ghost()
 	if _drag_ghost == null or not is_instance_valid(_drag_ghost):
 		_dragging = false
@@ -1335,6 +1363,7 @@ func _start_drag() -> void:
 		_drag_ghost.move_to_front()
 		_recompact_drag_ghost()
 		call_deferred("_recompact_drag_ghost")
+		_apply_held_creature_drag_stance()
 		_update_ghost_position()
 
 func _build_drag_ghost() -> Control:
@@ -1432,6 +1461,9 @@ func _remove_drag_ghost_rules_text(node: Node) -> void:
 
 func _finish_drag() -> void:
 	var drop_pos := get_global_mouse_position()
+	if _hand_drag_return_check.is_valid() and _hand_drag_return_check.call(drop_pos):
+		_cancel_drag()
+		return
 	if is_drag_targeting() and _hand_drag_drop_position_resolver.is_valid():
 		drop_pos = _hand_drag_drop_position_resolver.call(self)
 	_dragging = false

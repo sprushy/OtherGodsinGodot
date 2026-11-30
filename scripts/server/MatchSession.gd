@@ -24,8 +24,8 @@ var player_session_ids: Array[String] = []
 var status: String = STATUS_STARTING
 var server_mode: String = SERVER_MODE_IN_PROCESS_HOST
 var is_ranked: bool = true
-## Server-authoritative tournament metadata. Tournament matches are unranked,
-## but the match server still records a result file when tournament_id is set.
+## Server-authoritative tournament metadata. Tournament matches are rated, so
+## the match server records a normal result file and the ladder applies it.
 var tournament_id: String = ""
 var tournament_match_key: String = ""
 var tournament_round_label: String = ""

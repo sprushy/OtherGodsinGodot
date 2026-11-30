@@ -253,8 +253,9 @@ func handle_status(peer_id: int, session: Dictionary, payload: Dictionary) -> vo
 		_send_action_result(peer_id, false, message, tournament.id, action)
 		return
 	_store(tournament)
-	var success_message := "Eligible void bot matches requeued." if action == "retry_void_bot_matches" \
-		else "Tournament %s." % action.replace("_", " ")
+	var success_message := "Tournament %s." % action.replace("_", " ")
+	if action in ["retry_void_matches", "retry_void_bot_matches"]:
+		success_message = "Eligible void matches requeued."
 	_send_action_result(peer_id, true, success_message, tournament.id, action)
 	broadcast_snapshot(tournament)
 	_send_tournament_list(peer_id, str(session.get("account_id", "")))
@@ -665,6 +666,9 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 				return "Registration is not open."
 			tournament.registration_closes_unix = int(Time.get_unix_time_from_system())
 			tournament.status = TournamentScript.STATUS_SEEDED
+			# Refresh ratings so the seeding page previews the current ladder
+			# order even before the admin saves or starts the bracket.
+			_apply_rating_seeds(tournament)
 		"seed":
 			if not tournament.can_edit_roster():
 				return "Seeding can only be changed before the bracket starts."
@@ -673,7 +677,7 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 			var seeds: Array = payload.get("seeds", []) if payload.get("seeds") is Array else []
 			if bool(payload.get("require_current_roster", false)) and not _seeds_cover_roster(tournament, seeds):
 				return "The roster changed. Refresh the bracket and review the seeding again."
-			var mode := str(payload.get("seed_mode", TournamentScript.SEED_MANUAL if not seeds.is_empty() else TournamentScript.SEED_RANDOM))
+			var mode := str(payload.get("seed_mode", TournamentScript.SEED_MANUAL if not seeds.is_empty() else TournamentScript.SEED_RANK))
 			if mode == TournamentScript.SEED_RANK:
 				_apply_rating_seeds(tournament)
 				tournament.seed_entrants(TournamentScript.SEED_RANK)
@@ -705,8 +709,8 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 				return "Only a paused tournament can be resumed."
 			tournament.status = TournamentScript.STATUS_LIVE
 			_open_round(tournament)
-		"retry_void_bot_matches":
-			return _retry_void_bot_matches(tournament, admin_account_id)
+		"retry_void_matches", "retry_void_bot_matches":
+			return _retry_void_matches(tournament, admin_account_id, action)
 		"cancel":
 			if tournament.status in [TournamentScript.STATUS_FINISHED, TournamentScript.STATUS_CANCELLED]:
 				return "This tournament is already closed."
@@ -746,28 +750,27 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 	return ""
 
 
-func _retry_void_bot_matches(tournament: Tournament, admin_account_id: String) -> String:
-	var retryable := tournament.get_retryable_void_bot_matches()
+func _retry_void_matches(tournament: Tournament, admin_account_id: String, action: String) -> String:
+	var retryable := tournament.get_retryable_void_matches(action == "retry_void_bot_matches")
 	if retryable.is_empty():
-		return "The current round has no void bot matches to retry."
+		return "The current round has no eligible void matches to retry."
 	var requeued_keys: Array[String] = []
 	for bracket_match in retryable:
-		var reopened := bracket_match.duplicate()
-		reopened["server_match_id"] = ""
-		reopened["score"] = {"a": 0, "b": 0}
-		reopened["note"] = ""
-		if not _prepare_pairing_room(tournament, reopened):
-			continue
-		bracket_match.merge(reopened, true)
+		pending_assignments.erase(str(bracket_match.get("lobby_room_id", "")))
+		_close_match_room(tournament, bracket_match)
+		bracket_match["state"] = TournamentScript.MATCH_PENDING
+		bracket_match["server_match_id"] = ""
+		bracket_match["score"] = {"a": 0, "b": 0}
+		bracket_match["note"] = ""
+		bracket_match["last_assignment_error"] = ""
+		bracket_match["deadline_unix"] = 0
 		var match_key := str(bracket_match["key"])
 		assignment_failures_by_key.erase("%s:%s" % [tournament.id, match_key])
-		_pending_append(str(bracket_match["lobby_room_id"]))
 		requeued_keys.append(match_key)
-	if requeued_keys.is_empty():
-		return "The lobby could not prepare any of the void bot matches."
 	tournament.status = TournamentScript.STATUS_LIVE
 	pending_advances.erase(tournament.id)
-	tournament.add_admin_log("retry_void_bot_matches", admin_account_id, {"match_keys": requeued_keys})
+	tournament.add_admin_log(action, admin_account_id, {"match_keys": requeued_keys})
+	_open_round(tournament)
 	return ""
 
 
@@ -853,14 +856,14 @@ func _prepare_pairing_room(tournament: Tournament, bracket_match: Dictionary) ->
 		guest_session = a_session
 	_leave_existing_room_if_open(host_session)
 	_leave_existing_room_if_open(guest_session)
-	var room = lobby._create_room_for_session(host_session, false, tournament.best_of)
+	var room = lobby._create_room_for_session(host_session, true, tournament.best_of)
 	if room == null:
 		return false
 	if not room.add_member(guest_session):
 		lobby._close_room(str(room.room_id))
 		return false
 	lobby.room_id_by_session[guest_session] = str(room.room_id)
-	room.is_ranked = false
+	room.is_ranked = true
 	room.best_of = tournament.best_of
 	room.tournament_id = tournament.id
 	room.tournament_match_key = str(bracket_match.get("key", ""))
@@ -1061,6 +1064,9 @@ func _tick_deadlines() -> void:
 				continue
 			var deadline := int(bracket_match.get("deadline_unix", 0))
 			if deadline <= 0 or now < deadline:
+				if state == TournamentScript.MATCH_WAITING and _prepare_pairing_room(tournament, bracket_match):
+					_pending_append(str(bracket_match.get("lobby_room_id", "")))
+					changed = true
 				continue
 			var a_id := str(bracket_match.get("a_entrant_id", ""))
 			var b_id := str(bracket_match.get("b_entrant_id", ""))
@@ -1258,10 +1264,23 @@ func _ranked_points_for_account(account_id: String, best_of: int) -> float:
 
 
 func _apply_rating_seeds(tournament: Tournament) -> void:
+	lobby._ensure_match_history_store()
+	lobby._refresh_ranked_bot_deck_pool()
+	var bot_pool = lobby._bot_pool(tournament.best_of)
 	for entrant in tournament.entrants:
 		var account_id := str(entrant.get("account_id", "")).strip_edges()
 		if not account_id.is_empty():
 			entrant["rating"] = _ranked_points_for_account(account_id, tournament.best_of)
+			continue
+		var deck: Dictionary = entrant.get("deck", {}) if entrant.get("deck", {}) is Dictionary else {}
+		var rating := float(deck.get("bot_stars", 0))
+		var bot_data: Dictionary = entrant.get("bot", {}) if entrant.get("bot", {}) is Dictionary else {}
+		var list_id := str(bot_data.get("list_id", "")).strip_edges()
+		if not list_id.is_empty() and bot_pool != null:
+			var details: Dictionary = bot_pool.get_deck_details(list_id, false)
+			if not details.is_empty():
+				rating = float(details.get("stars", 0))
+		entrant["rating"] = rating
 
 
 func _ensure_unique_seeds(tournament: Tournament) -> void:
@@ -1274,7 +1293,8 @@ func _ensure_unique_seeds(tournament: Tournament) -> void:
 			valid = false
 			break
 	if not valid:
-		tournament.seed_entrants(TournamentScript.SEED_RANDOM)
+		_apply_rating_seeds(tournament)
+		tournament.seed_entrants(TournamentScript.SEED_RANK)
 
 
 func _submission_is_valid(submission: Dictionary) -> bool:
@@ -1392,6 +1412,7 @@ func _build_bot_entrant(
 		"deck_source": "ladder_list" if not list_id.is_empty() else "fresh",
 		"batch_index": batch_index,
 	}
+	var entrant_deck := _bot_deck_to_entrant_deck(submission)
 	return {
 		"entrant_id": entrant_id,
 		"kind": "bot",
@@ -1400,8 +1421,8 @@ func _build_bot_entrant(
 		"player_name": display_name,
 		"status": TournamentScript.ENTRANT_REGISTERED,
 		"seed": 0,
-		"rating": 0.0,
-		"deck": _bot_deck_to_entrant_deck(submission),
+		"rating": float(entrant_deck.get("bot_stars", submission.get("stars", 0))),
+		"deck": entrant_deck,
 		"bot": bot_data,
 	}
 

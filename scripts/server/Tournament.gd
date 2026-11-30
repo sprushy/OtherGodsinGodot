@@ -233,6 +233,7 @@ func seed_entrants(mode: String = SEED_RANDOM, preferred_ids: Array = []) -> boo
 	elif mode == SEED_RANK:
 		for entrant in ordered:
 			entrant["_sort_key"] = -float(entrant.get("rating", 0.0))
+			entrant["_sort_name"] = str(entrant.get("player_name", entrant.get("entrant_id", ""))).to_lower()
 		ordered.sort_custom(_compare_sort_key)
 	else:
 		var rng := RandomNumberGenerator.new()
@@ -242,6 +243,7 @@ func seed_entrants(mode: String = SEED_RANDOM, preferred_ids: Array = []) -> boo
 		ordered.sort_custom(_compare_sort_key)
 	for entrant in ordered:
 		entrant.erase("_sort_key")
+		entrant.erase("_sort_name")
 	for index in range(ordered.size()):
 		var entrant_id := str(ordered[index].get("entrant_id", ""))
 		var entrant := find_entrant(entrant_id)
@@ -251,7 +253,27 @@ func seed_entrants(mode: String = SEED_RANDOM, preferred_ids: Array = []) -> boo
 
 
 static func _compare_sort_key(a: Dictionary, b: Dictionary) -> bool:
-	return float(a.get("_sort_key", 0.0)) < float(b.get("_sort_key", 0.0))
+	var a_key := float(a.get("_sort_key", 0.0))
+	var b_key := float(b.get("_sort_key", 0.0))
+	if a_key != b_key:
+		return a_key < b_key
+	return str(a.get("_sort_name", "")) < str(b.get("_sort_name", ""))
+
+
+## Standard single-elimination seed placement. The first half of the returned
+## order fills the top half of the bracket, so seed 1 is at the top of the upper
+## half and seed 2 is at the top of the lower half. The mirror construction also
+## gives the highest seeds the byes in a non-full bracket.
+static func standard_seed_order(bracket_size: int) -> Array[int]:
+	var order: Array[int] = [1]
+	while order.size() < bracket_size:
+		var next_order: Array[int] = []
+		var mirror_total := order.size() * 2 + 1
+		for seed_value in order:
+			next_order.append(seed_value)
+			next_order.append(mirror_total - seed_value)
+		order = next_order
+	return order
 
 
 func build_bracket() -> bool:
@@ -286,15 +308,7 @@ func build_bracket() -> bool:
 				"last_assignment_error": "",
 				"note": "",
 			})
-	var positions: Array[int] = []
-	var front := 1
-	var back := bracket_size
-	while front <= back:
-		positions.append(front)
-		front += 1
-		if front <= back:
-			positions.append(back)
-			back -= 1
+	var positions := standard_seed_order(bracket_size)
 	for entrant in entrants:
 		var seed_value := int(entrant.get("seed", 0))
 		var position_index := positions.find(seed_value)
@@ -305,7 +319,9 @@ func build_bracket() -> bool:
 			continue
 		var side := "a" if position_index % 2 == 0 else "b"
 		bracket_match[side + "_entrant_id"] = str(entrant.get("entrant_id", ""))
-	# Resolve every bye immediately, including byes created by an earlier bye.
+	# Resolve byes only after both feeding matches are settled. A later-round
+	# match can have one filled seat while the other feeder is still playing;
+	# treating that as a bye would advance the filled entrant prematurely.
 	for round_index in range(1, round_count + 1):
 		for bracket_match in get_round_matches(round_index):
 			var a_id := str(bracket_match.get("a_entrant_id", ""))
@@ -314,11 +330,27 @@ func build_bracket() -> bool:
 				continue
 			if not a_id.is_empty() and not b_id.is_empty():
 				continue
+			if not _feeders_resolved(bracket_match):
+				continue
 			var winner := a_id if not a_id.is_empty() else b_id
 			bracket_match["state"] = MATCH_DONE
 			bracket_match["winner_entrant_id"] = winner
 			bracket_match["note"] = "Bye"
 			_propagate_winner(bracket_match, winner)
+	return true
+
+
+func _feeders_resolved(bracket_match: Dictionary) -> bool:
+	var round_number := int(bracket_match.get("round", 0))
+	if round_number <= 1:
+		return true
+	var slot := int(bracket_match.get("slot", 0))
+	for feeder_slot in [slot * 2, slot * 2 + 1]:
+		var feeder := get_match("r%dm%d" % [round_number - 1, feeder_slot + 1])
+		if feeder.is_empty():
+			return false
+		if str(feeder.get("state", "")) not in [MATCH_DONE, MATCH_VOID]:
+			return false
 	return true
 
 
@@ -354,7 +386,7 @@ func has_void_matches(round_number: int) -> bool:
 	return false
 
 
-func get_retryable_void_bot_matches() -> Array[Dictionary]:
+func get_retryable_void_matches(bot_only: bool = false) -> Array[Dictionary]:
 	var retryable: Array[Dictionary] = []
 	if status not in [STATUS_LIVE, STATUS_PAUSED]:
 		return retryable
@@ -363,8 +395,11 @@ func get_retryable_void_bot_matches() -> Array[Dictionary]:
 			continue
 		var a := find_entrant(str(bracket_match.get("a_entrant_id", "")))
 		var b := find_entrant(str(bracket_match.get("b_entrant_id", "")))
-		if a.get("kind") == "bot" and b.get("kind") == "bot" \
-				and a.get("status") not in [ENTRANT_ELIMINATED, ENTRANT_DISQUALIFIED] \
+		if a.is_empty() or b.is_empty():
+			continue
+		if bot_only and (a.get("kind") != "bot" or b.get("kind") != "bot"):
+			continue
+		if a.get("status") not in [ENTRANT_ELIMINATED, ENTRANT_DISQUALIFIED] \
 				and b.get("status") not in [ENTRANT_ELIMINATED, ENTRANT_DISQUALIFIED]:
 			retryable.append(bracket_match)
 	return retryable
@@ -494,6 +529,7 @@ func to_snapshot(viewer_account_id: String = "", include_decks: bool = false, ra
 			"kind": str(entrant.get("kind", "human")),
 			"player_name": display_name_for_entrant(entrant_id),
 			"seed": int(entrant.get("seed", 0)),
+			"rating": float(entrant.get("rating", 0.0)),
 			"status": str(entrant.get("status", ENTRANT_REGISTERED)),
 			"bot": (entrant.get("bot", {}) as Dictionary).duplicate(true) if entrant.get("bot", {}) is Dictionary else {},
 		}
@@ -541,7 +577,8 @@ func to_snapshot(viewer_account_id: String = "", include_decks: bool = false, ra
 		"registration_open": is_registration_open(),
 		"round_deadline_seconds": round_deadline_seconds,
 		"round": round,
-		"retryable_void_bot_matches": get_retryable_void_bot_matches().size(),
+		"retryable_void_matches": get_retryable_void_matches().size(),
+		"retryable_void_bot_matches": get_retryable_void_matches(true).size(),
 		"entrant_count": entrants.size(),
 		"human_count": human_count(),
 		"bot_count": bot_count(),

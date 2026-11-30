@@ -783,9 +783,14 @@ static func _format_hidden_cost_amount(amount: int, singular: String, plural: St
 
 static func extract_card_keywords(card: Card) -> Array[String]:
 	var found: Array[String] = []
-	if card == null or card.ability_text == "":
+	if card == null:
 		return found
 	var seen: Dictionary = {}
+	if card.is_petrified():
+		found.append("Petrify")
+		seen["Petrify"] = true
+	if card.ability_text.is_empty():
+		return found
 	var regex := RegEx.new()
 	regex.compile("\\[b\\](.*?)\\[/b\\]")
 	for match in regex.search_all(BaseCard.mark_relationship_keywords(card.ability_text)):

@@ -174,6 +174,7 @@ var _tournament_smoke_volunteering_started: bool = false
 var _tournament_smoke_cancelled_volunteer_job: String = ""
 var _tournament_smoke_watch_requested: bool = false
 var _tournament_smoke_watch_verified: bool = false
+var _tournament_smoke_observer: LobbyClient = null
 var _tournament_driver = null
 var lobby_server: LobbyServer = null
 var lobby_client: LobbyClient = null
@@ -189,6 +190,7 @@ var _ladder_button: Button
 var _quarantined_bots_button: Button
 var _host_bot_match_button: Button
 var _host_tournament_bot_match_button: Button
+var _tournament_bot_hosting_status: Label
 var _host_bo3_bot_matches_button: Button
 var _host_top_50_bot_matches_button: Button
 var _host_below_top_50_bot_matches_button: Button
@@ -781,8 +783,13 @@ func _begin_match_loading(has_bot: bool = false, can_show_lobby: bool = false) -
 
 func _on_match_loading_lobby_pressed() -> void:
 	var game := _get_active_embedded_game()
-	if game_container.visible and game != null and bool(game.get("_is_observer_mode")):
-		_restore_lobby_after_match_connection_lost("Stopped observing.")
+	if game_container.visible and game != null and game.name == &"MockGame":
+		if bool(game.get("_is_observer_mode")):
+			_restore_lobby_after_match_connection_lost("Stopped observing.")
+		else:
+			var match_info: Dictionary = game.get("_current_match_info")
+			_remember_declined_active_match_rejoin(match_info)
+			_restore_lobby_after_match_connection_lost("Returned to the lobby. You can rejoin while your seat is available.")
 		return
 	_finish_match_loading()
 
@@ -2176,6 +2183,11 @@ func _build_tournament_screen() -> void:
 	_host_tournament_bot_match_button.pressed.connect(_on_host_bot_match_pressed.bind(false, true))
 	header.add_child(_host_tournament_bot_match_button)
 
+	_tournament_bot_hosting_status = Label.new()
+	_tournament_bot_hosting_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tournament_bot_hosting_status.hide()
+	content.add_child(_tournament_bot_hosting_status)
+
 	var notice := Label.new()
 	notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	notice.hide()
@@ -2183,6 +2195,7 @@ func _build_tournament_screen() -> void:
 	tournament_panel = TournamentPanelScript.new()
 	content.add_child(tournament_panel)
 	tournament_panel.observe_requested.connect(_on_observe_match_requested)
+	tournament_panel.volunteer_work_requested.connect(_on_tournament_volunteer_work_requested)
 	tournament_panel.notice_changed.connect(func(message: String) -> void:
 		notice.text = message
 		notice.visible = not message.is_empty()
@@ -3477,15 +3490,27 @@ func _on_host_bot_match_pressed(top_50: bool = false, tournament_only: bool = fa
 	):
 		_on_stop_hosting_bot_matches_pressed()
 		return
+	_configure_bot_match_hosting(top_50, tournament_only, tournament_only and _tournament_smoke_volunteering_started)
+	_request_continuous_bot_match()
+
+func _on_tournament_volunteer_work_requested() -> void:
+	if not _is_tournament_screen_active() or not _has_active_lobby_connection() or _get_local_bot_match_capacity() <= 0:
+		return
+	if not _bot_match_hosting_enabled:
+		_configure_bot_match_hosting(false, true, true)
+	# The bracket room is prepared before the assignment tick offers it to volunteers.
+	_schedule_continuous_bot_match_retry(2.0)
+	_update_host_bot_match_button()
+
+func _configure_bot_match_hosting(top_50: bool, tournament_only: bool, single_slot: bool) -> void:
 	_bot_match_hosting_enabled = true
-	_default_bot_hosting = tournament_only and _tournament_smoke_volunteering_started
+	_default_bot_hosting = single_slot
 	_tournament_bot_hosting = tournament_only
 	_top_50_bot_hosting = top_50
 	_below_top_50_bot_hosting = false
 	_bo3_bot_hosting = false
 	_god_bot_hosting = false
 	_new_bot_batch_hosting = false
-	_request_continuous_bot_match()
 
 func _on_host_below_top_50_bot_matches_pressed() -> void:
 	if not OS.is_debug_build() or lobby_client == null or not lobby_client.can_host_below_top_50_bot_matches:
@@ -3787,8 +3812,6 @@ func _start_selected_god_bot_match() -> void:
 	_request_continuous_bot_match()
 
 func _update_host_bot_match_button() -> void:
-	if not is_instance_valid(_host_bot_match_button):
-		return
 	var signed_in := lobby_client != null and lobby_client.is_authenticated()
 	var regular_hosting := _bot_match_hosting_enabled and not _default_bot_hosting \
 		and not _top_50_bot_hosting and not _below_top_50_bot_hosting and not _bo3_bot_hosting \
@@ -3799,11 +3822,27 @@ func _update_host_bot_match_button() -> void:
 	var capacity := _get_local_bot_match_capacity()
 	var local_match_count := _get_local_bot_match_count() + _pending_local_bot_match_requests.size()
 	var has_capacity := local_match_count < capacity
-	_host_bot_match_button.disabled = not signed_in or capacity <= 0 or (regular_hosting and not has_capacity)
+	if is_instance_valid(_host_bot_match_button):
+		_host_bot_match_button.disabled = not signed_in or capacity <= 0 or (regular_hosting and not has_capacity)
 	if is_instance_valid(_host_tournament_bot_match_button):
 		var tournament_hosting := _bot_match_hosting_enabled and _tournament_bot_hosting
 		_host_tournament_bot_match_button.text = "Stop Tournament Hosting" if tournament_hosting else "Host Tournament Matches"
 		_host_tournament_bot_match_button.disabled = not tournament_hosting and (not signed_in or capacity <= 0)
+	if is_instance_valid(_tournament_bot_hosting_status):
+		var tournament_matches := 0
+		for worker: Dictionary in _local_bot_match_workers.values():
+			var session := worker.get("session") as MatchSession
+			if session != null and not session.tournament_id.is_empty():
+				tournament_matches += 1
+		_tournament_bot_hosting_status.visible = tournament_matches > 0 or (signed_in and _bot_match_hosting_enabled)
+		if tournament_matches > 0:
+			_tournament_bot_hosting_status.text = "Hosting %d tournament match%s on this computer." % [
+				tournament_matches, "" if tournament_matches == 1 else "es",
+			]
+		elif _get_local_bot_match_count() > 0 and (_default_bot_hosting or not has_capacity):
+			_tournament_bot_hosting_status.text = "Waiting for a free hosting slot."
+		else:
+			_tournament_bot_hosting_status.text = "Waiting for queued tournament matches."
 	if is_instance_valid(_host_bo3_bot_matches_button):
 		_host_bo3_bot_matches_button.text = "Stop Bo3 Bot Hosting" if bo3_hosting else "Host Bo3 Bot Matches"
 		_host_bo3_bot_matches_button.disabled = not bo3_hosting and capacity <= 0
@@ -4025,7 +4064,7 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 		_write_smoke_trace("tournament_flow:volunteer_survived_navigation")
 		if not _tournament_smoke_watch_requested:
 			_tournament_smoke_watch_requested = true
-			call_deferred("_request_tournament_smoke_watch", session.match_id, str(job["room_id"]))
+			call_deferred("_request_tournament_smoke_watch", str(job["room_id"]))
 
 func _start_local_bot_match_worker(session: MatchSession) -> bool:
 	return _local_bot_match_supervisor.start_local_bot_match(session)
@@ -4905,6 +4944,8 @@ func _on_join_seek_requested(room_id: String, has_bot: bool = false) -> void:
 	_connect_to_browseable_lobby("Connecting to lobby...")
 
 func _on_observe_match_requested(room_id: String, has_bot: bool) -> void:
+	if not _observe_room_in_flight.is_empty():
+		return
 	for match_id in _local_bot_match_workers:
 		var worker: Dictionary = _local_bot_match_workers[match_id]
 		if not room_id.is_empty() and room_id == worker.get("tournament_room_id", ""):
@@ -4930,10 +4971,7 @@ func _on_observe_match_requested(room_id: String, has_bot: bool) -> void:
 	_pending_seek_switch_join_room_id = ""
 	_pending_local_lobby_launch_on_connect_failure = false
 	room_code_line_edit.text = room_id.strip_edges().to_upper()
-	multiplayer_container.visible = true
-	if _is_tournament_screen_active():
-		_reconcile_lobby_screen_for_menu()
-		_fit_main_menu_container_to_contents()
+	multiplayer_container.visible = not _is_tournament_screen_active()
 	if has_bot:
 		_begin_match_loading(true, true)
 	_connect_to_browseable_lobby("Connecting to live match...")
@@ -5137,7 +5175,7 @@ func _run_pending_multiplayer_action() -> void:
 		var observe_room_id := _pending_observe_room_id
 		_pending_observe_room_id = ""
 		_observe_room_in_flight = observe_room_id
-		status_label.text = "Observing match %s..." % observe_room_id
+		_set_lobby_connection_status("Observing match %s..." % observe_room_id)
 		lobby_client.observe_room(observe_room_id)
 		return
 	_queue_room_list_refresh()
@@ -11048,9 +11086,6 @@ func _release_local_bot_spectate_mapping() -> void:
 	HostReachabilityProbeScript.remove_mapping(port_to_release)
 
 func _on_remote_match_assigned(match_info: Dictionary) -> void:
-	if _tournament_smoke_active and bool(match_info.get("observer_mode", false)):
-		_verify_tournament_smoke_watch(match_info)
-		return
 	var is_manual_rejoin_assignment := _is_manual_rejoin_assignment(match_info)
 	if _match_launch_queued and not is_manual_rejoin_assignment:
 		# A multi-round tournament can assign this client a later round after
@@ -11228,9 +11263,8 @@ func _launch_assigned_match(
 		})
 	await get_node("GameContainer/MockGame").start_game(false, true, server_ip, match_port, match_info)
 	show_game()
-	if is_observing:
-		_match_loading_lobby_button.text = "Back to lobby"
-		_match_loading_lobby_button.show()
+	_match_loading_lobby_button.text = "Back to lobby"
+	_match_loading_lobby_button.show()
 	if _hunting_tactics_smoke_active:
 		await _drive_hunting_tactics_smoke(false)
 		return
@@ -11386,29 +11420,49 @@ func _get_hunting_tactics_local_player_index(mock_game) -> int:
 
 # --- Supervised tournament smoke ---------------------------------------------
 
-func _request_tournament_smoke_watch(match_id: String, room_id: String) -> void:
-	var deadline := Time.get_ticks_msec() + 30000
-	while not _local_bot_match_supervisor.is_match_ready_for_clients(match_id, false):
-		if Time.get_ticks_msec() >= deadline:
-			_fail_smoke_if_enabled("tournament_spectate_worker_not_ready")
-			return
-		await get_tree().create_timer(0.25).timeout
-	# Exercise the lobby's spectator route even though this client owns the worker.
-	lobby_client.observe_room(room_id)
-	await get_tree().create_timer(25.0).timeout
+func _connect_tournament_smoke_observer() -> void:
+	var scope := Node.new()
+	add_child(scope)
+	_tournament_smoke_observer = LobbyClientScript.new()
+	_tournament_smoke_observer.name = "LobbyPeer"
+	_tournament_smoke_observer.multiplayer_mount_path = scope.get_path()
+	scope.add_child(_tournament_smoke_observer)
+	_tournament_smoke_observer.match_assigned.connect(_verify_tournament_smoke_watch)
+	_tournament_smoke_observer.room_error.connect(func(message: String) -> void:
+		_fail_smoke_if_enabled("tournament_spectator_room_error:%s" % message)
+	)
+	_tournament_smoke_observer.connection_failed.connect(func(message: String) -> void:
+		_fail_smoke_if_enabled("tournament_spectator_connection_failed:%s" % message)
+	)
+	var name_tag := "SmokeWatch%d" % OS.get_process_id()
+	var err := _tournament_smoke_observer.connect_to_server(
+		"127.0.0.1", "%s@smoke.othergods.test" % name_tag.to_lower(), "", "",
+		_get_configured_lobby_port(), "", "register", "SmokeWatch123", name_tag
+	)
+	if err != OK:
+		_fail_smoke_if_enabled("tournament_spectator_connect_failed:%s" % error_string(err))
+
+func _request_tournament_smoke_watch(room_id: String) -> void:
+	if not _tournament_smoke_observer.is_authenticated():
+		await _tournament_smoke_observer.login_succeeded
+	_tournament_smoke_observer.observe_room(room_id)
+	await get_tree().create_timer(55.0).timeout
 	if not _tournament_smoke_watch_verified:
 		_fail_smoke_if_enabled("tournament_spectator_did_not_receive_live_state")
 
 func _verify_tournament_smoke_watch(match_info: Dictionary) -> void:
 	var match_id := str(match_info["match_id"])
 	var observer_id := str(match_info["observer_session_id"])
+	if observer_id != _tournament_smoke_observer.current_session_id or observer_id == lobby_client.current_session_id:
+		_fail_smoke_if_enabled("tournament_spectator_session_mismatch")
+		return
 	var relay_ip := _get_punch_reflector_host()
 	var relay_port := int(match_info.get("spectate_relay_port", 0))
 	if relay_port <= 0:
 		_fail_smoke_if_enabled("tournament_spectator_relay_missing")
 		return
 	var report_ready := func() -> bool:
-		lobby_client.submit_match_spectator_punch_ready(match_id, observer_id)
+		_tournament_smoke_observer.submit_match_spectator_punch_ready(match_id, observer_id)
 		return true
 	var route := await PunchReflectorScript.prime_spectator_socket(
 		get_tree(), str(match_info["server_ip"]), int(match_info["match_port"]), relay_ip, relay_port,
@@ -11475,6 +11529,8 @@ func _begin_tournament_smoke_flow() -> void:
 		return
 	_tournament_smoke_stage = "wait_deck"
 	_write_smoke_trace("tournament_flow:start")
+	if _tournament_smoke_multi_round:
+		_connect_tournament_smoke_observer()
 	_start_tournament_smoke_ticker()
 
 
@@ -11586,8 +11642,8 @@ func _validate_tournament_match_info(match_info: Dictionary) -> String:
 	var round_number := match_key.substr(1).split("m")[0].strip_edges()
 	if str(match_info.get("tournament_round_label", "")).strip_edges() != "Round %s" % round_number:
 		return "tournament_assignment_wrong_round"
-	if bool(match_info.get("is_ranked", true)):
-		return "tournament_assignment_was_ranked"
+	if not bool(match_info.get("is_ranked", true)):
+		return "tournament_assignment_was_unranked"
 	if str(match_info.get("server_mode", "")) != MatchSessionScript.SERVER_MODE_DEDICATED_HEADLESS:
 		return "tournament_assignment_not_dedicated"
 	if bool(match_info.get("is_match_host", false)) or bool(match_info.get("observer_mode", false)):
@@ -11746,9 +11802,9 @@ func _uses_dedicated_match_server(match_info: Dictionary) -> bool:
 func _on_lobby_room_error(message: String) -> void:
 	_finish_match_loading()
 	_write_smoke_trace("lobby_room_error %s" % message)
-	if not _observe_room_in_flight.is_empty() and message == LobbyProtocolScript.OBSERVE_ROOM_AUTH_ERROR:
-		var rejected_room_id := _observe_room_in_flight
-		_observe_room_in_flight = ""
+	var rejected_room_id := _observe_room_in_flight
+	_observe_room_in_flight = ""
+	if not rejected_room_id.is_empty() and message == LobbyProtocolScript.OBSERVE_ROOM_AUTH_ERROR:
 		if not _observe_auth_retry_used and lobby_client != null:
 			_observe_auth_retry_used = true
 			_pending_observe_room_id = rejected_room_id
@@ -11853,6 +11909,7 @@ func _on_lobby_connection_failed(message: String) -> void:
 func _on_lobby_disconnected() -> void:
 	_update_quarantined_bots_button()
 	_stop_local_bot_match_worker()
+	_observe_room_in_flight = ""
 	_finish_match_loading()
 	_close_rank_badge_picker()
 	_refresh_ranked_ladder()
@@ -11948,7 +12005,7 @@ func _restore_lobby_after_match_connection_lost(reason: String) -> void:
 	_match_punch_watch = {}
 	_pending_rematch_room_id = ""
 	_pending_rematch_ready_submitted = false
-	multiplayer_container.visible = true
+	multiplayer_container.visible = not _is_tournament_screen_active()
 	show_menu()
 	_match_launch_queued = false
 	# Unlike _return_to_menu, deliberately do NOT set _pending_leave_room_id or
@@ -11962,11 +12019,10 @@ func _restore_lobby_after_match_connection_lost(reason: String) -> void:
 	if db:
 		db.queue_free()
 	_refresh_server_version_overlay_visibility()
-	multiplayer_container.visible = true
 	var clean_reason := reason.strip_edges()
 	if clean_reason.is_empty():
 		clean_reason = "The match connection was lost."
-	status_label.text = clean_reason
+	_set_lobby_connection_status(clean_reason)
 	if was_observing:
 		_show_lobby_notice(clean_reason)
 	if lobby_client != null and lobby_client.is_authenticated():
@@ -12039,7 +12095,7 @@ func _return_to_menu() -> void:
 	_suppress_active_match_auto_resume_from_embedded_games()
 	_release_player_host_port_mapping()
 	_release_local_bot_spectate_mapping()
-	multiplayer_container.visible = return_to_multiplayer
+	multiplayer_container.visible = return_to_multiplayer and not _is_tournament_screen_active()
 	show_menu()
 	_match_launch_queued = false
 	_pending_leave_room_id = room_to_leave

@@ -80,13 +80,13 @@ function Test-TournamentLaunchConfig {
     if ([string]$config.tournament_id -ne $ExpectedTournamentId) {
         return "launch config tournament_id=$($config.tournament_id)"
     }
-    if ([string]$config.tournament_match_key -ne 'r1m1') {
+    if ([string]$config.tournament_match_key -notmatch '^r1m[1-9][0-9]*$') {
         return "launch config tournament_match_key=$($config.tournament_match_key)"
     }
     if ([string]$config.tournament_round_label -ne 'Round 1') {
         return "launch config tournament_round_label=$($config.tournament_round_label)"
     }
-    if ($config.is_ranked -ne $false) {
+    if ($config.is_ranked -ne $true) {
         return "launch config is_ranked=$($config.is_ranked)"
     }
     if ([string]$config.server_mode -ne 'dedicated_headless') {
@@ -156,8 +156,11 @@ function Test-TournamentResultFile {
     if ([string]$result.tournament_match_key -ne $ExpectedMatchKey) {
         return "authoritative result tournament_match_key=$($result.tournament_match_key)"
     }
-    if ($result.advances_rank -ne $false) {
-        return "authoritative result advances_rank=$($result.advances_rank)"
+    # Rated tournament games advance the human ladder unless both seats are
+    # bots, where only the bot ladder moves.
+    $expectedAdvancesRank = -not $ExpectBotSelfPlay
+    if ($result.advances_rank -ne $expectedAdvancesRank) {
+        return "authoritative result advances_rank=$($result.advances_rank) expected=$expectedAdvancesRank"
     }
     if ([string]$result.server_mode -ne $ExpectedServerMode) {
         return "authoritative result server_mode=$($result.server_mode) expected=$ExpectedServerMode"

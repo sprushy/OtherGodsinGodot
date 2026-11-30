@@ -554,6 +554,8 @@ func broadcast_event(event_type: String, data: Dictionary) -> void:
 	var rejection_reason := get_game_event_payload_rejection_reason(event_type, data)
 	if not rejection_reason.is_empty():
 		_trace("rejected incoming game event payload %s: %s" % [event_type, rejection_reason])
+		if event_type == "full_state":
+			push_warning("Match transport rejected an incoming state snapshot: %s" % rejection_reason)
 		return
 	game_event_received.emit(event_type, data)
 
@@ -582,6 +584,8 @@ func broadcast_event_to_peer(target_peer_id: int, event_type: String, data: Dict
 	var rejection_reason := get_game_event_payload_rejection_reason(event_type, data)
 	if not rejection_reason.is_empty():
 		_trace("rejected outgoing game event payload %s to peer %d: %s" % [event_type, target_peer_id, rejection_reason])
+		if event_type == "full_state":
+			push_warning("Match transport rejected an outgoing state snapshot: %s" % rejection_reason)
 		return
 	if target_peer_id == 1:
 		game_event_received.emit(event_type, data)

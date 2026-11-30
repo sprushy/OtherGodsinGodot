@@ -15,7 +15,6 @@ bot, or bot vs bot.
 Non-goals for the first version:
 
 - no prize/economy payouts
-- no ranked ladder impact
 - no Swiss or double elimination (single elimination only)
 - no custom bot brains or per-entrant difficulty settings
 - no automated scheduling across days
@@ -209,10 +208,9 @@ Edits to existing files:
    - `create_match(..., tournament_context: Dictionary = {})` stores the context
      on the session before launching (launch config carries it)
 5. `scripts/server/HeadlessMatchServer.gd`
-   - `_record_match_result`: allow recording when the session has a
-     `tournament_id` even though `is_ranked` is false, so the bracket can read
-     the authoritative winner. `advances_rank` stays false because
-     `_is_ranked_ladder_match` checks `is_ranked`, so no ladder points move.
+   - `_record_match_result`: tournament sessions are rated, so a finished
+     tournament game writes a normal result file. `advances_rank` is true for
+     human-involving pairings and bot-vs-bot pairings both move the bot ladder.
 6. `scripts/server/MatchHistoryStore.gd`
    - add a public `get_match_entry(match_id)` that ensures the store and the
      dedicated result files are loaded, then returns the entry. The tournament
@@ -263,8 +261,8 @@ Bot-vs-bot pairings wait in `_pending_tournament_bot_rooms` until a signed-in
 client asks for `REQUEST_BOT_WORK` with `tournament_only`; that volunteer runs
 the game locally and submits `SUBMIT_BOT_WORK_RESULT`. The lobby rebuilds the
 `MatchSession` with the original bot lobby session ids and writes the result
-with `server_mode = local_bot_host`, keeping it unranked. A stalled worker is
-released and the pairing is offered again.
+with `server_mode = local_bot_host`, rated like any other tournament game. A
+stalled worker is released and the pairing is offered again.
 
 ### Bot cleanup and restart
 
@@ -292,11 +290,15 @@ released and the pairing is offered again.
 
 ### Seed and start
 
-- `seed`: order entrants by `random`, by ranked points
-  (`MatchHistoryStore.get_current_ranked_progress`), or by an explicit list.
-- Bracket size is the next power of two >= entrant count (capped at `size`),
-  standard seeding (1 vs N, 2 vs N-1, ...). Empty slots become byes for the top
-  seeds and are resolved immediately.
+- `seed`: order entrants by ranked points by default
+  (`MatchHistoryStore.get_current_ranked_progress` for humans, bot-pool stars
+  for bots), by `random`, or by an explicit list.
+- Bracket size is the next power of two >= entrant count (capped at `size`).
+  Seeds use the standard single-elimination order: the first half of the seed
+  order fills the top half of the bracket, so seed 1 is at the top of the upper
+  half and seed 2 is at the top of the lower half; they can only meet in the
+  final. Empty slots become byes for the top seeds and are resolved as soon as
+  both feeding matches are settled.
 - `start` refuses unless every pairing has two decks available. It sets
   `status = live`, `round = 1`, and calls `_open_round`.
 
@@ -376,8 +378,10 @@ not delete finished tournaments.
 - **Disconnect mid-match**: the existing 90 s reconnect window and 5 minute
   room membership apply. If the match server ends the game by forfeit, the
   normal finished path records a winner. If the supervisor abandons the match
-  (`final_status == abandoned`), mark `void` and notify the admin; the admin
-  uses `admin_report_tournament_result`.
+  (`final_status == abandoned`), mark `void` and notify the admin.
+- **Admin retry**: **Retry Void Matches** requeues eligible void pairings in the
+  current round and resumes play. All matchup types are eligible. A pairing
+  with an unavailable player waits under a fresh round deadline.
 - **Bot match stalls**: a supervised bot match is abandoned after 45 s without a
   turn advance or 20 minutes overall (same limits as bot self-play). Mark the
   match `void` and notify the admin; do not silently award it.
@@ -486,10 +490,12 @@ The admin flag is cosmetic only. Every mutation is still authorized by
   cosmetic only.
 - Results only come from the match server's result file; no client-reported
   winners. Admin overrides are allowed but audited in `admin_log`.
-- Tournament matches are `is_ranked = false` and forced onto the dedicated /
+- Tournament matches are `is_ranked = true` and forced onto the dedicated /
   in-process supervisor path (never player-hosted), so no client holds match
   authority. This matters most for human-vs-bot: the human must not run the
-  bot's brain locally.
+  bot's brain locally. Every tournament game is a rated ladder game, including
+  bot-vs-bot; an admin result override changes the bracket only and does not
+  rewrite an already-recorded ladder result.
 - Bots are server-controlled seats; a human cannot pick or modify a bot's deck
   after the bracket is seeded.
 - Deck legality is re-checked when the pairing room is created, not only at
@@ -542,7 +548,7 @@ The admin flag is cosmetic only. Every mutation is still authorized by
   `dedicated_headless` + bot-seat metadata, the client seat is driven over the
   real match socket, and the authoritative result file records
   `tournament_id`, `r1m1`, `server_mode = dedicated_headless`, `has_bot = true`,
-  `is_bot_self_play = false`, and `advances_rank = false`. The lobby snapshot
+  `is_bot_self_play = false`, and `advances_rank = true`. The lobby snapshot
   simultaneously reports `finished` with the bot champion and a `done` final
   match. After the client panel was added, this run passed again as
   `LDVNF3SK` / `match_YPE6H6XP` with
@@ -555,9 +561,10 @@ The admin flag is cosmetic only. Every mutation is still authorized by
   `r2m1`) finish through supervised match servers. Passing run `HYJCUCMJ` recorded
   `match_CEHVXSMH` (human vs bot, `is_bot_self_play = false`), `match_B3EL2JED`
   and `match_RDJYABGA` (bot vs bot, `is_bot_self_play = true`). Every result has
-  `server_mode = dedicated_headless`, `has_bot = true`, `advances_rank = false`,
-  and the correct `tournament_match_key`; the final winner matches the bracket
-  champion. This covers multi-round and bot-vs-bot authority. The same smoke
+  `server_mode = dedicated_headless`, `has_bot = true`, and the correct
+  `tournament_match_key`; the human-involving game has `advances_rank = true`
+  and the bot-vs-bot games record bot ladder results. The final winner matches
+  the bracket champion. This covers multi-round and bot-vs-bot authority. The same smoke
   run instantiates `TournamentPanel` in the client scene, so parse/runtime
   startup errors in the panel are caught, but it does not click every UI
   button.

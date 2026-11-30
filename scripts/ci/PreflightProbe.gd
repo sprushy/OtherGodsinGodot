@@ -170,7 +170,7 @@ func run() -> bool:
 	_check_standing_bot_seeks(failures)
 	_check_ladder_pages(failures)
 	_check_request_next(failures)
-	_check_tournament_void_bot_retry(failures)
+	_check_tournament_void_retry(failures)
 	_check_gugalanna_celestial_charge(failures)
 	_release_fixtures()
 
@@ -7725,15 +7725,24 @@ func _check_request_next(failures: PackedStringArray) -> void:
 	supervisor.free()
 	lobby.free()
 
-func _check_tournament_void_bot_retry(failures: PackedStringArray) -> void:
+func _check_tournament_void_retry(failures: PackedStringArray) -> void:
 	var lobby := RecordingLobby.new()
 	lobby._ensure_deck_validator()
 	lobby._ensure_match_supervisor()
 	lobby._ensure_tournament_runner()
 	var runner := lobby.tournament_runner as TournamentRunner
-	var tournament := Tournament.new("RETRY%d" % OS.get_process_id(), "Void Retry", "admin_account")
-	for seed in range(1, 5):
-		var entrant := runner._build_bot_entrant(tournament, {}, "", "", seed)
+	var tournament := Tournament.new("RETRY%d" % OS.get_process_id(), "Void Retry", "admin_account", 8)
+	var human_deck: Dictionary = {}
+	# Seeds 1/8, 4/5, and 2/7 give us bot, mixed, and human pairings.
+	for seed in range(1, 9):
+		var entrant: Dictionary
+		if seed in [2, 4, 7]:
+			var account_id := "retry_player_%d" % seed
+			entrant = runner._build_human_entrant(tournament, {"account_id": account_id, "username": account_id}, human_deck)
+		else:
+			entrant = runner._build_bot_entrant(tournament, {}, "", "", seed)
+			if seed == 1:
+				human_deck = entrant.get("deck", {}).duplicate(true)
 		if entrant.is_empty() or not tournament.add_entrant(entrant):
 			failures.append("Could not prepare the tournament retry fixture")
 			lobby.free()
@@ -7742,37 +7751,69 @@ func _check_tournament_void_bot_retry(failures: PackedStringArray) -> void:
 	tournament.build_bracket()
 	tournament.round = 1
 	tournament.status = Tournament.STATUS_PAUSED
-	tournament.void_match("r1m1", "Both entrants missed the round deadline.")
-	var void_match := tournament.get_match("r1m1")
-	void_match["server_match_id"] = "match_old"
-	void_match["deadline_unix"] = 1
-	var completed := tournament.get_match("r1m2")
-	tournament.record_match_result("r1m2", str(completed["a_entrant_id"]), {"a": 1, "b": 0})
+	for match_key in ["r1m1", "r1m2", "r1m3"]:
+		tournament.void_match(match_key, "Previous attempt failed.")
+		var bracket_match := tournament.get_match(match_key)
+		bracket_match["server_match_id"] = "match_old"
+		bracket_match["deadline_unix"] = 1
+	var completed := tournament.get_match("r1m4")
+	tournament.record_match_result("r1m4", str(completed["a_entrant_id"]), {"a": 1, "b": 0})
 	runner.store.save_tournament(tournament)
 	runner.store.clear_cache()
 	tournament = runner.get_tournament(tournament.id)
-	void_match = tournament.get_match("r1m1")
-	completed = tournament.get_match("r1m2")
+	var bot_match := tournament.get_match("r1m1")
+	var mixed_match := tournament.get_match("r1m2")
+	var human_match := tournament.get_match("r1m3")
+	completed = tournament.get_match("r1m4")
 	var completed_before := completed.duplicate(true)
 	var admin := lobby._create_session("Organizer", 2, false, "", "admin_account")
 	admin["is_admin"] = true
 	lobby._create_session("Viewer", 3, false, "", "viewer_account")
 	var retry := LobbyProtocol.make_message(LobbyProtocol.ADMIN_SET_TOURNAMENT_STATUS, {
-		"tournament_id": tournament.id, "action": "retry_void_bot_matches",
+		"tournament_id": tournament.id, "action": "retry_void_matches",
 	})
 	lobby._handle_request(3, retry)
-	if tournament.status != Tournament.STATUS_PAUSED or tournament.get_retryable_void_bot_matches().size() != 1:
-		failures.append("A non-admin request changed the void tournament match")
-	lobby._handle_request(2, retry)
-	lobby._handle_request(2, retry)
-	if tournament.status != Tournament.STATUS_LIVE or void_match["state"] != Tournament.MATCH_ROOM_OPEN \
-			or void_match["server_match_id"] != "" or int(void_match["deadline_unix"]) <= 1 \
-			or completed != completed_before or runner.pending_assignments.size() != 1:
-		failures.append("Retry did not reopen just the void bot pairing")
+	var snapshot := tournament.to_snapshot()
+	if tournament.status != Tournament.STATUS_PAUSED or snapshot.get("retryable_void_matches") != 3 \
+			or snapshot.get("retryable_void_bot_matches") != 1:
+		failures.append("Void retry counts or non-admin access were incorrect")
+	lobby._handle_request(2, LobbyProtocol.make_message(LobbyProtocol.ADMIN_SET_TOURNAMENT_STATUS, {
+		"tournament_id": tournament.id, "action": "retry_void_bot_matches",
+	}))
+	if tournament.status != Tournament.STATUS_LIVE or bot_match["state"] != Tournament.MATCH_ROOM_OPEN \
+			or bot_match["server_match_id"] != "" or int(bot_match["deadline_unix"]) <= 1 \
+			or mixed_match["state"] != Tournament.MATCH_VOID or human_match["state"] != Tournament.MATCH_VOID \
+			or runner.pending_assignments.size() != 1:
+		failures.append("The legacy retry action did not reopen just the void bot pairing")
 	runner._tick_assignments()
 	lobby._handle_request(2, LobbyProtocol.make_message(LobbyProtocol.REQUEST_BOT_WORK, {"tournament_only": true}))
-	if void_match["state"] != Tournament.MATCH_ASSIGNED or void_match["server_match_id"] in ["", "match_old"]:
+	if bot_match["state"] != Tournament.MATCH_ASSIGNED or bot_match["server_match_id"] in ["", "match_old"]:
 		failures.append("The retried tournament pairing could not be claimed by a volunteer")
+
+	var busy_player := lobby._create_session("Busy", 4, false, "", "retry_player_2")
+	lobby._create_session("Available", 5, false, "", "retry_player_7")
+	var busy_room := lobby._create_room_for_session(busy_player["session_id"])
+	busy_room.status = LobbyRoom.STATUS_IN_MATCH
+	lobby._handle_request(2, retry)
+	var mixed_deadline := int(mixed_match["deadline_unix"])
+	lobby._handle_request(2, retry)
+	if mixed_match["state"] != Tournament.MATCH_WAITING or human_match["state"] != Tournament.MATCH_WAITING \
+			or mixed_match["server_match_id"] != "" or human_match["server_match_id"] != "" \
+			or mixed_deadline <= 1 or int(mixed_match["deadline_unix"]) != mixed_deadline \
+			or not lobby.rooms_by_id.has(busy_room.room_id) or completed != completed_before:
+		failures.append("Void retry did not safely queue the offline and busy player pairings")
+
+	var mixed_player := lobby._create_session("Reconnected", 6, false, "", "retry_player_4")
+	lobby._close_room(busy_room.room_id)
+	runner._tick_deadlines()
+	var mixed_room: LobbyRoom = lobby.rooms_by_id.get(mixed_match["lobby_room_id"])
+	var human_room: LobbyRoom = lobby.rooms_by_id.get(human_match["lobby_room_id"])
+	if mixed_match["state"] != Tournament.MATCH_ROOM_OPEN or mixed_room == null \
+			or mixed_room.host_session_id != mixed_player["session_id"] or mixed_room.is_bot_self_play \
+			or human_match["state"] != Tournament.MATCH_ROOM_OPEN or human_room == null \
+			or human_room.members.size() != 2 or not human_room.members.has(busy_player["session_id"]) \
+			or not runner.pending_assignments.has(mixed_room.room_id) or not runner.pending_assignments.has(human_room.room_id):
+		failures.append("Retried player pairings did not open and queue when their players became available")
 	runner.store.delete_tournament(tournament.id)
 	lobby.free()
 

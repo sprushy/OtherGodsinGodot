@@ -67,6 +67,7 @@ const MATCH_SPECTATOR_ACK_TIMEOUT_SECONDS := 20.0
 # UDP bounce records; the fallback port scan covers crowded deployments.
 const PUNCH_REFLECTOR_PORT_ATTEMPTS := 10
 const PUNCH_DISCOVERY_BOUNCE_TTL_SECONDS := 30.0
+const TOURNAMENT_SPECTATE_READY_TIMEOUT_MSEC := 30000
 const PUNCH_CLIENT_BOUNCE_TTL_SECONDS := 20.0
 const LOCAL_BOT_MATCH_PUNCH_RELAY_INTERVAL_MSEC := 1000
 const ISSUE_REPORT_COOLDOWN_SECONDS := 60
@@ -2436,14 +2437,14 @@ func _handle_submit_bot_work_result(peer_id: int, payload: Dictionary) -> void:
 			accepted = bool(result.get("success", false))
 		if accepted:
 			_client_bot_jobs.erase(job_id)
-			if not is_evaluation_match and not is_tournament_match:
+			if not is_evaluation_match:
 				_invalidate_ladder_cache()
 	_send_to_peer(peer_id, LobbyProtocolScript.BOT_WORK_RESULT, {
 		"job_id": job_id,
 		"success": accepted,
 		"message": success_message if accepted else "Bot match could not be recorded.",
 	})
-	if accepted and not is_evaluation_match and not is_tournament_match:
+	if accepted and not is_evaluation_match:
 		_broadcast_room_lists()
 		_broadcast_bot_match_history()
 
@@ -2451,7 +2452,8 @@ func _handle_submit_bot_work_result(peer_id: int, payload: Dictionary) -> void:
 ## A volunteer's local bot worker is client-authoritative for gameplay only.
 ## The lobby writes the result into the dedicated match-history store using the
 ## tournament room's authoritative match id and the exact server-bot seats, so
-## the bracket can resolve it like any supervised match and no ladder changes.
+## the bracket can resolve it like any supervised match. Tournament games are
+## rated, so this also records the bot ladder result.
 func _record_tournament_bot_work_result(
 	job_id: String,
 	job: Dictionary,
@@ -2504,7 +2506,7 @@ func _record_tournament_bot_work_result(
 	var match_session := MatchSessionScript.new(
 		result_match_id, room_id, "127.0.0.1", 0, player_ids, decks, identities
 	)
-	match_session.is_ranked = false
+	match_session.is_ranked = true
 	match_session.server_mode = MatchSessionScript.SERVER_MODE_LOCAL_BOT_HOST
 	match_session.tournament_id = str(room.tournament_id).strip_edges()
 	match_session.tournament_match_key = str(room.tournament_match_key).strip_edges()
@@ -4127,6 +4129,13 @@ func _get_client_hosted_spectate_entry(match_id: String) -> Dictionary:
 func _get_spectate_host_session(entry: Dictionary) -> String:
 	return str(entry.get("volunteer_session_id", entry.get("human_session_id", "")))
 
+func _get_client_hosted_spectate_endpoint(match_id: String, entry: Dictionary) -> Dictionary:
+	if bool(entry.get("spectate_via_punch", false)):
+		var bounce := _get_punch_bounce("host:%s" % match_id, PUNCH_DISCOVERY_BOUNCE_TTL_SECONDS)
+		if not bounce.is_empty():
+			return {"ip": PunchReflectorScript.normalize_ip(str(bounce.get("ip", ""))), "port": int(bounce.get("port", 0))}
+	return {"ip": str(entry.get("spectate_ip", "")).strip_edges(), "port": int(entry.get("spectate_port", 0))}
+
 ## Broker spectator credentials and reachability for a client-hosted bot match.
 func _observe_local_bot_match(session_id: String, match_id: String) -> void:
 	var entry := _get_client_hosted_spectate_entry(match_id)
@@ -4139,25 +4148,30 @@ func _observe_local_bot_match(session_id: String, match_id: String) -> void:
 		"observer": session_id, "match": match_id,
 		"host": host_session_id,
 	})
-	var via_punch := bool(entry.get("spectate_via_punch", false))
-	var relay_enabled := bool(entry.get("spectate_relay_enabled", false))
-	var spectate_ip := str(entry.get("spectate_ip", "")).strip_edges()
-	var spectate_port := int(entry.get("spectate_port", 0))
-	var lan_ip := PunchReflectorScript.normalize_ip(str(entry.get("spectate_lan_ip", "")))
-	var lan_port := int(entry.get("spectate_lan_port", 0))
-	# Keepalive bounces can update the host's public mapping after it first
-	# advertised the room. Refresh before rejecting an empty stored endpoint so
-	# a late bounce can still make this room watchable.
-	if via_punch:
-		var host_bounce := _get_punch_bounce("host:%s" % match_id, PUNCH_DISCOVERY_BOUNCE_TTL_SECONDS)
-		if not host_bounce.is_empty():
-			spectate_ip = PunchReflectorScript.normalize_ip(str(host_bounce.get("ip", spectate_ip)))
-			spectate_port = int(host_bounce.get("port", spectate_port))
+	var endpoint := _get_client_hosted_spectate_endpoint(match_id, entry)
+	if is_tournament_worker:
+		# The bracket can offer Watch as soon as a volunteer claims the match.
+		var deadline := Time.get_ticks_msec() + TOURNAMENT_SPECTATE_READY_TIMEOUT_MSEC
+		while (str(endpoint["ip"]).is_empty() or int(endpoint["port"]) <= 0) and Time.get_ticks_msec() < deadline:
+			if not is_inside_tree() or not bool(sessions_by_id.get(session_id, {}).get("connected", false)):
+				return
+			await get_tree().create_timer(0.25).timeout
+			entry = _get_client_hosted_spectate_entry(match_id)
+			if entry.is_empty():
+				_send_error_to_session(session_id, "That match is no longer available.")
+				return
+			endpoint = _get_client_hosted_spectate_endpoint(match_id, entry)
+	var spectate_ip := str(endpoint["ip"])
+	var spectate_port := int(endpoint["port"])
 	if spectate_ip.is_empty() or spectate_port <= 0:
 		var error := "The volunteer's spectator connection is not available yet." if is_tournament_worker \
 			else "That bot challenge can't be watched live from the host's network."
 		_send_error_to_session(session_id, error)
 		return
+	var via_punch := bool(entry.get("spectate_via_punch", false))
+	var relay_enabled := bool(entry.get("spectate_relay_enabled", false))
+	var lan_ip := PunchReflectorScript.normalize_ip(str(entry.get("spectate_lan_ip", "")))
+	var lan_port := int(entry.get("spectate_lan_port", 0))
 	var human_session_id := str(entry.get("human_session_id", ""))
 	var bot_session_id := str(entry.get("bot_session_id", ""))
 	if session_id == human_session_id:
@@ -4674,9 +4688,10 @@ func _assign_match(room: LobbyRoom) -> void:
 
 	# Bot-vs-bot tournament rooms may be played by a volunteer's local bot
 	# worker. The lobby still writes the authoritative result from the worker's
-	# report, so the bracket keeps exact server-bot session ids and no ladder
-	# impact. Human-vs-bot tournament rooms never take this path; they stay on
-	# the supervised dedicated match server below.
+	# report, so the bracket keeps exact server-bot session ids; tournament
+	# games are rated, so the bot ladder is updated too. Human-vs-bot tournament
+	# rooms never take this path; they stay on the supervised dedicated match
+	# server below.
 	if not room.tournament_id.is_empty() and room.is_bot_self_play:
 		_queue_tournament_bot_match(room, player_decks_by_session, player_identity_by_session)
 		return
@@ -5634,7 +5649,7 @@ func _store_deck_submission_in_room(
 	if submission.is_empty():
 		return false
 	var validation: Dictionary = submission.get("validation", {})
-	return room.submit_deck(
+	if not room.submit_deck(
 		session_id,
 		str(submission.get("deck_name", "")),
 		str(submission.get("deck_id", "")),
@@ -5643,7 +5658,35 @@ func _store_deck_submission_in_room(
 		_duplicate_dictionary(validation.get("special_setup", submission.get("special_setup", {}))),
 		_duplicate_dictionary(validation.get("reinforcements", submission.get("reinforcements", {}))),
 		bool(submission.get("is_purpose_deck", false))
-	)
+	):
+		return false
+	# submit_deck() only stores generic deck fields. Tournament bots need their
+	# ladder identity so a rated result can be credited to the bot's deck row.
+	var stored: Dictionary = room.deck_submission_by_session_id.get(session_id, {})
+	if stored.is_empty():
+		return true
+	var bot_list_id := str(submission.get("bot_list_id", submission.get("list_id", ""))).strip_edges()
+	if not bot_list_id.is_empty():
+		stored["bot_list_id"] = bot_list_id
+	var bot_god_name := str(submission.get("bot_god_name", submission.get("god_name", ""))).strip_edges()
+	if not bot_god_name.is_empty():
+		stored["bot_god_name"] = bot_god_name
+	if submission.has("bot_stars"):
+		stored["bot_stars"] = int(submission.get("bot_stars", 0))
+	elif submission.has("stars"):
+		stored["bot_stars"] = int(submission.get("stars", 0))
+	if submission.has("bot_win_streak"):
+		stored["bot_win_streak"] = int(submission.get("bot_win_streak", 0))
+	var bot_name := str(submission.get("bot_name", "")).strip_edges()
+	if not bot_name.is_empty():
+		stored["bot_name"] = bot_name
+	var owner_name := str(submission.get("owner_name", "")).strip_edges()
+	if not owner_name.is_empty():
+		stored["owner_name"] = owner_name
+	if submission.has("is_community_bot"):
+		stored["is_community_bot"] = bool(submission.get("is_community_bot", false))
+	room.deck_submission_by_session_id[session_id] = stored
+	return true
 
 
 func _submit_deck_for_session(
@@ -6333,6 +6376,11 @@ func _on_match_closed(match_id: String, room_id: String, final_status: String) -
 			tournament_runner.on_match_closed(room, final_status)
 		if rooms_by_id.has(room_id):
 			_close_room(room_id)
+		# Tournament games are rated, so the ladder and bot records are stale
+		# as soon as the authoritative result lands.
+		if final_status == MatchSessionScript.STATUS_FINISHED:
+			_invalidate_ladder_cache()
+			_broadcast_bot_match_history()
 		_ensure_server_bot_seeks()
 		_broadcast_room_lists()
 		return
