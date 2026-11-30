@@ -475,7 +475,7 @@ static func validate_request(message: Dictionary) -> String:
 			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
 				return "Invalid tournament id."
 			if not (str(payload.get("action", "")) in [
-				"open_registration", "close_registration", "seed", "start", "pause", "resume", "cancel"
+				"open_registration", "close_registration", "seed", "start", "pause", "resume", "retry_void_bot_matches", "cancel"
 			]):
 				return "Invalid tournament action."
 			if payload.has("seeds"):

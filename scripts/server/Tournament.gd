@@ -354,6 +354,22 @@ func has_void_matches(round_number: int) -> bool:
 	return false
 
 
+func get_retryable_void_bot_matches() -> Array[Dictionary]:
+	var retryable: Array[Dictionary] = []
+	if status not in [STATUS_LIVE, STATUS_PAUSED]:
+		return retryable
+	for bracket_match in get_round_matches(round):
+		if bracket_match.get("state") != MATCH_VOID:
+			continue
+		var a := find_entrant(str(bracket_match.get("a_entrant_id", "")))
+		var b := find_entrant(str(bracket_match.get("b_entrant_id", "")))
+		if a.get("kind") == "bot" and b.get("kind") == "bot" \
+				and a.get("status") not in [ENTRANT_ELIMINATED, ENTRANT_DISQUALIFIED] \
+				and b.get("status") not in [ENTRANT_ELIMINATED, ENTRANT_DISQUALIFIED]:
+			retryable.append(bracket_match)
+	return retryable
+
+
 func record_match_result(match_key: String, winner_entrant_id: String, score: Dictionary = {}) -> bool:
 	var bracket_match := get_match(match_key)
 	if bracket_match.is_empty() or winner_entrant_id.strip_edges().is_empty():
@@ -525,6 +541,7 @@ func to_snapshot(viewer_account_id: String = "", include_decks: bool = false, ra
 		"registration_open": is_registration_open(),
 		"round_deadline_seconds": round_deadline_seconds,
 		"round": round,
+		"retryable_void_bot_matches": get_retryable_void_bot_matches().size(),
 		"entrant_count": entrants.size(),
 		"human_count": human_count(),
 		"bot_count": bot_count(),

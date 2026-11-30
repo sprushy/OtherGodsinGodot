@@ -96,6 +96,7 @@ var _seed_order_dirty := false
 var _start_button: Button = null
 var _pause_button: Button = null
 var _resume_button: Button = null
+var _retry_void_bot_matches_button: Button = null
 var _advance_button: Button = null
 var _cancel_button: Button = null
 var _expand_row: HBoxContainer
@@ -451,6 +452,9 @@ func _build_run_page(parent: VBoxContainer) -> void:
 	_resume_button = _make_button(status_row_two, "Resume", _on_resume_pressed)
 	_advance_button = _make_button(status_row_two, "Advance Round", _on_advance_pressed)
 	_cancel_button = _make_button(status_row_two, "Cancel Tournament", _on_cancel_pressed)
+	_retry_void_bot_matches_button = _make_button(parent, "Retry Void Bot Matches", _admin_status_action.bind("retry_void_bot_matches"))
+	_retry_void_bot_matches_button.tooltip_text = "Requeue eligible bot matches and resume the current round."
+	_retry_void_bot_matches_button.hide()
 
 	_expand_row = _add_row(parent)
 	_capacity_label = _make_label(_expand_row, "", false)
@@ -1090,6 +1094,8 @@ func _refresh_admin_controls() -> void:
 		_pause_button.disabled = status != "live"
 	if _resume_button != null:
 		_resume_button.disabled = status != "paused"
+	if _retry_void_bot_matches_button != null:
+		_retry_void_bot_matches_button.visible = int(_snapshot.get("retryable_void_bot_matches", 0)) > 0
 	if _advance_button != null:
 		_advance_button.disabled = status != "live"
 	if _cancel_button != null:

@@ -253,7 +253,9 @@ func handle_status(peer_id: int, session: Dictionary, payload: Dictionary) -> vo
 		_send_action_result(peer_id, false, message, tournament.id, action)
 		return
 	_store(tournament)
-	_send_action_result(peer_id, true, "Tournament %s." % action.replace("_", " "), tournament.id, action)
+	var success_message := "Eligible void bot matches requeued." if action == "retry_void_bot_matches" \
+		else "Tournament %s." % action.replace("_", " ")
+	_send_action_result(peer_id, true, success_message, tournament.id, action)
 	broadcast_snapshot(tournament)
 	_send_tournament_list(peer_id, str(session.get("account_id", "")))
 
@@ -703,6 +705,8 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 				return "Only a paused tournament can be resumed."
 			tournament.status = TournamentScript.STATUS_LIVE
 			_open_round(tournament)
+		"retry_void_bot_matches":
+			return _retry_void_bot_matches(tournament, admin_account_id)
 		"cancel":
 			if tournament.status in [TournamentScript.STATUS_FINISHED, TournamentScript.STATUS_CANCELLED]:
 				return "This tournament is already closed."
@@ -739,6 +743,31 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 		_:
 			return "Unknown tournament action."
 	tournament.add_admin_log(action, admin_account_id)
+	return ""
+
+
+func _retry_void_bot_matches(tournament: Tournament, admin_account_id: String) -> String:
+	var retryable := tournament.get_retryable_void_bot_matches()
+	if retryable.is_empty():
+		return "The current round has no void bot matches to retry."
+	var requeued_keys: Array[String] = []
+	for bracket_match in retryable:
+		var reopened := bracket_match.duplicate()
+		reopened["server_match_id"] = ""
+		reopened["score"] = {"a": 0, "b": 0}
+		reopened["note"] = ""
+		if not _prepare_pairing_room(tournament, reopened):
+			continue
+		bracket_match.merge(reopened, true)
+		var match_key := str(bracket_match["key"])
+		assignment_failures_by_key.erase("%s:%s" % [tournament.id, match_key])
+		_pending_append(str(bracket_match["lobby_room_id"]))
+		requeued_keys.append(match_key)
+	if requeued_keys.is_empty():
+		return "The lobby could not prepare any of the void bot matches."
+	tournament.status = TournamentScript.STATUS_LIVE
+	pending_advances.erase(tournament.id)
+	tournament.add_admin_log("retry_void_bot_matches", admin_account_id, {"match_keys": requeued_keys})
 	return ""
 
 

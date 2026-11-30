@@ -170,6 +170,7 @@ func run() -> bool:
 	_check_standing_bot_seeks(failures)
 	_check_ladder_pages(failures)
 	_check_request_next(failures)
+	_check_tournament_void_bot_retry(failures)
 	_check_gugalanna_celestial_charge(failures)
 	_release_fixtures()
 
@@ -7722,6 +7723,57 @@ func _check_request_next(failures: PackedStringArray) -> void:
 	if supervisor._get_status_file_close_reason(session, after_startup_grace) != MatchSessionScript.STATUS_ABANDONED:
 		failures.append("MatchSupervisor did not time out a match with no status after the startup grace period")
 	supervisor.free()
+	lobby.free()
+
+func _check_tournament_void_bot_retry(failures: PackedStringArray) -> void:
+	var lobby := RecordingLobby.new()
+	lobby._ensure_deck_validator()
+	lobby._ensure_match_supervisor()
+	lobby._ensure_tournament_runner()
+	var runner := lobby.tournament_runner as TournamentRunner
+	var tournament := Tournament.new("RETRY%d" % OS.get_process_id(), "Void Retry", "admin_account")
+	for seed in range(1, 5):
+		var entrant := runner._build_bot_entrant(tournament, {}, "", "", seed)
+		if entrant.is_empty() or not tournament.add_entrant(entrant):
+			failures.append("Could not prepare the tournament retry fixture")
+			lobby.free()
+			return
+	tournament.seed_entrants(Tournament.SEED_MANUAL)
+	tournament.build_bracket()
+	tournament.round = 1
+	tournament.status = Tournament.STATUS_PAUSED
+	tournament.void_match("r1m1", "Both entrants missed the round deadline.")
+	var void_match := tournament.get_match("r1m1")
+	void_match["server_match_id"] = "match_old"
+	void_match["deadline_unix"] = 1
+	var completed := tournament.get_match("r1m2")
+	tournament.record_match_result("r1m2", str(completed["a_entrant_id"]), {"a": 1, "b": 0})
+	runner.store.save_tournament(tournament)
+	runner.store.clear_cache()
+	tournament = runner.get_tournament(tournament.id)
+	void_match = tournament.get_match("r1m1")
+	completed = tournament.get_match("r1m2")
+	var completed_before := completed.duplicate(true)
+	var admin := lobby._create_session("Organizer", 2, false, "", "admin_account")
+	admin["is_admin"] = true
+	lobby._create_session("Viewer", 3, false, "", "viewer_account")
+	var retry := LobbyProtocol.make_message(LobbyProtocol.ADMIN_SET_TOURNAMENT_STATUS, {
+		"tournament_id": tournament.id, "action": "retry_void_bot_matches",
+	})
+	lobby._handle_request(3, retry)
+	if tournament.status != Tournament.STATUS_PAUSED or tournament.get_retryable_void_bot_matches().size() != 1:
+		failures.append("A non-admin request changed the void tournament match")
+	lobby._handle_request(2, retry)
+	lobby._handle_request(2, retry)
+	if tournament.status != Tournament.STATUS_LIVE or void_match["state"] != Tournament.MATCH_ROOM_OPEN \
+			or void_match["server_match_id"] != "" or int(void_match["deadline_unix"]) <= 1 \
+			or completed != completed_before or runner.pending_assignments.size() != 1:
+		failures.append("Retry did not reopen just the void bot pairing")
+	runner._tick_assignments()
+	lobby._handle_request(2, LobbyProtocol.make_message(LobbyProtocol.REQUEST_BOT_WORK, {"tournament_only": true}))
+	if void_match["state"] != Tournament.MATCH_ASSIGNED or void_match["server_match_id"] in ["", "match_old"]:
+		failures.append("The retried tournament pairing could not be claimed by a volunteer")
+	runner.store.delete_tournament(tournament.id)
 	lobby.free()
 
 func _check_ladder_pages(failures: PackedStringArray) -> void:
