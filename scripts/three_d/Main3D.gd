@@ -4,13 +4,23 @@ const WindowsSelfUpdaterScript = preload("res://scripts/client/WindowsSelfUpdate
 const GameCursorScript = preload("res://scripts/ui/GameCursor.gd")
 const SnowV2WeatherControllerScript = preload("res://scripts/fx/SnowV2WeatherController.gd")
 const DroughtWeatherControllerScript = preload("res://scripts/fx/DroughtWeatherController.gd")
-const UIFontScript = preload("res://scripts/ui/UIFont.gd")
-const LoadingBarScript = preload("res://scripts/ui/LoadingBar.gd")
+const YggdrasilIntroScript = preload("res://scripts/ui/YggdrasilIntro.gd")
+const DisplaySettingsScript = preload("res://scripts/core/DisplaySettings.gd")
+const CARD_CATALOG_PATH := "res://scripts/cards/CardCatalog.gd"
+const LEGACY_STEALTH_FOG_CARDS_PATH := "res://scripts/three_d/LegacyStealthFogCards.gd"
 const GAME_SCENE_PATH := "res://scenes/mainfork.tscn"
 const DEFAULT_VIEWPORT_SIZE := Vector2i(2560, 1440)
 const SERVER_MODE_ARG := "server_mode"
 const MATCH_CONFIG_ARG := "match_config"
 const LEGACY_3D_ARG := "legacy_3d"
+const SMOKE_ROLE_ARG := "smoke_role"
+# Card-script warm-up budget per frame while the instantiated menu is waiting
+# to attach. Small enough to keep startup responsive on a debug
+# build; the whole catalog still finishes within a couple of seconds.
+const CARD_WARM_FRAME_BUDGET_MS := 3
+# Longest the instantiated menu waits out of the tree for its background prep
+# (catalog warm-up, profile store parse, asset pre-loads) before it attaches.
+const STARTUP_PREP_WINDOW_MAX_MS := 2000
 const STEALTH_FOG_SMOKE_TEXTURE_PATH := "res://images/ui/stealth_fog/lelu_smoke_b7.png"
 const STEALTH_FOG_CLOUD_TEXTURE_PATH := "res://images/ui/stealth_fog/lelu_cloud_noise_tiled.png"
 const STEALTH_FOG_DETAIL_TEXTURE_PATH := "res://images/ui/stealth_fog/seamless_noise_02.png"
@@ -75,9 +85,18 @@ var _default_software_cursor_texture: Texture2D = null
 var _locked_power_software_cursor_texture: Texture2D = null
 var _software_cursor_showing_locked_power: bool = false
 var _legacy_3d_shell_active: bool = false
+var _legacy_stealth_fog_cards: Script = null
 var _snow_v2_weather_controller: Node = null
-var _early_loading_screen: CanvasLayer = null
-var _early_loading_bar: Control = null
+var _startup_intro_layer: CanvasLayer = null
+var _startup_intro: YggdrasilIntroScript = null
+# The instantiated menu stays out of the tree while its background prep runs.
+var _game_attach_pending: bool = false
+var _prepare_game_before_attach: bool = false
+var _startup_prep_started_ms: int = 0
+var _startup_card_catalog: Script = null
+var _catalog_warm_complete: bool = false
+# Popup Window nodes seen entering the tree (see _on_tree_node_added).
+var _tracked_popup_windows: Array[Window] = []
 
 func _ready() -> void:
 	print("[STARTUP] t=%dms Main3D._ready entry (engine boot + project init above this)" % Time.get_ticks_msec())
@@ -95,6 +114,7 @@ func _ready() -> void:
 		_boot_server_runtime()
 		return
 
+	DisplaySettingsScript.apply_saved(get_tree().root)
 	_previous_vsync_mode = DisplayServer.window_get_vsync_mode()
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 
@@ -110,21 +130,31 @@ func _ready() -> void:
 	else:
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 		_build_flat_canvas()
-	# Paint the early loading screen on the first frame, THEN run the blocking
-	# mainfork load a frame later -- the engine boot splash hands off to our
-	# own loading screen instead of freezing on boot art while the scene loads.
-	# Cursor/snow are presentation-only and are built deferred (their _process
-	# consumers are null-guarded).
-	_build_early_loading_screen()
+	# Smoke launches drive the menu directly as soon as the scene loads.
+	_prepare_game_before_attach = not launch_args.has(SMOKE_ROLE_ARG)
+	if _prepare_game_before_attach:
+		_show_startup_intro()
 	_load_game_deferred()
 	GameCursorScript.ensure_registered()
 	_sync_cursor_presentation()
+	# Track popup Windows as they enter the tree rather than walking the whole
+	# game tree every frame to decide which cursor to show.
+	get_tree().node_added.connect(_on_tree_node_added)
 	call_deferred("_build_software_cursor")
-	call_deferred("_build_snow_v2_weather")
-	call_deferred("_build_drought_weather")
 	call_deferred("_refresh_display_mode")
+	_stagger_deferred("_build_snow_v2_weather", 2)
+	_stagger_deferred("_build_drought_weather", 3)
+
+func _stagger_deferred(method: StringName, frame_delay: int) -> void:
+	# Startup jobs that each load a few textures get their own frames instead of
+	# piling onto the first frame the intro is visible.
+	for _frame in range(frame_delay):
+		await get_tree().process_frame
+	if is_inside_tree():
+		call(method)
 
 func _build_3d_shell() -> void:
+	_legacy_stealth_fog_cards = load(LEGACY_STEALTH_FOG_CARDS_PATH) as Script
 	_screen_world_height = screen_size.y
 	_game_viewport = SubViewport.new()
 	_game_viewport.name = "GameViewport"
@@ -159,6 +189,12 @@ func _build_drought_weather() -> void:
 	add_child(controller)
 
 func _exit_tree() -> void:
+	if _game_instance != null and is_instance_valid(_game_instance) and _game_instance.get_parent() == null:
+		# An instance still in its prep window has no parent to free it.
+		_game_instance.free()
+		_game_instance = null
+	if get_tree() != null and get_tree().node_added.is_connected(_on_tree_node_added):
+		get_tree().node_added.disconnect(_on_tree_node_added)
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	Input.use_accumulated_input = _previous_use_accumulated_input
 	if _previous_vsync_mode >= 0:
@@ -270,23 +306,28 @@ func _is_software_custom_cursor_meta(meta_value: Variant) -> bool:
 # them; while one is open we must fall back to the hardware cursor so the player
 # still sees a pointer over the dialog.
 func _has_open_embedded_popup_window() -> bool:
-	var root := _game_instance
-	if root == null or not is_instance_valid(root):
+	if _game_instance == null or not is_instance_valid(_game_instance):
 		return false
-	return _has_visible_window_in_subtree(root)
+	# Windows are collected once as they enter the tree (cheap, O(1) per node);
+	# this only re-checks that short list, pruning freed entries as it goes.
+	# The previous full-tree walk ran every frame and scaled with the whole UI.
+	var open_popup := false
+	var live_count := 0
+	for index in range(_tracked_popup_windows.size()):
+		var window := _tracked_popup_windows[index]
+		if window == null or not is_instance_valid(window):
+			continue
+		_tracked_popup_windows[live_count] = window
+		live_count += 1
+		if not open_popup and window.is_inside_tree() and window.visible \
+				and _game_instance.is_ancestor_of(window):
+			open_popup = true
+	_tracked_popup_windows.resize(live_count)
+	return open_popup
 
-func _has_visible_window_in_subtree(node: Node) -> bool:
-	if node == null:
-		return false
-	if node is Window and node != get_window():
-		# Embedded popup windows are parented inside the game subtree. A popup
-		# is "open" when it is both in the tree and visible.
-		if node.is_inside_tree() and node.visible:
-			return true
-	for child in node.get_children():
-		if _has_visible_window_in_subtree(child):
-			return true
-	return false
+func _on_tree_node_added(node: Node) -> void:
+	if node is Window and node != get_window() and not _tracked_popup_windows.has(node):
+		_tracked_popup_windows.append(node)
 
 func _sync_cursor_presentation() -> void:
 	var locked_power_cursor_active := _has_viewport_meta(LOCKED_POWER_CURSOR_ACTIVE_META)
@@ -453,103 +494,49 @@ func _make_box(node_name: String, box_size: Vector3, box_position: Vector3, colo
 	mesh_instance.material_override = material
 	return mesh_instance
 
-func _build_early_loading_screen() -> void:
-	# Replica of MainMenu's startup loading overlay (same colors, fonts,
-	# layout, bar metrics) so it can paint before mainfork.tscn exists and hand
-	# off invisibly once the real overlay takes over.
-	var screen := CanvasLayer.new()
-	screen.name = "EarlyLoadingScreen"
-	screen.layer = 300
-	add_child(screen)
+func _show_startup_intro() -> void:
+	_startup_intro_layer = CanvasLayer.new()
+	_startup_intro_layer.name = "StartupIntroLayer"
+	_startup_intro_layer.layer = 300
+	add_child(_startup_intro_layer)
 
-	var background := ColorRect.new()
-	background.color = Color(0.018, 0.022, 0.038, 1.0)
-	background.mouse_filter = Control.MOUSE_FILTER_STOP
-	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	screen.add_child(background)
+	_startup_intro = YggdrasilIntroScript.new()
+	_startup_intro_layer.add_child(_startup_intro)
+	_startup_intro.set_menu_pending(true)
+	print("[STARTUP] t=%dms Yggdrasil intro started" % Time.get_ticks_msec())
 
-	var center := CenterContainer.new()
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	screen.add_child(center)
-
-	var content := VBoxContainer.new()
-	content.custom_minimum_size = Vector2(420.0, 0.0)
-	content.alignment = BoxContainer.ALIGNMENT_CENTER
-	content.add_theme_constant_override("separation", 12)
-	center.add_child(content)
-
-	var title := Label.new()
-	title.text = "OTHER GODS"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 46)
-	var title_font: Font = UIFontScript.get_norse_card_name_font()
-	if title_font != null:
-		title.add_theme_font_override("font", title_font)
-	title.add_theme_color_override("font_color", Color(0.87, 0.78, 0.58))
-	content.add_child(title)
-
-	var rule := HSeparator.new()
-	rule.custom_minimum_size = Vector2(260.0, 2.0)
-	rule.modulate = Color(0.47, 0.62, 0.82, 0.7)
-	content.add_child(rule)
-
-	var loading_bar := LoadingBarScript.new()
-	loading_bar.custom_minimum_size = Vector2(620.0, 86.0)
-	content.add_child(loading_bar)
-	# The bar is driven by real scene-load progress from the threaded loader in
-	# _poll_game_scene_load(); a tween here could never advance during the load
-	# anyway -- a blocking call freezes every frame.
-
-	var status := Label.new()
-	status.text = "Loading..."
-	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status.custom_minimum_size = Vector2(620.0, 0.0)
-	status.add_theme_font_size_override("font_size", 18)
-	status.add_theme_color_override("font_color", Color(0.74, 0.80, 0.90))
-	content.add_child(status)
-
-	_early_loading_screen = screen
-	_early_loading_bar = loading_bar
-
-func _remove_early_loading_screen() -> void:
-	if _early_loading_screen == null or not is_instance_valid(_early_loading_screen):
+func _remove_startup_intro_layer() -> void:
+	if _startup_intro_layer == null:
 		return
-	print("[STARTUP] t=%dms early loading screen handing off to menu overlay" % Time.get_ticks_msec())
-	_early_loading_screen.queue_free()
-	_early_loading_screen = null
-	_early_loading_bar = null
+	_startup_intro_layer.queue_free()
+	_startup_intro_layer = null
+	_startup_intro = null
 
 func _load_game_deferred() -> void:
 	await get_tree().process_frame
-	# Threaded load keeps the main thread rendering, so the early loading bar
-	# animates with real progress instead of freezing mid-fill during the load.
+	if _startup_intro != null:
+		# Let the intro draw once before requesting the menu's resources.
+		await get_tree().process_frame
 	var load_started_ms := Time.get_ticks_msec()
 	var request_err := ResourceLoader.load_threaded_request(game_scene_path)
 	if request_err != OK:
 		_load_game_into_viewport()
 		return
-	var progress_values: Array = []
-	var last_applied := -1.0
+	# NOTE: do not load GDScript resources on the main thread inside this loop.
+	# GDScript compilation is serialized behind a global cache lock, so a
+	# load() here blocks until the worker has finished the whole scene graph
+	# (measured: 20 s for the first card script), freezing the intro. The card
+	# catalog is warmed later, while the instantiated scene is held (see
+	# _warm_card_catalog_while_held).
 	while true:
-		var status := ResourceLoader.load_threaded_get_status(game_scene_path, progress_values)
+		var status := ResourceLoader.load_threaded_get_status(game_scene_path)
 		if status == ResourceLoader.THREAD_LOAD_LOADED:
 			break
 		if status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
-			if _early_loading_bar != null and is_instance_valid(_early_loading_bar) \
-					and not progress_values.is_empty():
-				var reported := 0.0
-				for value in progress_values:
-					reported += float(value)
-				reported = clampf(reported / progress_values.size(), 0.0, 1.0)
-				if absf(reported - last_applied) >= 0.005:
-					last_applied = reported
-					_early_loading_bar.progress = reported * 0.85
 			await get_tree().process_frame
 			continue
 		push_error("Main3D: threaded load of %s failed (status %d)" % [game_scene_path, status])
-		_remove_early_loading_screen()
+		_remove_startup_intro_layer()
 		return
 	var scene: Resource = ResourceLoader.load_threaded_get(game_scene_path)
 	print("[STARTUP] t=%dms mainfork.tscn threaded load took %dms" % [
@@ -570,25 +557,80 @@ func _load_game_into_viewport() -> void:
 func _instantiate_loaded_game_scene(scene: Resource) -> void:
 	if not (scene is PackedScene):
 		push_error("Main3D: could not load embedded game scene at %s" % game_scene_path)
+		_remove_startup_intro_layer()
 		return
-	if _early_loading_bar != null and is_instance_valid(_early_loading_bar):
-		# Instantiate + menu ready block briefly; park the bar near-full first.
-		_early_loading_bar.progress = 0.88
 	var instantiate_started_ms := Time.get_ticks_msec()
+	# The menu has already loaded the catalog. Resolving it here keeps Card and
+	# its rules dependencies out of the initial scene's boot path.
+	_startup_card_catalog = load(CARD_CATALOG_PATH) as Script
 	_game_instance = (scene as PackedScene).instantiate()
 	print("[STARTUP] t=%dms mainfork.tscn instantiate took %dms (MainMenu._ready runs when added to tree)" % [
 		Time.get_ticks_msec(),
 		Time.get_ticks_msec() - instantiate_started_ms
 	])
-	if _early_loading_bar != null and is_instance_valid(_early_loading_bar):
-		# Hand the early bar's progress to MainMenu's overlay so the fill is
-		# continuous across the swap.
-		_game_instance.set_meta("early_loading_progress", _early_loading_bar.progress)
+	if _prepare_game_before_attach:
+		# Prep window: the instance waits out of the tree while the catalog warms
+		# and the menu's background work runs off-thread (see _process), so the
+		# synchronous attach that follows stays short.
+		_game_attach_pending = true
+		_startup_prep_started_ms = Time.get_ticks_msec()
+		# The menu script lives on the scene's "Control" child, not the root.
+		var pending_menu := _get_embedded_menu_control()
+		if pending_menu != null and pending_menu.has_method("prepare_startup_background"):
+			pending_menu.call("prepare_startup_background")
+		print("[STARTUP] t=%dms game scene instantiated; background prep before attach" % Time.get_ticks_msec())
+		return
+	_attach_game_instance()
+
+# The instantiated menu is waiting out of the tree and no worker is compiling
+# scripts, so this is the one startup window where the main thread can load the
+# card catalog without blocking anything: a few scripts per frame, bounded by a
+# time budget. With the catalog warm, MainMenu._ready() and its first deck
+# refresh no longer trigger a synchronous full-catalog load.
+func _warm_card_catalog_while_held() -> void:
+	if _catalog_warm_complete:
+		return
+	var started_ms := Time.get_ticks_msec()
+	while not _startup_card_catalog.warm_cache_batch(1):
+		if Time.get_ticks_msec() - started_ms >= CARD_WARM_FRAME_BUDGET_MS:
+			return
+	_catalog_warm_complete = true
+	print("[STARTUP] t=%dms card catalog warm-up finished while the intro was up" % Time.get_ticks_msec())
+
+# True once the prep window has nothing left to wait for: the catalog is warm
+# and the menu reports its off-thread work (profile store, version lookup,
+# asset pre-loads) finished. Polled once per frame during the window.
+func _startup_prep_ready() -> bool:
+	if not _catalog_warm_complete:
+		return false
+	var pending_menu := _get_embedded_menu_control()
+	if pending_menu == null or not pending_menu.has_method("is_startup_background_ready"):
+		return true
+	return bool(pending_menu.call("is_startup_background_ready"))
+
+func _attach_game_instance() -> void:
+	if _game_instance == null or not is_instance_valid(_game_instance) or _game_instance.get_parent() != null:
+		return
+	var pending_menu := _get_embedded_menu_control()
+	if _startup_intro != null and pending_menu != null and pending_menu.has_method("set_startup_intro"):
+		pending_menu.call("set_startup_intro", _startup_intro)
+	_game_attach_pending = false
+	var attach_started_ms := Time.get_ticks_msec()
+	var warm_progress: Vector2i = _startup_card_catalog.get_discovery_progress()
 	_flat_canvas_layer.add_child(_game_instance)
-	print("[STARTUP] t=%dms mainfork.tscn added to tree (MainMenu._ready complete)" % Time.get_ticks_msec())
-	call_deferred("_remove_early_loading_screen")
+	print("[STARTUP] t=%dms mainfork.tscn added to tree (MainMenu._ready complete, attach took %dms, catalog %d/%d warm)" % [
+		Time.get_ticks_msec(),
+		Time.get_ticks_msec() - attach_started_ms,
+		warm_progress.x,
+		warm_progress.y
+	])
+	call_deferred("_remove_startup_intro_layer")
 
 func _process(delta: float) -> void:
+	if _game_attach_pending:
+		_warm_card_catalog_while_held()
+		if _startup_prep_ready() or Time.get_ticks_msec() - _startup_prep_started_ms >= STARTUP_PREP_WINDOW_MAX_MS:
+			_attach_game_instance()
 	if not _legacy_3d_shell_active:
 		_update_software_cursor_position(get_viewport().get_mouse_position())
 		_sync_cursor_presentation()
@@ -640,6 +682,9 @@ func _sync_3d_display_to_window() -> void:
 			_camera.size = screen_size.y
 
 func _refresh_display_mode() -> void:
+	if _game_attach_pending:
+		# The scene exists but is held out of the tree during startup prep.
+		return
 	var wants_flat_2d := _should_show_flat_2d()
 	if wants_flat_2d == _is_flat_2d_mode and _is_game_instance_in_correct_parent():
 		return
@@ -695,7 +740,7 @@ func _should_show_flat_2d() -> bool:
 	return false
 
 func _update_stealth_fog_emitters() -> void:
-	if _stealth_fog_root == null or not is_instance_valid(_stealth_fog_root):
+	if _legacy_stealth_fog_cards == null or _stealth_fog_root == null or not is_instance_valid(_stealth_fog_root):
 		return
 	if not show_stealth_fog_3d:
 		_stealth_fog_root.visible = false
@@ -711,7 +756,7 @@ func _update_stealth_fog_emitters() -> void:
 	for control in _get_visible_stealth_zone_controls():
 		var key := str(control.get_instance_id())
 		active_keys[key] = true
-		var variant_seed := _get_stealth_fog_variant_seed(control)
+		var variant_seed: int = _legacy_stealth_fog_cards.get_variant_seed(control)
 		var fog_cluster := _stealth_fog_emitters.get(key, null) as Node3D
 		if fog_cluster == null or not is_instance_valid(fog_cluster):
 			fog_cluster = _create_stealth_fog_cluster(variant_seed)
@@ -831,7 +876,7 @@ func _get_visible_stealth_zone_controls() -> Array[Control]:
 		var control := node as Control
 		if control == null or not control.is_visible_in_tree():
 			continue
-		if _control_has_visible_stealth_creature(control):
+		if _legacy_stealth_fog_cards.has_visible_stealth_creature(control):
 			result.append(control)
 	return result
 
@@ -962,17 +1007,6 @@ func _find_first_label(root: Node) -> Label:
 			return found
 	return null
 
-func _control_has_visible_stealth_creature(control: Control) -> bool:
-	var zone := control.get("zone") as Zone
-	if zone == null:
-		return false
-	if zone.cards.is_empty():
-		return false
-	var card := zone.cards[0] as Card
-	if card == null:
-		return false
-	return card.is_stealth and card.card_type == Card.CardType.CREATURE
-
 func _place_stealth_fog_cluster(fog_cluster: Node3D, control: Control) -> void:
 	if _game_viewport == null:
 		return
@@ -1004,24 +1038,6 @@ func _create_stealth_fog_cluster(variant_seed: int) -> Node3D:
 	fog_cluster.add_child(_make_steady_stealth_mist())
 	_configure_stealth_fog_cluster_variant(fog_cluster, variant_seed)
 	return fog_cluster
-
-func _get_stealth_fog_variant_seed(control: Control) -> int:
-	var seed_parts: Array[String] = []
-	var zone := control.get("zone") as Zone
-	if zone != null:
-		seed_parts.append(str(zone.zone_type))
-		seed_parts.append(str(zone.zone_index))
-		if not zone.cards.is_empty():
-			var card := zone.cards[0] as Card
-			if card != null:
-				if "uid" in card and str(card.uid).strip_edges() != "":
-					seed_parts.append(str(card.uid))
-				else:
-					seed_parts.append(card.card_name)
-					seed_parts.append(card.art_path)
-	if seed_parts.is_empty():
-		seed_parts.append(str(control.get_instance_id()))
-	return posmod("|".join(seed_parts).hash(), 1000000)
 
 func _seeded_unit(seed_value: int, salt: int) -> float:
 	return float(posmod(("%d:%d" % [seed_value, salt]).hash(), 10000)) / 10000.0

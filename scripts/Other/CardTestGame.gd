@@ -255,15 +255,23 @@ func _setup_test_board() -> void:
 
 func load_featured_card_test_scenario() -> void:
 	_reset_test_match_state()
+	var askelladen := Askelladen.new()
 	var manifestations: Array[Card] = [
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
+	var choices: Array[Card] = [GalaTura.new(), askelladen]
+	choices.append_array(manifestations)
 	_show_card_selection_overlay(
-		"Choose an Active God to test",
-		manifestations,
+		"Choose a card to test",
+		choices,
 		func(chosen: Card) -> void:
-			load_active_god_test_scenario(gods[manifestations.find(chosen)]),
+			if chosen is GalaTura:
+				load_gala_tura_test_scenario()
+			elif chosen == askelladen:
+				load_card_selection_test_scenario(true)
+			else:
+				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		Callable(), "", "", true, false
 	)
 
@@ -762,7 +770,7 @@ func load_ragnarok_animation_test_scenario() -> void:
 	)
 	update_ui()
 
-func load_card_selection_test_scenario() -> void:
+func load_card_selection_test_scenario(test_askelladen: bool = false) -> void:
 	_reset_test_match_state()
 	_add_test_god(player1, Odin.new())
 	_add_test_god(player2, Thor.new())
@@ -791,7 +799,8 @@ func load_card_selection_test_scenario() -> void:
 		_place_test_prepared_card(player, player.reserve_zones[0], HeroicStand.new())
 		_place_test_prepared_card(player, player.frontline_zones[0], HeroicStand.new())
 		# Keep visible targets on both sides for the meteor storm animation.
-		_place_test_board_card(player, player.frontline_zones[2], HariiWarrior.new())
+		var frontline_creature: Card = Askelladen.new() if test_askelladen and player == player1 else HariiWarrior.new()
+		_place_test_board_card(player, player.frontline_zones[2], frontline_creature)
 		_place_test_board_card(player, player.reserve_zones[2], BrownBear.new())
 		player.spend_mana(player.mana)
 		player.gain_mana(40)
@@ -818,6 +827,12 @@ func load_card_selection_test_scenario() -> void:
 		+ "Choose a card and pass priority to prime it; reopen the power to test smaller fans as targets leave. "
 		+ "Open the graveyard to compare the pile viewer, including the two ineligible cards."
 	)
+	if test_askelladen:
+		action_label.text = (
+			"Choose Mana, then activate Call of the Valkyrie to see the light-blue glow "
+			+ "around the graveyard choices before you pick one. "
+			+ "Attack the opposing Harii Warrior with Askelladen to test Tactical Retreat."
+		)
 	update_ui()
 
 func load_gala_tura_test_scenario() -> void:
@@ -828,7 +843,8 @@ func load_gala_tura_test_scenario() -> void:
 	# P1 controls Gala-Tura. When it is destroyed, its Water of Life destroyed
 	# trigger offers up to 3 graveyard creatures to return to the bottom of the deck.
 	var gala_tura := GalaTura.new()
-	_place_test_board_card(player1, player1.frontline_zones[0], gala_tura, Card.CreatureMode.AGGRESSIVE)
+	_place_test_board_card(player1, player1.frontline_zones[2], gala_tura)
+	_place_test_board_card(player2, player2.frontline_zones[2], ValkyrieWarrior.new())
 
 	# Valid targets: creatures in P1's graveyard (not Gala-Tura itself, not a god).
 	for _copy in range(3):
@@ -861,10 +877,9 @@ func load_gala_tura_test_scenario() -> void:
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
 	action_label.text = (
-		"Gala-Tura Water of Life Test. P1 controls Gala-Tura with graveyard creatures. "
-		+ "Choose Mana for upkeep, then destroy Gala-Tura to open the Water of Life prompt. "
-		+ "Click up to 3 graveyard creatures, then Submit (or Decline). "
-		+ "Returned creatures go to the bottom of P1's deck."
+		"Choose Mana, then attack the opposing Valkyrie Warrior with Gala-Tura. "
+		+ "Pass priority to resolve combat and open Water of Life. "
+		+ "Check the light-blue glow before choosing up to 3 graveyard creatures, then click Submit or Decline."
 	)
 	update_ui()
 

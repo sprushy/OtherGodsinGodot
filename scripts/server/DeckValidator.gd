@@ -12,8 +12,14 @@ static var _shared_cards_by_name: Dictionary = {}
 
 var _cards_by_name: Dictionary = {}
 
-func _init() -> void:
-	_cards_by_name = _get_shared_cards_by_name()
+# Resolved on first use rather than in _init(): building the lookup loads the
+# whole card catalog, which must not happen just because a validator was
+# constructed (MainMenu holds one as a member initializer, and that used to
+# force the full synchronous catalog load during PackedScene.instantiate(),
+# defeating the frame-budgeted warm-up).
+func _ensure_cards_by_name() -> void:
+	if _cards_by_name.is_empty():
+		_cards_by_name = _get_shared_cards_by_name()
 
 static func _get_shared_cards_by_name() -> Dictionary:
 	if _shared_cards_by_name.is_empty():
@@ -54,6 +60,7 @@ func validate_deck(
 	special_setup: Dictionary = {},
 	reinforcements: Dictionary = {}
 ) -> Dictionary:
+	_ensure_cards_by_name()
 	var sanitized_cards: Dictionary = {}
 	var sanitized_reinforcements: Dictionary = {}
 	var god_count := 0
@@ -276,6 +283,7 @@ static func cards_to_counts(deck: Array[Card]) -> Dictionary:
 	return counts
 
 func _validate_special_setup(special_setup: Dictionary, god_template, power_count: int) -> Dictionary:
+	_ensure_cards_by_name()
 	var sanitized_slots := TiamatScript.get_slot_card_names_from_setup(special_setup)
 	var canonical_slots: Array = []
 	var occupied_slot_count := 0
@@ -394,6 +402,7 @@ func _max_copies(card) -> int:
 	return 3
 
 func _get_illegal_active_gods_for_deck(sanitized_cards: Dictionary, god_template) -> PackedStringArray:
+	_ensure_cards_by_name()
 	var illegal_active_gods: PackedStringArray = []
 	var god_card := god_template as GodCard
 	for card_name in sanitized_cards.keys():

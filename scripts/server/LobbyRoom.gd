@@ -1,10 +1,12 @@
 extends RefCounted
 class_name LobbyRoom
 
+const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
+
 const MAX_PLAYERS: int = 2
-const STATUS_WAITING := "waiting"
-const STATUS_READY := "ready"
-const STATUS_IN_MATCH := "in_match"
+const STATUS_WAITING := LobbyProtocolScript.STATUS_WAITING
+const STATUS_READY := LobbyProtocolScript.STATUS_READY
+const STATUS_IN_MATCH := LobbyProtocolScript.STATUS_IN_MATCH
 
 var room_id: String = ""
 var host_session_id: String = ""
@@ -230,46 +232,6 @@ static func compute_deck_hash(
 	special_setup: Dictionary = {},
 	reinforcements: Dictionary = {}
 ) -> String:
-	var card_rows: Array[String] = []
-	for raw_card_name in deck_cards.keys():
-		var card_name := str(raw_card_name).strip_edges()
-		if card_name.is_empty():
-			continue
-		card_rows.append("%s=%d" % [card_name, int(deck_cards[raw_card_name])])
-	card_rows.sort()
-	var reinforcement_rows: Array[String] = []
-	for raw_card_name in reinforcements.keys():
-		var reinforcement_name := str(raw_card_name).strip_edges()
-		if reinforcement_name.is_empty():
-			continue
-		reinforcement_rows.append("%s=%d" % [reinforcement_name, int(reinforcements[raw_card_name])])
-	reinforcement_rows.sort()
-	var special_rows: Array[String] = []
-	var tiamat_slots = special_setup.get("tiamat_slots", [])
-	if tiamat_slots is Array:
-		for slot_index in range((tiamat_slots as Array).size()):
-			var raw_slot = (tiamat_slots as Array)[slot_index]
-			if raw_slot is not Array:
-				continue
-			var slot_rows: Array[String] = []
-			for raw_card_name in raw_slot:
-				var card_name := str(raw_card_name).strip_edges()
-				if not card_name.is_empty():
-					slot_rows.append(card_name)
-			slot_rows.sort()
-			if not slot_rows.is_empty():
-				special_rows.append("slot%d=%s" % [slot_index + 1, ",".join(slot_rows)])
-	var art_variants = special_setup.get("art_variants", {})
-	if art_variants is Dictionary:
-		for raw_card_name in (art_variants as Dictionary).keys():
-			var card_name := str(raw_card_name).strip_edges()
-			var variant_index := int((art_variants as Dictionary)[raw_card_name])
-			if not card_name.is_empty() and variant_index > 0:
-				special_rows.append("art:%s=%d" % [card_name, variant_index])
-	special_rows.sort()
-	return "%s|%s|%s|%s" % [
-		deck_name.strip_edges(),
-		"|".join(card_rows),
-		"|".join(reinforcement_rows),
-		"|".join(special_rows)
-	]
+	# Shared implementation lives in LobbyProtocol so the client can use it
+	# without compiling the server-side lobby room.
+	return LobbyProtocolScript.compute_deck_hash(deck_name, deck_cards, special_setup, reinforcements)

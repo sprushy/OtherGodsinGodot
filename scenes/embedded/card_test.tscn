@@ -1,0 +1,135 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" uid="uid://djmg62uqlhyam" path="res://scripts/Other/CardTestGame.gd" id="3_cardtest"]
+[ext_resource type="Script" uid="uid://dnmbsa6uaibgw" path="res://scripts/ui/DrawDeckButton.gd" id="8_draw_deck"]
+[ext_resource type="Script" path="res://scripts/ui/ManaWellButton.gd" id="9_mana_well"]
+
+[node name="CardTest" type="Control" unique_id=-1294967294]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("3_cardtest")
+
+[node name="MainHBox" type="HBoxContainer" parent="." unique_id=-1294967293]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="LeftPanel" type="VBoxContainer" parent="MainHBox" unique_id=-1294967292]
+custom_minimum_size = Vector2(180, 0)
+layout_mode = 2
+
+[node name="LeftTopSpacer" type="Control" parent="MainHBox/LeftPanel" unique_id=199465739]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="ActionLabel" type="Label" parent="MainHBox/LeftPanel" unique_id=-1294967291]
+layout_mode = 2
+theme_override_font_sizes/font_size = 24
+autowrap_mode = 3
+
+[node name="ChoiceContainer" type="VBoxContainer" parent="MainHBox/LeftPanel" unique_id=-1294967290]
+layout_mode = 2
+
+[node name="ChoiceIntroLabel" type="Label" parent="MainHBox/LeftPanel/ChoiceContainer" unique_id=2043498698]
+layout_mode = 2
+text = "Choose one:"
+
+[node name="DrawButton" type="Button" parent="MainHBox/LeftPanel/ChoiceContainer" unique_id=-1294967289]
+layout_mode = 2
+text = "Gain 1 Mana + Card"
+script = ExtResource("8_draw_deck")
+
+[node name="ManaButton" type="Button" parent="MainHBox/LeftPanel/ChoiceContainer" unique_id=-1294967288]
+layout_mode = 2
+text = "Gain 5 Mana"
+disabled = true
+script = ExtResource("9_mana_well")
+
+[node name="PlacementContainer" type="VBoxContainer" parent="MainHBox/LeftPanel" unique_id=-1294967287]
+layout_mode = 2
+
+[node name="AggressiveStanceBtn" type="Button" parent="MainHBox/LeftPanel/PlacementContainer" unique_id=-1294967286]
+layout_mode = 2
+text = "Aggressive Stance"
+
+[node name="DefensiveStanceBtn" type="Button" parent="MainHBox/LeftPanel/PlacementContainer" unique_id=-1294967285]
+layout_mode = 2
+text = "Defensive Stance"
+
+[node name="StealthModeBtn" type="Button" parent="MainHBox/LeftPanel/PlacementContainer" unique_id=-1294967284]
+layout_mode = 2
+text = "Stealth Mode"
+
+[node name="ToggleModeButton" type="Button" parent="MainHBox/LeftPanel/PlacementContainer" unique_id=-1294967283]
+layout_mode = 2
+text = "Toggle Stance"
+
+[node name="LeftBottomSpacer" type="Control" parent="MainHBox/LeftPanel" unique_id=1727551263]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="CenterPanel" type="VBoxContainer" parent="MainHBox" unique_id=-1294967282]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="TopSpacer" type="Control" parent="MainHBox/CenterPanel" unique_id=-1294967281]
+custom_minimum_size = Vector2(0, 2)
+layout_mode = 2
+
+[node name="EnemyBoardContainer" type="VBoxContainer" parent="MainHBox/CenterPanel" unique_id=-1294967280]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="BoardSeparator" type="Panel" parent="MainHBox/CenterPanel" unique_id=-1294967279]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+
+[node name="BoardContainer" type="VBoxContainer" parent="MainHBox/CenterPanel" unique_id=-1294967278]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="HandContainer" type="VBoxContainer" parent="MainHBox/CenterPanel" unique_id=-1294967277]
+layout_mode = 2
+
+[node name="RightPanel" type="VBoxContainer" parent="MainHBox" unique_id=-1294967276]
+custom_minimum_size = Vector2(180, 0)
+layout_mode = 2
+
+[node name="RightTopSpacer" type="Control" parent="MainHBox/RightPanel" unique_id=1629353732]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="TurnLabel" type="Label" parent="MainHBox/RightPanel" unique_id=-1294967275]
+layout_mode = 2
+autowrap_mode = 3
+
+[node name="EndTurnButton" type="Button" parent="MainHBox/RightPanel" unique_id=-1294967274]
+layout_mode = 2
+text = "End Turn"
+
+[node name="RightBottomSpacer" type="Control" parent="MainHBox/RightPanel" unique_id=1474344058]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="StatsContainer" type="VBoxContainer" parent="MainHBox/RightPanel" unique_id=-1294967272]
+layout_mode = 2
+
+[node name="ForfeitButton" type="Button" parent="." unique_id=-104210337]
+layout_mode = 0
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -128.0
+offset_top = -60.0
+offset_right = -16.0
+offset_bottom = -32.0
+text = "Forfeit"
+

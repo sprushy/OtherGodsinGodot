@@ -5,9 +5,9 @@ const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
 const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
 
-const MIN_USERNAME_LENGTH := 3
-const MAX_USERNAME_LENGTH := 24
-const MIN_PASSWORD_LENGTH := 8
+const MIN_USERNAME_LENGTH := LobbyProtocolScript.MIN_USERNAME_LENGTH
+const MAX_USERNAME_LENGTH := LobbyProtocolScript.MAX_USERNAME_LENGTH
+const MIN_PASSWORD_LENGTH := LobbyProtocolScript.MIN_PASSWORD_LENGTH
 const PASSWORD_HASH_SCHEME := "pbkdf2_hmac_sha256_v1"
 const PASSWORD_HASH_ITERATIONS := 120000
 const PASSWORD_HASH_BYTES := 32

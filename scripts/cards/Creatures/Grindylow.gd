@@ -1,7 +1,8 @@
 extends CreatureCard
 class_name Grindylow
 
-const ART_PATH := "res://images/card_art/creatures/grindylow.png"
+const ART_PATH := "res://images/card_art/creatures/grindylow_misty_mountain_ravine.png"
+const ALT_ART_PATH := "res://images/card_art/creatures/grindylow.png"
 
 func _init() -> void:
 	super._init()
@@ -21,6 +22,7 @@ func _init() -> void:
 	culture = "Triskelion"
 	artist = "User provided art"
 	art_path = ART_PATH
+	art_variants = [ART_PATH, ALT_ART_PATH]
 
 func on_reveal(game_manager: GameManager) -> void:
 	if game_manager == null or abilities_suppressed():

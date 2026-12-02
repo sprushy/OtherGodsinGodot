@@ -2048,6 +2048,7 @@ func _show_pause_menu() -> void:
 		Callable(self, "_get_settings_menu_number_value"),
 		Callable(self, "_set_settings_menu_number_value")
 	))
+	GameSettingsTabsScript.add_display_tab(settings_tabs, get_tree().root)
 	settings_tabs.add_child(GameSettingsTabsScript.build_god_tab(
 		Callable(self, "_get_settings_menu_value"),
 		Callable(self, "_set_settings_menu_value"),
@@ -14795,7 +14796,7 @@ func _show_card_selection_overlay(
 	for card: Card in cards:
 		var wrapper := PanelContainer.new()
 		wrapper.mouse_filter = Control.MOUSE_FILTER_STOP
-		wrapper.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		_apply_overlay_card_aura(wrapper, card, false)
 		fan.add_card(wrapper)
 
 		var card_vbox := VBoxContainer.new()
@@ -14824,9 +14825,6 @@ func _show_card_selection_overlay(
 		})
 
 	_overlay_card_wrappers = card_wrappers.duplicate()
-	if multi_select:
-		_refresh_overlay_multi_select_visuals()
-		_update_overlay_multi_select_status()
 
 	var refresh_search_filter := func(query: String) -> void:
 		var visible_count := 0
@@ -14973,17 +14971,26 @@ func _refresh_overlay_multi_select_visuals() -> void:
 		var wrapper := entry.get("wrapper") as Control
 		if wrapper == null:
 			continue
-		var is_selected := entry_card in _overlay_selected_cards
-		var style := StyleBoxFlat.new()
-		style.bg_color = Color(0.16, 0.18, 0.26, 0.96) if is_selected else Color(0.06, 0.06, 0.10, 0.90)
-		style.border_color = Color(0.95, 0.78, 0.28, 1.0) if is_selected else Color(0.52, 0.64, 0.92, 0.58)
-		for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-			style.set_border_width(side as Side, 2)
-		style.corner_radius_top_left = 6
-		style.corner_radius_top_right = 6
-		style.corner_radius_bottom_left = 6
-		style.corner_radius_bottom_right = 6
-		wrapper.add_theme_stylebox_override("panel", style)
+		_apply_overlay_card_aura(wrapper, entry_card, entry_card in _overlay_selected_cards)
+
+func _apply_overlay_card_aura(wrapper: Control, card: Card, is_selected: bool) -> void:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.06, 0.06, 0.10, 0.90)
+	style.border_color = Color(0.65, 0.85, 1.0, 0.95)
+	style.shadow_color = Color(0.32, 0.70, 1.0, 0.76)
+	style.shadow_size = 24
+	if is_selected:
+		style.bg_color = Color(0.21, 0.15, 0.05, 0.96)
+		style.border_color = Color(1.0, 0.83, 0.36)
+		style.shadow_color = Color(1.0, 0.67, 0.12, 0.95)
+		style.shadow_size = 30
+	elif card != null and card.current_zone != null and card.current_zone.zone_type == Zone.ZoneType.GRAVEYARD:
+		style.border_color = Color(0.24, 0.24, 0.29)
+		style.shadow_color = Color(0.0, 0.0, 0.0, 1.0)
+		style.shadow_size = 30
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(6)
+	wrapper.add_theme_stylebox_override("panel", style)
 
 func _update_overlay_multi_select_status() -> void:
 	if _overlay_status_label == null or not is_instance_valid(_overlay_status_label):
@@ -15010,7 +15017,6 @@ func _build_selection_overlay_card_preview(card: Card, reveal_hidden_card: bool 
 	vc.set_hover_use_board_popup(true, game_manager)
 	vc.set_hover_preview_when_disabled(true)
 	vc.set_disabled(true, false)
-	vc.set_selection_glow(true)
 	vc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	# Hover details stay available while clicks bubble to the selection wrapper.
 	vc.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -15029,9 +15035,7 @@ func _make_hidden_selection_preview(card: Card) -> Control:
 
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.08, 0.08, 0.12, 1.0)
-	style.border_color = Color(1.0, 0.84, 0.42, 0.85)
-	style.shadow_color = Color(1.0, 0.76, 0.25, 0.32)
-	style.shadow_size = 10
+	style.border_color = Color(0.24, 0.24, 0.29)
 	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
 		style.set_border_width(side as Side, 2)
 	style.corner_radius_top_left = 5
@@ -16503,19 +16507,6 @@ func _prompt_champions_call_shelving(god: GodCard, on_complete: Callable, on_can
 		selected_targets = selected_targets.slice(0, max_shelve_count)
 
 	var wrapper_map: Dictionary = {}
-	var apply_wrapper_style := func(wrapper: PanelContainer, is_selected: bool) -> void:
-		if wrapper == null:
-			return
-		var style := StyleBoxFlat.new()
-		style.bg_color = Color(0.16, 0.18, 0.26, 0.96) if is_selected else Color(0.06, 0.06, 0.10, 0.90)
-		style.border_color = Color(0.95, 0.78, 0.28, 1.0) if is_selected else Color(0.52, 0.64, 0.92, 0.58)
-		for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-			style.set_border_width(side as Side, 2)
-		style.corner_radius_top_left = 6
-		style.corner_radius_top_right = 6
-		style.corner_radius_bottom_left = 6
-		style.corner_radius_bottom_right = 6
-		wrapper.add_theme_stylebox_override("panel", style)
 
 	var refresh_selection_state := func() -> void:
 		if max_shelve_count <= 0:
@@ -16529,7 +16520,8 @@ func _prompt_champions_call_shelving(god: GodCard, on_complete: Callable, on_can
 			confirm_btn.disabled = false
 		for choice in available_choices:
 			var wrapper := wrapper_map.get(choice) as PanelContainer
-			apply_wrapper_style.call(wrapper, choice in selected_targets)
+			if wrapper != null:
+				_apply_overlay_card_aura(wrapper, choice, choice in selected_targets)
 
 	if has_shelve_choices:
 		var scroll := ScrollContainer.new()
@@ -16552,7 +16544,7 @@ func _prompt_champions_call_shelving(god: GodCard, on_complete: Callable, on_can
 			wrapper.mouse_filter = Control.MOUSE_FILTER_STOP
 			hbox.add_child(wrapper)
 			wrapper_map[card] = wrapper
-			apply_wrapper_style.call(wrapper, card in selected_targets)
+			_apply_overlay_card_aura(wrapper, card, card in selected_targets)
 
 			var card_vbox := VBoxContainer.new()
 			card_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE

@@ -1,8 +1,6 @@
 extends Control
 
 const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
-const LobbyServerScript = preload("res://scripts/server/LobbyServer.gd")
-const AccountStoreScript = preload("res://scripts/server/AccountStore.gd")
 const LobbyClientScript = preload("res://scripts/client/LobbyClient.gd")
 const AppReleaseInfoScript = preload("res://scripts/client/AppReleaseInfo.gd")
 const MacOSSelfUpdaterScript = preload("res://scripts/client/MacOSSelfUpdater.gd")
@@ -11,11 +9,15 @@ const DeckCatalogUtilsScript = preload("res://scripts/core/DeckCatalogUtils.gd")
 const LocalProfileStoreScript = preload("res://scripts/core/LocalProfileStore.gd")
 const CardCatalogScript = preload("res://scripts/cards/CardCatalog.gd")
 const DeckValidatorScript = preload("res://scripts/server/DeckValidator.gd")
-const PracticeAutofillDeckFactoryScript = preload("res://scripts/server/PracticeAutofillDeckFactory.gd")
-const PracticeFuzzPlayerBotScript = preload("res://scripts/bots/PracticeFuzzPlayerBot.gd")
-const BotGameInputScript = preload("res://scripts/bots/BotGameInput.gd")
-const HostHuntingTacticsBotScript = preload("res://scripts/bots/HostHuntingTacticsBot.gd")
-const NetworkClientSmokeBotScript = preload("res://scripts/bots/NetworkClientSmokeBot.gd")
+# Smoke/debug-only helpers. Kept as paths so they are loaded on demand instead
+# of being compiled as part of the menu's startup dependency graph.
+const PRACTICE_AUTOFILL_DECK_FACTORY_PATH := "res://scripts/server/PracticeAutofillDeckFactory.gd"
+const BOT_GAME_INPUT_PATH := "res://scripts/bots/BotGameInput.gd"
+const HOST_HUNTING_TACTICS_BOT_PATH := "res://scripts/bots/HostHuntingTacticsBot.gd"
+const GAMEPLAY_SMOKE_SCRIPT_PATH := "res://scripts/Other/MainMenuGameplaySmoke.gd"
+# In-process lobby server: only the smoke harness hosts one inside the client,
+# so its server-side dependency graph stays out of the menu's startup load.
+const LOBBY_SERVER_PATH := "res://scripts/server/LobbyServer.gd"
 const LoadingBarScript = preload("res://scripts/ui/LoadingBar.gd")
 const MatchLoadingHintsScript = preload("res://scripts/ui/MatchLoadingHints.gd")
 const SmallScreenPlayViewScript = preload("res://scripts/ui/SmallScreenPlayView.gd")
@@ -36,9 +38,9 @@ const RankedProgressionScript = preload("res://scripts/server/RankedProgression.
 const MatchRankOutline = preload("res://scripts/ui/MatchRankOutline.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
 const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
-const LobbyRoomScript = preload("res://scripts/server/LobbyRoom.gd")
 const HostReachabilityProbeScript = preload("res://scripts/network/HostReachabilityProbe.gd")
 const PunchReflectorScript = preload("res://scripts/network/PunchReflector.gd")
+const YggdrasilIntroScript = preload("res://scripts/ui/YggdrasilIntro.gd")
 const STARTUP_SPLASH_IMAGE_PATH := "res://images/ui/splash/other_gods_splash.png"
 const STARTUP_SPLASH_SLICE_COUNT := 14
 const STARTUP_SPLASH_SLIDE_SECONDS := 1.15
@@ -56,6 +58,11 @@ const STARTUP_MUSIC_TRACK_IF_THEY_HAD_HEARTS := "if_they_had_hearts"
 const STARTUP_MUSIC_TRACK_RELAXING_TIME := "relaxing_time"
 const DEFAULT_STARTUP_MUSIC_TRACK := STARTUP_MUSIC_TRACK_IF_THEY_HAD_HEARTS
 const PRACTICE_THOR_SCENE_PATH := "res://scenes/practice_thor_game.tscn"
+const DECK_BUILDER_SCRIPT_PATH := "res://scripts/ui/DeckBuilderUI.gd"
+# The match controllers are kept out of mainfork.tscn so the menu does not have
+# to compile them at startup; each is instantiated on first use instead.
+const MOCK_GAME_SCENE_PATH := "res://scenes/embedded/mock_game.tscn"
+const CARD_TEST_SCENE_PATH := "res://scenes/embedded/card_test.tscn"
 const STORY_STEP_ONE_SCENE_PATH := "res://scenes/story_step_one.tscn"
 const POPUP_BOOK_SCENE_PATH := "res://scenes/popup_book_board.tscn"
 const DEDICATED_LOBBY_ENTRY_SCRIPT_PATH := "res://scripts/server/DedicatedLobbyServerMain.gd"
@@ -105,6 +112,7 @@ const MENU_PRIMARY_BUTTON_FONT_SIZE := 32
 const MENU_PRIMARY_BUTTON_MIN_WIDTH := 420.0
 const MENU_PRIMARY_BUTTON_MIN_HEIGHT := 68.0
 const MENU_VIEWPORT_MARGIN := 24.0
+const MULTIPLAYER_SEEK_LIST_PREFERRED_HEIGHT := 320.0
 const MENU_BUTTON_FONT_SIZE := 24
 const MENU_BUTTON_MIN_HEIGHT := 52.0
 const MENU_TEXT_FONT_SIZE := 20
@@ -134,11 +142,11 @@ const AUTH_BUTTON_MIN_HEIGHT := MENU_PRIMARY_BUTTON_MIN_HEIGHT
 @onready var menu_container = $MenuContainer
 @onready var game_container = $GameContainer
 @onready var title_label = $MenuContainer/TitleLabel
-@onready var rules_button = $MenuContainer/RulesButton
-@onready var tutorial_button = $MenuContainer/TutorialButton
-@onready var story_button = $MenuContainer/StoryButton
 @onready var multiplayer_container = $MenuContainer/MultiplayerContainer
-@onready var multiplayer_button = $MenuContainer/MultiplayerButton
+@onready var opening_menu_button: Button = $MenuContainer/OpeningMenuButton
+@onready var tournaments_button: Button = $MenuContainer/MultiplayerContainer/ArenaActions/TournamentsButton
+@onready var _friends_button: Button = $MenuContainer/MultiplayerContainer/ArenaActions/FriendsButton
+@onready var arena_deck_builder_button: Button = $MenuContainer/MultiplayerContainer/ArenaActions/DeckBuilderButton
 @onready var multiplayer_back_button = $MenuContainer/MultiplayerContainer/MultiplayerHeaderRow/BackButton
 @onready var ip_line_edit = $MenuContainer/MultiplayerContainer/IPLineEdit
 @onready var player_name_line_edit = $MenuContainer/MultiplayerContainer/PlayerNameLineEdit
@@ -176,7 +184,7 @@ var _tournament_smoke_watch_requested: bool = false
 var _tournament_smoke_watch_verified: bool = false
 var _tournament_smoke_observer: LobbyClient = null
 var _tournament_driver = null
-var lobby_server: LobbyServer = null
+var lobby_server = null
 var lobby_client: LobbyClient = null
 var tournament_container: PanelContainer
 var tournament_panel = null
@@ -184,7 +192,7 @@ var _current_room_snapshot: Dictionary = {}
 var _open_seek_rooms: Array[Dictionary] = []
 var _bot_match_live: Array = []
 var _seek_action_row: VBoxContainer
-var _seek_action_rows: Array[HBoxContainer] = []
+var _seek_action_rows: Array[HFlowContainer] = []
 var _bot_league_section: VBoxContainer
 var _ladder_button: Button
 var _quarantined_bots_button: Button
@@ -293,6 +301,15 @@ var _dedicated_lobby_connect_attempts_remaining: int = 0
 ## the card catalog and bot pools before it signals readiness.
 var _dedicated_lobby_ready_wait_started_msec: int = 0
 var _local_profile_store = null
+# Background startup preload (see prepare_startup_background): the profile
+# store parses a multi-megabyte JSON file and editor builds shell out to git for
+# the version label, so Main3D starts both on a Thread while the intro is the
+# only thing on screen.
+var _startup_background_thread: Thread = null
+var _local_profile_preloaded_store = null
+var _local_profile_preloaded_profile: Dictionary = {}
+var _startup_preloaded_asset_paths: PackedStringArray = []
+var _menu_feature_warm_started: bool = false
 var _local_profile_id: String = ""
 var _selected_multiplayer_deck_id: String = ""
 var _multiplayer_deck_entries: Array[Dictionary] = []
@@ -339,7 +356,6 @@ var _auth_onboarding_auto_login_toggle: CheckButton = null
 var _auth_onboarding_save_password_toggle: CheckButton = null
 var _auth_onboarding_game_updates_toggle: CheckButton = null
 var _auth_onboarding_continue_button: Button = null
-var _settings_button: Button = null
 var _settings_overlay: Control = null
 var _settings_music_mute_toggle: CheckButton = null
 var _settings_account_status_label: Label = null
@@ -455,13 +471,13 @@ var _tutorial_coach_target: Node = null
 var _tutorial_coach_baseline: Dictionary = {}
 var _tutorial_coach_seen_stack: bool = false
 var _seek_auto_refresh_elapsed: float = 0.0
+var _players_online_slot: Control = null
 var _players_online_label: Label = null
 var _players_online_refresh_elapsed: float = 0.0
 var _players_online_request_pending: bool = false
 var _players_online_request_time: float = 0.0
 var _seek_list_request_pending: bool = false
 var _request_next_notices: VBoxContainer = null
-var _deck_picker_button: Button = null
 var _deck_picker_popup: PanelContainer = null
 var _deck_picker_popup_list: VBoxContainer = null
 var _multiplayer_deck_summary_art: TextureRect = null
@@ -473,7 +489,6 @@ var _connected_server_version: String = ""
 var _menu_card_templates: Dictionary = {}
 var _menu_card_templates_built: bool = false
 var _menu_card_art_cache: Dictionary = {}
-var _friends_button: Button = null
 var _friends_overlay: Control = null
 var _friends_state: Dictionary = {}
 var _friends_status_label: Label = null
@@ -488,11 +503,16 @@ var _startup_splash_background: Control = null
 var _startup_splash_texture: Texture2D = null
 var _startup_splash_full_image: TextureRect = null
 var _startup_splash_slices: Array[TextureRect] = []
+var _startup_intro: YggdrasilIntroScript = null
+# True until _run_deferred_menu_startup() has run: deck/seek/resume refreshes
+# are skipped while the intro covers the menu so _ready() stays cheap.
+var _startup_deferred_menu_refresh_pending: bool = true
 var _startup_loading_overlay: Control = null
 var _startup_loading_status_label: Label = null
 var _startup_loading_bar: LoadingBar = null
 var _startup_loading_progress_tween: Tween = null
 var _startup_loading_finished: bool = false
+var _arena_startup_prompts_started := false
 var _match_loading_overlay: Control = null
 var _match_loading_hint_label: Label = null
 var _match_loading_bot_hint_label: Label = null
@@ -524,32 +544,37 @@ func _ready() -> void:
 	_load_audio_preferences()
 	_startup_trace("_ready: audio prefs loaded")
 	_ensure_startup_splash_background()
-	_build_startup_loading_overlay()
+	_build_startup_intro()
 	_build_match_loading_overlay()
 	_ensure_startup_music()
+	_startup_trace("_ready: splash, intro, overlays and music")
 	_prepare_startup_menu_fade()
 	_fit_to_viewport()
+	_startup_trace("_ready: viewport fit")
 	if OS.is_debug_build():
+		# The version label reads AppReleaseInfo, whose first lookup shells out
+		# to git in editor runs; that ran on the startup background worker.
+		_join_startup_background_thread()
 		_build_server_version_overlay()
 	_build_audio_mute_buttons()
+	_startup_trace("_ready: server version overlay and audio buttons")
 	if not OS.is_debug_build() and multiplayer_container != null:
 		multiplayer_container.visibility_changed.connect(_refresh_audio_mute_buttons)
+	menu_container.minimum_size_changed.connect(_refit_visible_multiplayer_menu)
 	get_viewport().size_changed.connect(_fit_to_viewport)
 	if ip_line_edit != null:
 		ip_line_edit.visible = false
 		ip_line_edit.text = _get_project_default_lobby_host()
 		ip_line_edit.placeholder_text = "Dedicated lobby IP or hostname"
 
-	_ensure_practice_thor_entry()
 	_hide_embedded_games()
 	_bind_game_signals()
 
-	var deck_btn = $MenuContainer/DeckBuilderButton
-	if deck_btn:
-		deck_btn.pressed.connect(_on_deck_builder_pressed)
+	arena_deck_builder_button.pressed.connect(_on_deck_builder_pressed)
+	tournaments_button.pressed.connect(_on_tournaments_pressed)
+	_friends_button.pressed.connect(_open_friends_overlay)
+	opening_menu_button.pressed.connect(_show_opening_menu)
 	_configure_debug_menu_entries()
-	if multiplayer_button:
-		multiplayer_button.pressed.connect(_on_multiplayer_pressed)
 	if multiplayer_back_button:
 		multiplayer_back_button.pressed.connect(_on_multiplayer_back_pressed)
 	if connect_button:
@@ -571,9 +596,6 @@ func _ready() -> void:
 	_startup_trace("_ready: multiplayer deck controls")
 	_build_auth_controls()
 	_startup_trace("_ready: auth controls")
-	_build_settings_controls()
-	_build_bug_report_controls()
-	_startup_trace("_ready: settings controls")
 	_ensure_local_profile_store()
 	_startup_trace("_ready: local profile store loaded")
 	_restore_auth_preferences()
@@ -582,63 +604,66 @@ func _ready() -> void:
 	_build_players_online_controls()
 	_build_recent_activity_panel()
 	_build_account_identity_controls()
-	_build_friends_controls()
+	_refresh_friends_button()
 	_build_resume_controls()
 	_build_active_match_rejoin_dialog()
 	_build_seek_format_controls()
 	_build_tournament_screen()
 	_startup_trace("_ready: misc controls built")
-	_apply_main_menu_text_sizing()
-	_startup_trace("_ready: text sizing applied")
-	_refresh_multiplayer_deck_options()
-	_startup_trace("_ready: multiplayer deck options refreshed")
-	_refresh_seek_list()
-	_refresh_multiplayer_action_state()
-	_restore_saved_resume_state()
-	_startup_trace("_ready: resume state restored")
+	# show_menu() applies text sizing; the deck/seek/resume refreshes wait for
+	# _run_deferred_menu_startup() so _ready stays cheap while the intro covers
+	# the menu. Smoke modes drive the menu immediately, so they run it now.
 	_smoke_config = _parse_smoke_config(OS.get_cmdline_user_args())
+	if not _smoke_config.is_empty():
+		_run_deferred_menu_startup()
 	_startup_trace("_ready: menu build complete, showing menu")
 	show_menu()
+	_startup_trace("_ready: menu shown (text sizing applied)")
 	if not _smoke_config.is_empty():
 		if menu_container != null:
 			menu_container.modulate.a = 1.0
-		_remove_startup_loading_overlay()
+		_remove_startup_intro()
 		call_deferred("_start_smoke_mode")
 	else:
 		call_deferred("_begin_startup_sequence")
 
 func _configure_debug_menu_entries() -> void:
-	var card_test_btn = $MenuContainer/CardTestButton
+	var card_test_btn: Button = $MenuContainer/CardTestButton
 	if not OS.is_debug_build():
-		for control in [title_label, rules_button, tutorial_button, story_button, card_test_btn]:
-			if control != null:
-				control.hide()
+		title_label.hide()
+		card_test_btn.hide()
 		return
-	if rules_button:
-		rules_button.pressed.connect(_open_rules_overlay)
-	if tutorial_button:
-		tutorial_button.pressed.connect(_open_tutorial_overlay)
-	if story_button:
-		story_button.pressed.connect(_on_story_pressed)
-	var popup_book_button := Button.new()
-	popup_book_button.name = "PopUpBookButton"
-	popup_book_button.text = "Pop-up Book"
-	popup_book_button.tooltip_text = "Explore the field as an interactive paper diorama."
-	popup_book_button.pressed.connect(_on_popup_book_pressed)
-	menu_container.add_child(popup_book_button)
-	if story_button != null:
-		menu_container.move_child(popup_book_button, story_button.get_index() + 1)
-	if card_test_btn:
-		card_test_btn.pressed.connect(_on_card_test_pressed)
-		var environment_test_btn := Button.new()
-		environment_test_btn.name = "EnvironmentTestButton"
-		environment_test_btn.text = "Environment Test"
-		environment_test_btn.pressed.connect(_on_environment_test_pressed)
-		menu_container.add_child(environment_test_btn)
-		menu_container.move_child(environment_test_btn, card_test_btn.get_index() + 1)
+	card_test_btn.pressed.connect(_on_card_test_pressed)
+	var environment_test_btn := Button.new()
+	environment_test_btn.name = "EnvironmentTestButton"
+	environment_test_btn.text = "Environment Test"
+	environment_test_btn.pressed.connect(_on_environment_test_pressed)
+	menu_container.add_child(environment_test_btn)
+	menu_container.move_child(environment_test_btn, card_test_btn.get_index() + 1)
 
 func _startup_trace(message: String) -> void:
 	print("[STARTUP] t=%dms %s" % [Time.get_ticks_msec(), message])
+
+func set_startup_intro(intro: YggdrasilIntroScript) -> void:
+	_startup_intro = intro
+
+func _build_startup_intro() -> void:
+	if _startup_intro == null:
+		_startup_intro = YggdrasilIntroScript.new()
+		add_child(_startup_intro)
+	else:
+		# Keep the existing animation running through the scene handoff.
+		_startup_intro.reparent(self, false)
+		_startup_intro.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_startup_trace("Yggdrasil intro handed off to MainMenu")
+	_startup_intro.set_menu_pending(true)
+	_startup_intro.name = "YggdrasilIntro"
+	_startup_intro.z_index = 2400
+
+func _remove_startup_intro() -> void:
+	if _startup_intro != null:
+		_startup_intro.queue_free()
+		_startup_intro = null
 
 func _build_startup_loading_overlay() -> void:
 	if _startup_loading_overlay != null and is_instance_valid(_startup_loading_overlay):
@@ -684,13 +709,7 @@ func _build_startup_loading_overlay() -> void:
 
 	var loading_bar := LoadingBarScript.new()
 	loading_bar.custom_minimum_size = Vector2(620.0, 86.0)
-	# Main3D's early loading screen (a replica of this overlay) hands off its
-	# bar progress here, so the fill continues across the swap instead of
-	# jumping backwards to the start.
-	var start_progress := 0.16
-	if get_parent() != null and get_parent().has_meta("early_loading_progress"):
-		start_progress = clampf(float(get_parent().get_meta("early_loading_progress")), 0.0, 0.9)
-	loading_bar.progress = start_progress
+	loading_bar.progress = 0.16
 	content.add_child(loading_bar)
 
 	var status := Label.new()
@@ -705,22 +724,10 @@ func _build_startup_loading_overlay() -> void:
 	_startup_loading_overlay = overlay
 	_startup_loading_status_label = status
 	_startup_loading_bar = loading_bar
-	# The overlay is short-lived and the startup stages now fire back-to-back,
-	# so the bar gets ONE smooth fill tween (fast start, slow approach) that is
-	# only replaced when loading actually finishes. Per-stage progress tweens
-	# were killing this tween mid-flight every frame, leaving the bar frozen
-	# near its start value before snapping to full. The chained crawl keeps the
-	# bar alive during long local loads instead of parking at 0.9, and the
-	# first segment's duration shrinks when the early loading screen already
-	# filled part of the way (or is skipped entirely if it crawled past 0.9, so
-	# the fill never moves backwards).
-	var fill_target := maxf(0.9, start_progress)
-	var fill_span := clampf((fill_target - start_progress) / (0.9 - 0.16), 0.0, 1.0)
 	var fill_tween := create_tween()
-	if fill_span > 0.0:
-		fill_tween.tween_property(_startup_loading_bar, "progress", fill_target, 2.2 * fill_span) \
-			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	fill_tween.tween_property(_startup_loading_bar, "progress", 0.97, 6.0) \
+	fill_tween.tween_property(loading_bar, "progress", 0.9, 2.2) \
+		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	fill_tween.tween_property(loading_bar, "progress", 0.97, 6.0) \
 		.set_trans(Tween.TRANS_LINEAR)
 	_startup_loading_progress_tween = fill_tween
 
@@ -820,49 +827,151 @@ func _finish_match_loading() -> void:
 func _begin_startup_sequence() -> void:
 	await get_tree().process_frame
 	_startup_trace("_begin_startup_sequence")
-	if _startup_loading_status_label != null and is_instance_valid(_startup_loading_status_label):
-		_startup_loading_status_label.text = "Restoring saved account..." if _startup_autologin_pending else "Sign in to continue"
-	# The update check and lobby autologin no longer gate the menu: they run
-	# while the remaining local loads finish, and their results surface through
-	# the menu status line / auth prompts once the loading overlay is gone.
-	# Progress is driven by the single overlay fill tween, not per-stage here.
-	_begin_startup_prompts()
-	_reveal_menu_when_local_loads_done()
-
-func _reveal_menu_when_local_loads_done() -> void:
+	if _startup_intro != null:
+		_startup_intro.settings_requested.connect(_open_startup_settings)
+		if _startup_intro.settings_pending:
+			_open_startup_settings()
 	await _wait_for_startup_background_loads()
 	if not is_instance_valid(self):
 		return
+	if _startup_intro != null:
+		_startup_intro.set_menu_pending(false)
+	_startup_trace("intro menu revealed")
 	_finish_startup_loading()
 
 func _finish_startup_loading() -> void:
 	if _startup_loading_finished:
 		return
 	_startup_loading_finished = true
+	# Text sizing was already applied by show_menu() in _ready().
+	if _startup_intro != null and _startup_intro.destination == &"":
+		await _startup_intro.destination_requested
+	await _open_intro_destination()
+	# Give the menu time to appear before preparing optional features.
+	await get_tree().create_timer(2.5).timeout
+	if is_instance_valid(self):
+		_warm_menu_features_in_background()
+
+func _open_intro_destination() -> void:
+	var opens_arena := _startup_intro != null and _startup_intro.destination == YggdrasilIntroScript.MULTIPLAYER
 	_startup_trace("_finish_startup_loading (menu reveal)")
-	_apply_main_menu_text_sizing()
-	if not _menu_card_templates_built:
-		_set_startup_loading_status("Loading card catalog...")
-		_set_startup_loading_progress(0.92, 0.25)
-		await _wait_for_startup_background_loads()
-		if not is_instance_valid(self):
-			return
-	_set_startup_loading_progress(1.0, 0.18)
-	# Release mouse input as soon as the local menu is ready.
-	# Fading a Control visually does not stop it intercepting clicks.
-	if _startup_loading_overlay != null and is_instance_valid(_startup_loading_overlay):
-		_startup_loading_overlay.hide()
-	_begin_startup_menu_fade()
-	if _startup_loading_overlay != null and is_instance_valid(_startup_loading_overlay):
+	# Arena owns its initial deck and seek refresh.
+	_run_deferred_menu_startup(not opens_arena)
+	if opens_arena:
+		_show_multiplayer_screen()
+		_prepare_open_multiplayer_screen()
+	menu_container.show()
+	_fit_main_menu_container_to_contents()
+	_refresh_server_version_overlay_visibility()
+	_refresh_audio_mute_buttons()
+	_begin_startup_menu_fade(not opens_arena)
+	if _startup_intro != null:
+		_startup_intro.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var tween := create_tween()
-		tween.tween_property(
-			_startup_loading_overlay,
-			"modulate:a",
-			0.0,
-			STARTUP_LOADING_FADE_SECONDS
-		).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		tween.tween_property(_startup_intro, "modulate:a", 0.0, STARTUP_LOADING_FADE_SECONDS) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 		await tween.finished
-	_remove_startup_loading_overlay()
+	_remove_startup_intro()
+	if opens_arena:
+		# Paint the lobby before restoring an account or starting a connection.
+		await get_tree().process_frame
+		if _is_multiplayer_screen_active():
+			if not _arena_startup_prompts_started:
+				_arena_startup_prompts_started = true
+				_begin_startup_prompts()
+			_connect_open_multiplayer_screen()
+
+func _show_opening_menu() -> void:
+	if _startup_intro != null:
+		return
+	menu_container.hide()
+	_build_startup_intro()
+	_startup_intro.settings_requested.connect(_open_startup_settings)
+	_startup_intro.destination_requested.connect(_open_intro_destination)
+	_startup_intro.set_menu_pending(false)
+
+func _warm_menu_features_in_background() -> void:
+	if _menu_feature_warm_started or not _smoke_config.is_empty():
+		return
+	_menu_feature_warm_started = true
+	var paths: Array[String] = [DECK_BUILDER_SCRIPT_PATH, MOCK_GAME_SCENE_PATH]
+	if OS.is_debug_build():
+		paths.append(CARD_TEST_SCENE_PATH)
+	for path in paths:
+		if not ResourceLoader.has_cached(path) and ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			ResourceLoader.load_threaded_request(path)
+	_startup_trace("deck builder and game scenes warming in the background")
+
+func _load_menu_feature(path: String, loading_message: String) -> Resource:
+	if is_instance_valid(_match_loading_overlay) and _match_loading_overlay.visible:
+		return null
+	var status := ResourceLoader.load_threaded_get_status(path)
+	if status == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+		if ResourceLoader.has_cached(path) or ResourceLoader.load_threaded_request(path) != OK:
+			return load(path)
+		status = ResourceLoader.load_threaded_get_status(path)
+	if status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		_begin_match_loading()
+		_match_loading_hint_label.text = loading_message
+		while status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			await get_tree().process_frame
+			status = ResourceLoader.load_threaded_get_status(path)
+		_finish_match_loading()
+	return ResourceLoader.load_threaded_get(path)
+
+func _open_startup_settings() -> void:
+	_startup_intro.settings_pending = false
+	_open_settings_overlay()
+
+# Deck, seek-list and resume refreshes depend on the card catalog and the
+# profile store. They are skipped while the intro covers the menu and run once
+# here, right before the menu is revealed, so MainMenu._ready() does not pay
+# for them before the player can see the result. The deck list can be left to
+# the caller when the screen being opened refreshes it itself (Arena).
+func _run_deferred_menu_startup(refresh_deck_options: bool = true) -> void:
+	if not _startup_deferred_menu_refresh_pending:
+		return
+	_startup_deferred_menu_refresh_pending = false
+	var started_ms := Time.get_ticks_msec()
+	if refresh_deck_options:
+		_refresh_multiplayer_deck_options()
+	_refresh_seek_list()
+	_refresh_multiplayer_action_state()
+	_restore_saved_resume_state()
+	_startup_trace("deferred menu startup (deck/seek/resume refresh) took %dms" % (Time.get_ticks_msec() - started_ms))
+
+# Called by Main3D once this node is instantiated but before it enters the tree,
+# while the intro is up. The threaded loader and profile worker
+# handle the resource loads and profile reads so the intro keeps animating and
+# _ready() later finds the work already done.
+func prepare_startup_background() -> void:
+	_startup_preloaded_asset_paths = get_startup_asset_paths()
+	for path in _startup_preloaded_asset_paths:
+		if ResourceLoader.exists(path):
+			ResourceLoader.load_threaded_request(path)
+	_start_local_profile_preload()
+
+# Polled by Main3D during the pre-attach prep window.
+func is_startup_background_ready() -> bool:
+	if _startup_background_thread != null and _startup_background_thread.is_alive():
+		return false
+	for path in _startup_preloaded_asset_paths:
+		if ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			return false
+	return true
+
+# Resources _ready() loads synchronously: the splash texture, the startup music
+# track and the default UI font.
+func get_startup_asset_paths() -> PackedStringArray:
+	var paths := PackedStringArray([
+		STARTUP_SPLASH_IMAGE_PATH,
+		_get_startup_music_path_for_track(get_startup_music_track()),
+	])
+	for font_path in UIFontScript.DEFAULT_UI_FONT_PATHS:
+		if ResourceLoader.exists(font_path) or FileAccess.file_exists(font_path):
+			paths.append(font_path)
+			break
+	return paths
 
 func _remove_startup_loading_overlay() -> void:
 	if _startup_loading_overlay != null and is_instance_valid(_startup_loading_overlay):
@@ -1386,11 +1495,9 @@ func _apply_seek_action_button_sizing() -> void:
 		_quarantined_bots_button.custom_minimum_size.y = _ladder_button.custom_minimum_size.y
 	if not is_instance_valid(_seek_action_row):
 		return
-	_seek_action_row.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	for row in _seek_action_rows:
 		if not is_instance_valid(row):
 			continue
-		row.alignment = BoxContainer.ALIGNMENT_BEGIN
 		for child in row.get_children():
 			if not child is Button:
 				continue
@@ -1516,9 +1623,42 @@ func _apply_line_edit_text_sizing(edit: LineEdit, font_size: int, min_height: fl
 func _fit_main_menu_container_to_contents() -> void:
 	if menu_container == null:
 		return
-	menu_container.reset_size()
-	menu_container.size.x = maxf(menu_container.size.x, MENU_PRIMARY_BUTTON_MIN_WIDTH)
+	var target_size: Vector2 = menu_container.get_combined_minimum_size()
+	if _is_multiplayer_screen_active():
+		_reserve_arena_host_rows(target_size.x)
+		target_size = menu_container.get_combined_minimum_size()
+		var available_height := get_viewport().get_visible_rect().size.y - MENU_VIEWPORT_MARGIN * 2.0
+		var extra_list_height: float = MULTIPLAYER_SEEK_LIST_PREFERRED_HEIGHT - seek_list.get_combined_minimum_size().y
+		target_size.y += clampf(available_height - target_size.y, 0.0, extra_list_height)
+	menu_container.size = target_size
 	_center_main_menu_container()
+
+func _reserve_arena_host_rows(available_width: float) -> void:
+	# Account capabilities arrive after the lobby opens. Budget the space for
+	# those buttons even while they are hidden so the Arena stays in place.
+	for row: HFlowContainer in _seek_action_rows:
+		var horizontal_gap := row.get_theme_constant("h_separation")
+		var vertical_gap := row.get_theme_constant("v_separation")
+		var line_width := 0.0
+		var line_height := 0.0
+		var reserved_height := 0.0
+		for button: Button in row.get_children():
+			if button == _stop_hosting_bot_matches_button:
+				continue
+			var button_size := button.get_combined_minimum_size()
+			if line_width > 0.0 and line_width + horizontal_gap + button_size.x > available_width:
+				reserved_height += line_height + vertical_gap
+				line_width = 0.0
+				line_height = 0.0
+			if line_width > 0.0:
+				line_width += horizontal_gap
+			line_width += button_size.x
+			line_height = maxf(line_height, button_size.y)
+		row.custom_minimum_size.y = reserved_height + line_height
+
+func _refit_visible_multiplayer_menu() -> void:
+	if _is_multiplayer_screen_active() and menu_container.is_visible_in_tree():
+		_fit_main_menu_container_to_contents()
 
 func _center_main_menu_container() -> void:
 	if menu_container == null:
@@ -1544,12 +1684,15 @@ func _prepare_startup_menu_fade() -> void:
 		return
 	menu_container.modulate.a = 0.0
 
-func _begin_startup_menu_fade() -> void:
+func _begin_startup_menu_fade(animate_background: bool) -> void:
 	if _startup_menu_fade_started or menu_container == null:
 		return
 	_startup_menu_fade_started = true
-	_startup_trace("_begin_startup_menu_fade (menu fade + splash slide start)")
-	_begin_startup_splash_animation()
+	_startup_trace("_begin_startup_menu_fade")
+	if animate_background:
+		_begin_startup_splash_animation()
+	else:
+		_on_startup_splash_animation_finished()
 	menu_container.modulate.a = 0.0
 	var tween := create_tween()
 	tween.tween_property(menu_container, "modulate:a", 1.0, STARTUP_MENU_FADE_SECONDS).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
@@ -1593,47 +1736,30 @@ func _bind_game_signals() -> void:
 			if not game.match_loading_finished.is_connected(loading_callback):
 				game.match_loading_finished.connect(loading_callback)
 
-func _ensure_practice_thor_entry() -> void:
-	if game_container == null or menu_container == null:
-		return
-	var practice_button = menu_container.get_node_or_null("PracticeThorButton")
-	if not _is_practice_thor_enabled():
-		if practice_button != null:
-			practice_button.visible = false
-		return
-	# The PracticeThor scene is instantiated lazily on first use (see
-	# _ensure_practice_thor_game) so startup only pays for the menu button.
-	if practice_button == null:
-		practice_button = Button.new()
-		practice_button.name = "PracticeThorButton"
-		practice_button.text = "Practice vs Thor"
-		menu_container.add_child(practice_button)
-		var insert_index := multiplayer_button.get_index() if multiplayer_button != null else menu_container.get_child_count() - 1
-		menu_container.move_child(practice_button, insert_index)
-	if practice_button != null:
-		practice_button.visible = true
-		var callback := Callable(self, "_on_practice_thor_pressed")
-		if not practice_button.pressed.is_connected(callback):
-			practice_button.pressed.connect(callback)
+func _ensure_embedded_game_scene(node_name: String, scene_path: String, packed: PackedScene = null) -> Node:
+	if game_container == null:
+		return null
+	var existing = game_container.get_node_or_null(node_name)
+	if existing != null:
+		return existing
+	if packed == null:
+		packed = load(scene_path) as PackedScene
+	var instance := packed.instantiate() if packed != null else null
+	if instance == null:
+		return null
+	instance.name = node_name
+	if instance is Control:
+		(instance as Control).visible = false
+	game_container.add_child(instance)
+	# Signal bindings normally happen in _ready for embedded games; games
+	# created lazily need the same connections before first use.
+	_bind_game_signals()
+	return instance
 
 func _ensure_practice_thor_game() -> Node:
 	if not _is_practice_thor_enabled():
 		return null
-	var practice_game = game_container.get_node_or_null("PracticeThor")
-	if practice_game != null:
-		return practice_game
-	var practice_scene := load(PRACTICE_THOR_SCENE_PATH)
-	var practice_instance = practice_scene.instantiate() if practice_scene is PackedScene else null
-	if practice_instance == null:
-		return null
-	practice_instance.name = "PracticeThor"
-	if practice_instance is Control:
-		(practice_instance as Control).visible = false
-	game_container.add_child(practice_instance)
-	# Signal bindings normally happen in _ready for embedded games; games
-	# created lazily need the same connections before first use.
-	_bind_game_signals()
-	return practice_instance
+	return _ensure_embedded_game_scene("PracticeThor", PRACTICE_THOR_SCENE_PATH)
 
 func _get_embedded_game_node_names() -> Array[String]:
 	var node_names: Array[String] = ["MockGame", "CardTest", "Story"]
@@ -1651,6 +1777,10 @@ func _show_embedded_game(node_name: String) -> Node:
 	_hide_embedded_games()
 	if node_name == "PracticeThor":
 		_ensure_practice_thor_game()
+	elif node_name == "MockGame":
+		_ensure_embedded_game_scene("MockGame", MOCK_GAME_SCENE_PATH)
+	elif node_name == "CardTest":
+		_ensure_embedded_game_scene("CardTest", CARD_TEST_SCENE_PATH)
 	var game = get_node_or_null("GameContainer/" + node_name)
 	if game != null:
 		if node_name == "PracticeThor":
@@ -1669,7 +1799,10 @@ func _fit_to_viewport() -> void:
 	position = Vector2.ZERO
 	size = get_viewport().get_visible_rect().size
 	_fit_tournament_screen()
-	_center_main_menu_container()
+	if _is_multiplayer_screen_active():
+		_fit_main_menu_container_to_contents()
+	else:
+		_center_main_menu_container()
 	_layout_recent_activity_panel()
 	_layout_startup_splash_background()
 	for node_name in _get_embedded_game_node_names():
@@ -1748,6 +1881,8 @@ func _refresh_server_version_overlay_visibility() -> void:
 	)
 
 func _process(delta: float) -> void:
+	if _local_profile_store != null:
+		_local_profile_store.poll_background_save()
 	_poll_host_viability_probe()
 	_poll_local_bot_spectate_probe()
 	if OS.is_debug_build():
@@ -1793,6 +1928,9 @@ func _process(delta: float) -> void:
 
 func _exit_tree() -> void:
 	_stop_local_bot_match_worker()
+	_join_startup_background_thread()
+	if _local_profile_store != null:
+		_local_profile_store.finish_background_saves()
 	# Join before releasing the Thread, including when quitting during discovery.
 	if _host_viability_probe_thread != null:
 		_host_viability_probe_thread.wait_to_finish()
@@ -1913,6 +2051,13 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key_event := event as InputEventKey
 		if key_event.pressed and key_event.keycode == KEY_ESCAPE:
+			if _startup_intro != null:
+				if is_instance_valid(_bug_report_overlay):
+					_handle_escape_navigation()
+				elif is_instance_valid(_settings_overlay):
+					_close_settings_overlay()
+				get_viewport().set_input_as_handled()
+				return
 			if _deck_picker_popup != null and is_instance_valid(_deck_picker_popup) and _deck_picker_popup.visible:
 				_hide_multiplayer_deck_popup()
 				get_viewport().set_input_as_handled()
@@ -1966,11 +2111,11 @@ func _handle_escape_navigation() -> bool:
 		show_menu()
 		return true
 	if _is_deck_builder_open():
-		var deck_builder := game_container.get_node_or_null("DeckBuilder") as DeckBuilderUI
-		if deck_builder == null:
+		var deck_builder := game_container.get_node_or_null("DeckBuilder")
+		if deck_builder == null or not deck_builder.has_method("request_exit"):
 			_return_to_menu()
 		else:
-			deck_builder.request_exit()
+			deck_builder.call("request_exit")
 		return true
 	if menu_container != null and menu_container.visible and _is_tournament_screen_active():
 		if not is_instance_valid(_auth_onboarding_overlay):
@@ -1982,7 +2127,10 @@ func _handle_escape_navigation() -> bool:
 			_on_multiplayer_back_pressed()
 			return true
 	if menu_container != null and menu_container.visible and multiplayer_container != null and not multiplayer_container.visible:
-		_open_close_confirm_overlay()
+		if _smoke_config.is_empty():
+			_show_opening_menu()
+		else:
+			_open_close_confirm_overlay()
 		return true
 	return false
 
@@ -2083,8 +2231,12 @@ func show_menu() -> void:
 	_apply_main_menu_text_sizing()
 	_reconcile_lobby_screen_for_menu()
 	_hide_multiplayer_deck_popup()
-	_refresh_multiplayer_deck_options()
-	_refresh_multiplayer_action_state()
+	if _startup_deferred_menu_refresh_pending:
+		# Startup: the deck list is refreshed by _run_deferred_menu_startup().
+		_refresh_multiplayer_action_state()
+	else:
+		_refresh_multiplayer_deck_options()
+		_refresh_multiplayer_action_state()
 	_fit_main_menu_container_to_contents()
 	menu_container.visible = true
 	_layout_recent_activity_panel()
@@ -2122,9 +2274,6 @@ func _apply_multiplayer_screen_default_font() -> void:
 		multiplayer_container.theme = Theme.new()
 	multiplayer_container.theme.default_font = ThemeDB.fallback_font
 
-func _on_multiplayer_pressed() -> void:
-	_open_multiplayer_screen()
-
 func _on_multiplayer_back_pressed() -> void:
 	multiplayer_container.visible = false
 	_hide_multiplayer_deck_popup()
@@ -2134,15 +2283,10 @@ func _on_multiplayer_back_pressed() -> void:
 	_refresh_multiplayer_action_state()
 	_fit_main_menu_container_to_contents()
 	_refresh_server_version_overlay_visibility()
+	if _smoke_config.is_empty():
+		_show_opening_menu()
 
 func _build_tournament_screen() -> void:
-	var tournaments_button := Button.new()
-	tournaments_button.name = "TournamentsButton"
-	tournaments_button.text = "Tournaments"
-	menu_container.add_child(tournaments_button)
-	menu_container.move_child(tournaments_button, multiplayer_button.get_index())
-	tournaments_button.pressed.connect(_on_tournaments_pressed)
-
 	tournament_container = PanelContainer.new()
 	tournament_container.name = "TournamentContainer"
 	tournament_container.top_level = true
@@ -2212,6 +2356,7 @@ func _fit_tournament_screen() -> void:
 	tournament_container.size = size
 
 func _on_tournaments_pressed() -> void:
+	_hide_multiplayer_deck_popup()
 	multiplayer_container.hide()
 	tournament_container.show()
 	_hide_main_menu_controls_for_lobby_screen(tournament_container)
@@ -2225,11 +2370,12 @@ func _on_tournaments_pressed() -> void:
 
 func _on_tournament_back_pressed() -> void:
 	tournament_container.hide()
-	_restore_main_menu_controls_after_lobby_screen()
+	multiplayer_container.show()
+	_reconcile_lobby_screen_for_menu()
 	_fit_main_menu_container_to_contents()
 	_refresh_server_version_overlay_visibility()
 	_refresh_audio_mute_buttons()
-	menu_container.get_node("TournamentsButton").grab_focus()
+	tournaments_button.grab_focus()
 
 func _refresh_tournament_screen() -> void:
 	if _has_active_lobby_connection():
@@ -2314,23 +2460,34 @@ func _restore_main_menu_controls_after_lobby_screen() -> void:
 	_refresh_account_identity_label()
 
 func _open_multiplayer_screen() -> void:
+	_show_multiplayer_screen()
+	_prepare_open_multiplayer_screen()
+	_fit_main_menu_container_to_contents()
+	_refresh_server_version_overlay_visibility()
+	_connect_open_multiplayer_screen()
+
+func _show_multiplayer_screen() -> void:
 	_cancel_pending_authenticated_lobby_connects()
 	_startup_autologin_pending = false
 	_startup_autologin_in_progress = false
 	multiplayer_container.visible = true
 	_reconcile_lobby_screen_for_menu()
-	if _pending_background_lobby_auth_completion.is_valid():
-		var completion := _pending_background_lobby_auth_completion
-		_pending_background_lobby_auth_completion = Callable()
-		completion.call()
+
+func _prepare_open_multiplayer_screen() -> void:
 	_refresh_multiplayer_deck_options()
 	_refresh_auth_controls()
-	_fit_main_menu_container_to_contents()
-	_refresh_server_version_overlay_visibility()
+	_update_host_bot_match_button()
+	_update_quarantined_bots_button()
 	if _current_profile_summary.is_empty() and not _has_active_lobby_connection():
 		_refresh_profile_summary_from_local_history(_local_profile_id)
 	_refresh_seek_list()
 	_refresh_multiplayer_action_state()
+
+func _connect_open_multiplayer_screen() -> void:
+	if _pending_background_lobby_auth_completion.is_valid():
+		var completion := _pending_background_lobby_auth_completion
+		_pending_background_lobby_auth_completion = Callable()
+		completion.call()
 	_request_recent_match_activity()
 	if is_instance_valid(_recent_activity_timer):
 		_recent_activity_timer.start()
@@ -2519,8 +2676,10 @@ func _build_menu_card_template_cache_backgrounded() -> void:
 			_menu_card_templates[lookup_key] = card
 	_menu_card_templates_built = true
 	# Refresh the deck picker now that god-card templates are available, so any
-	# rows rendered before the cache finished resolve their icons.
-	if is_instance_valid(self):
+	# rows rendered before the cache finished resolve their icons. During
+	# startup the deferred pass (_run_deferred_menu_startup) does this instead,
+	# so the menu is not refreshed twice while the intro hands off.
+	if is_instance_valid(self) and not _startup_deferred_menu_refresh_pending:
 		_refresh_multiplayer_deck_options()
 
 func _build_menu_card_template_cache() -> void:
@@ -2566,7 +2725,7 @@ func _apply_seek_field_button_style(button: Button, emphasize: bool) -> void:
 	button.add_theme_stylebox_override("disabled", _make_flat_style(disabled_bg))
 
 func _build_multiplayer_deck_controls() -> void:
-	if menu_container == null or multiplayer_container == null or _deck_picker_button != null:
+	if multiplayer_container == null or _multiplayer_deck_change_button != null:
 		return
 	if deck_picker_label != null:
 		deck_picker_label.visible = false
@@ -2575,18 +2734,6 @@ func _build_multiplayer_deck_controls() -> void:
 		deck_picker_option.disabled = true
 	if deck_hint_label != null:
 		deck_hint_label.visible = false
-
-	var button := Button.new()
-	button.name = "DeckPickerButton"
-	button.text = "Change Deck: No saved decks"
-	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	button.custom_minimum_size = Vector2(0, 36)
-	button.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	button.pressed.connect(_toggle_multiplayer_deck_popup.bind(button))
-	menu_container.add_child(button)
-	var menu_insert_index := multiplayer_button.get_index() if multiplayer_button != null else menu_container.get_child_count() - 1
-	menu_container.move_child(button, menu_insert_index)
-	_deck_picker_button = button
 
 	const FIELD_PADDING := 10.0
 	var field_button := Button.new()
@@ -2902,42 +3049,31 @@ func _get_menu_card_art_texture(art_path: String) -> Texture2D:
 	return texture
 
 func _refresh_multiplayer_deck_picker_button() -> void:
-	if _deck_picker_button == null:
+	if _multiplayer_deck_change_button == null:
 		return
-	var button_text := ""
 	var button_tooltip := ""
 	var disabled := false
 	if _is_account_sign_in_required():
-		button_text = "Change Deck: Sign in required"
 		button_tooltip = "Sign in to load your account decks."
 		disabled = true
 	elif _multiplayer_deck_entries.is_empty():
-		button_text = "Change Deck: No saved decks"
 		button_tooltip = "No saved decks yet."
 		disabled = true
 	else:
 		var selected_entry: Dictionary = _get_selected_multiplayer_deck_entry()
 		if selected_entry.is_empty():
-			button_text = "Change Deck: Choose a deck"
 			button_tooltip = "Choose one of your saved decks."
 		else:
 			var deck_name := str(selected_entry.get("deck_name", "Deck"))
 			if bool(selected_entry.get("is_legal", false)):
-				button_text = "Change Deck: %s" % deck_name
 				button_tooltip = "Current multiplayer deck: %s" % deck_name
 			else:
 				var reason := str(selected_entry.get("reason", "")).strip_edges()
-				button_text = "Change Deck: %s (Unavailable)" % deck_name
 				button_tooltip = reason if not reason.is_empty() else "This deck is unavailable for multiplayer."
-	if _deck_picker_button != null and is_instance_valid(_deck_picker_button):
-		_deck_picker_button.text = button_text
-		_deck_picker_button.tooltip_text = button_tooltip
-		_deck_picker_button.disabled = disabled
 	# The multiplayer field renders its own "Deck" label and deck summary,
 	# so only its state needs to be refreshed here.
-	if _multiplayer_deck_change_button != null and is_instance_valid(_multiplayer_deck_change_button):
-		_multiplayer_deck_change_button.tooltip_text = button_tooltip
-		_multiplayer_deck_change_button.disabled = disabled
+	_multiplayer_deck_change_button.tooltip_text = button_tooltip
+	_multiplayer_deck_change_button.disabled = disabled
 
 func _make_multiplayer_deck_entry_row(entry: Dictionary) -> Control:
 	var row := PanelContainer.new()
@@ -3086,7 +3222,7 @@ func _position_multiplayer_deck_popup() -> void:
 func _get_deck_popup_anchor_button() -> Button:
 	if _deck_popup_anchor_button != null and is_instance_valid(_deck_popup_anchor_button):
 		return _deck_popup_anchor_button
-	return _deck_picker_button
+	return _multiplayer_deck_change_button
 
 func _show_multiplayer_deck_popup() -> void:
 	if _deck_picker_popup == null or _get_deck_popup_anchor_button() == null:
@@ -3169,8 +3305,10 @@ func _refresh_multiplayer_deck_options() -> void:
 	_selected_multiplayer_deck_id = resolved_selected_deck_id
 
 	_refresh_multiplayer_deck_picker_button()
-	_rebuild_multiplayer_deck_popup()
-	if _deck_picker_popup != null and _deck_picker_popup.visible:
+	if _deck_picker_popup != null and is_instance_valid(_deck_picker_popup) and _deck_picker_popup.visible:
+		# Hidden popups are rebuilt on open (_show_multiplayer_deck_popup), so
+		# the rows are only paid for while the list is actually on screen.
+		_rebuild_multiplayer_deck_popup()
 		_position_multiplayer_deck_popup()
 	_update_multiplayer_deck_hint()
 	_refresh_multiplayer_action_state()
@@ -3234,14 +3372,13 @@ func _build_seek_tabs() -> void:
 	_seek_action_row.add_theme_constant_override("separation", 4)
 	multiplayer_container.add_child(_seek_action_row)
 	multiplayer_container.move_child(_seek_action_row, seek_list.get_index() + 1)
-	# Two rows keep the host buttons from stretching the multiplayer UI on one
-	# line: batch bot-match hosting above, personal-bot hosting below.
-	var seek_row_top := HBoxContainer.new()
-	seek_row_top.add_theme_constant_override("separation", 8)
+	# Keep batch hosting above personal hosting and wrap each group as needed.
+	var seek_row_top := HFlowContainer.new()
+	seek_row_top.add_theme_constant_override("h_separation", 8)
 	_seek_action_row.add_child(seek_row_top)
 	_seek_action_rows.append(seek_row_top)
-	var seek_row_bottom := HBoxContainer.new()
-	seek_row_bottom.add_theme_constant_override("separation", 8)
+	var seek_row_bottom := HFlowContainer.new()
+	seek_row_bottom.add_theme_constant_override("h_separation", 8)
 	_seek_action_row.add_child(seek_row_bottom)
 	_seek_action_rows.append(seek_row_bottom)
 	var ladder_row := HBoxContainer.new()
@@ -3254,11 +3391,14 @@ func _build_seek_tabs() -> void:
 	_ladder_button.pressed.connect(_open_bot_ladder)
 	_ladder_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ladder_row.add_child(_ladder_button)
+	var quarantined_slot := VBoxContainer.new()
+	quarantined_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ladder_row.add_child(quarantined_slot)
 	_quarantined_bots_button = Button.new()
 	_quarantined_bots_button.text = "Quarantined Bots"
 	_quarantined_bots_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_quarantined_bots_button.pressed.connect(_open_bot_ladder.bind(true))
-	ladder_row.add_child(_quarantined_bots_button)
+	quarantined_slot.add_child(_quarantined_bots_button)
 	_update_quarantined_bots_button()
 	# Bot match hosting commands live in the seek list itself now (no separate
 	# "View Bot Matches" tab). Bot matches are listed alongside player seeks,
@@ -3326,6 +3466,10 @@ func _build_players_online_controls() -> void:
 		return
 	if _players_online_label != null and is_instance_valid(_players_online_label):
 		return
+	_players_online_slot = Control.new()
+	_players_online_slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	multiplayer_container.add_child(_players_online_slot)
+	multiplayer_container.move_child(_players_online_slot, 0)
 	_players_online_label = Label.new()
 	_players_online_label.name = "PlayersOnlineLabel"
 	_players_online_label.text = "Players online: sign in to the lobby."
@@ -3333,13 +3477,16 @@ func _build_players_online_controls() -> void:
 	_players_online_label.max_lines_visible = 3
 	_players_online_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_players_online_label.add_theme_color_override("font_color", Color(0.72, 0.86, 0.98))
-	_players_online_label.add_theme_stylebox_override("normal", _make_multiplayer_deck_field_style(
+	var roster_style := _make_multiplayer_deck_field_style(
 		Color(0.08, 0.09, 0.13, 0.95), Color(0.32, 0.36, 0.46)
-	))
+	)
+	roster_style.content_margin_top = 2.0
+	roster_style.content_margin_bottom = 2.0
+	_players_online_label.add_theme_stylebox_override("normal", roster_style)
 	_players_online_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	_players_online_label.visible = false
-	multiplayer_container.add_child(_players_online_label)
-	multiplayer_container.move_child(_players_online_label, 0)
+	_players_online_slot.add_child(_players_online_label)
+	_players_online_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 func _layout_players_online_label(viewport_size: Vector2) -> void:
 	if not is_instance_valid(_players_online_label):
@@ -3347,13 +3494,26 @@ func _layout_players_online_label(viewport_size: Vector2) -> void:
 	var side_width := minf(320.0, menu_container.position.x - MENU_VIEWPORT_MARGIN * 2.0)
 	# Keep enough vertical space between the roster and Recent Results.
 	var use_sidebar := side_width >= 240.0 and viewport_size.y >= 760.0
-	if _players_online_label.top_level != use_sidebar:
-		_players_online_label.top_level = use_sidebar
+	if _players_online_slot.top_level != use_sidebar:
+		_players_online_slot.top_level = use_sidebar
 		multiplayer_container.update_minimum_size()
 		multiplayer_container.queue_sort()
 	if use_sidebar:
-		_players_online_label.position = Vector2(MENU_VIEWPORT_MARGIN, MENU_VIEWPORT_MARGIN)
-		_players_online_label.size = Vector2(side_width, 0.0)
+		_players_online_slot.custom_minimum_size.y = 0.0
+		_players_online_slot.position = Vector2(MENU_VIEWPORT_MARGIN, MENU_VIEWPORT_MARGIN)
+		_players_online_slot.size = Vector2(side_width, 0.0)
+		_players_online_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_players_online_label.clip_text = false
+	else:
+		# Keep the roster on one line in the column. Its tooltip retains the full list.
+		_players_online_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		_players_online_label.clip_text = true
+		var line_height := _players_online_label.get_theme_font("font").get_height(
+			_players_online_label.get_theme_font_size("font_size")
+		)
+		_players_online_slot.custom_minimum_size.y = ceilf(
+			line_height + _players_online_label.get_theme_stylebox("normal").get_minimum_size().y
+		)
 
 func _build_recent_activity_panel() -> void:
 	if is_instance_valid(_recent_activity_panel):
@@ -3777,7 +3937,7 @@ func _open_god_bot_match_picker() -> void:
 		status_label.text = "Sign in to host a god-specific bot match."
 		return
 	if _god_bot_match_names.is_empty():
-		var deck_factory := PracticeAutofillDeckFactoryScript.new()
+		var deck_factory = load(PRACTICE_AUTOFILL_DECK_FACTORY_PATH).new()
 		_god_bot_match_names = deck_factory.get_ranked_god_names()
 		_god_bot_match_names.sort()
 	if _god_bot_match_names.is_empty():
@@ -4395,10 +4555,10 @@ func _refresh_seek_list() -> void:
 		var member_count := int(room.get("member_count", 0))
 		var max_players := int(room.get("max_players", 2))
 		var room_status := str(room.get("status", "waiting")).strip_edges().to_lower()
-		var status := "Live" if room_status == LobbyRoomScript.STATUS_IN_MATCH else room_status.capitalize()
+		var status := "Live" if room_status == LobbyProtocolScript.STATUS_IN_MATCH else room_status.capitalize()
 		var rank_tag := "[%s]  " % _format_seek_format_label(room)
 		var action_hint := "  Click to Join"
-		if room_status == LobbyRoomScript.STATUS_IN_MATCH:
+		if room_status == LobbyProtocolScript.STATUS_IN_MATCH:
 			if bool(room.get("viewer_can_rejoin", false)):
 				action_hint = "  Click to Rejoin"
 			elif bool(room.get("spectatable", false)):
@@ -4517,7 +4677,7 @@ func _apply_match_row_rank_outline(index: int, leagues: Array, rank_names: Varia
 	seek_list.set_item_icon(index, MatchRankOutline.ring_texture(known))
 	var names: Array = rank_names if rank_names is Array else []
 	if names.size() == 2 and not str(names[0]).is_empty() and not str(names[1]).is_empty():
-		seek_list.set_item_tooltip(index, "%s vs %s" % [str(names[0]), str(names[1])])
+		seek_list.set_item_tooltip(index, "%s\n%s vs %s" % [seek_list.get_item_text(index), str(names[0]), str(names[1])])
 
 ## Fills the private sort keys live bot match rows order by: the matchup's
 ## strongest league, then its weaker half, then star counts. Unknown ranks
@@ -4730,10 +4890,10 @@ func _on_seek_item_clicked(index: int, _at_position: Vector2, _mouse_button_inde
 	if room_id.is_empty():
 		return
 	var can_rejoin := bool(room_data.get("viewer_can_rejoin", false))
-	if not _current_room_snapshot.is_empty() and room_status == LobbyRoomScript.STATUS_IN_MATCH and not can_rejoin:
+	if not _current_room_snapshot.is_empty() and room_status == LobbyProtocolScript.STATUS_IN_MATCH and not can_rejoin:
 		status_label.text = "Leave your current seek before observing another match."
 		return
-	if room_status == LobbyRoomScript.STATUS_IN_MATCH:
+	if room_status == LobbyProtocolScript.STATUS_IN_MATCH:
 		if can_rejoin:
 			_on_rejoin_match_requested(room_id)
 			return
@@ -4928,7 +5088,7 @@ func _on_join_seek_requested(room_id: String, has_bot: bool = false) -> void:
 		status_label.text = "Choose a saved legal deck before joining a seek."
 		return
 	var current_room_status := str(_current_room_snapshot.get("status", "")).strip_edges().to_lower()
-	if not _current_room_snapshot.is_empty() and current_room_status == LobbyRoomScript.STATUS_IN_MATCH:
+	if not _current_room_snapshot.is_empty() and current_room_status == LobbyProtocolScript.STATUS_IN_MATCH:
 		_finish_match_loading()
 		status_label.text = "Finish or forfeit your active match before joining another seek."
 		return
@@ -5231,6 +5391,9 @@ func _complete_startup_prompts() -> void:
 	if not _startup_prompt_gate_open:
 		return
 	_startup_prompt_gate_open = false
+	if _is_multiplayer_screen_active():
+		# Arena starts its own sign-in after the transition.
+		return
 	if _startup_autologin_pending:
 		_startup_autologin_pending = false
 		_startup_autologin_in_progress = true
@@ -5897,7 +6060,7 @@ func _cleanup_windows_update_artifacts() -> void:
 		OS.get_user_data_dir() + "/self_update_runner",
 	]:
 		for attempt in range(1, UPDATE_CLEANUP_MAX_ATTEMPTS + 1):
-			if _clear_update_staging_root(update_path):
+			if await _clear_update_staging_root_in_background(update_path):
 				if attempt > 1:
 					_write_update_log(
 						"update_artifact_cleanup_completed attempt=%d path=%s"
@@ -6753,8 +6916,15 @@ func _parse_sha256_text(raw_text: String) -> String:
 	return ""
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_FOCUS_IN and _android_install_permission_pending:
+	if what == NOTIFICATION_PREDELETE:
+		# MainMenu can be freed without ever entering the tree (Main3D holds it
+		# out of the tree behind the intro and releases it on Exit), so the
+		# background thread is joined here as well as in _exit_tree().
+		_join_startup_background_thread()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN and _android_install_permission_pending:
 		call_deferred("_resume_android_install_permission")
+	elif what == NOTIFICATION_APPLICATION_PAUSED and _local_profile_store != null:
+		_local_profile_store.finish_background_saves()
 
 func _resume_android_install_permission() -> void:
 	if not _android_install_permission_pending:
@@ -6970,7 +7140,22 @@ func _flatten_staged_update_archive(staging_root: String, extracted_files: Array
 			return []
 	return flattened_files
 
+# Right after an update the staging folder holds a whole extracted build, so
+# the recursive delete runs on a worker task instead of stalling the menu about
+# a second after it appears. The task is a static callable (DirAccess only),
+# so it stays safe even if this node is freed while it runs.
+func _clear_update_staging_root_in_background(path: String) -> bool:
+	if not DirAccess.dir_exists_absolute(path):
+		return true
+	var task_id := WorkerThreadPool.add_task(_remove_directory_tree.bind(path))
+	while not WorkerThreadPool.is_task_completed(task_id):
+		await get_tree().process_frame
+	return bool(WorkerThreadPool.wait_for_task_completion(task_id))
+
 func _clear_update_staging_root(path: String) -> bool:
+	return _remove_directory_tree(path)
+
+static func _remove_directory_tree(path: String) -> bool:
 	if path.is_empty() or not DirAccess.dir_exists_absolute(path):
 		return true
 	var dir := DirAccess.open(path)
@@ -6984,7 +7169,7 @@ func _clear_update_staging_root(path: String) -> bool:
 			continue
 		var child_path := path.path_join(child_name)
 		if dir.current_is_dir():
-			if not _clear_update_staging_root(child_path):
+			if not _remove_directory_tree(child_path):
 				dir.list_dir_end()
 				return false
 		else:
@@ -6995,15 +7180,7 @@ func _clear_update_staging_root(path: String) -> bool:
 	dir.list_dir_end()
 	return DirAccess.remove_absolute(path) == OK
 
-func _build_bug_report_controls() -> void:
-	if _report_bug_button == null:
-		_report_bug_button = Button.new()
-		_report_bug_button.name = "ReportBugButton"
-		_report_bug_button.text = "Report an Issue"
-		_report_bug_button.pressed.connect(_open_bug_report_overlay)
-		menu_container.add_child(_report_bug_button)
-		menu_container.move_child(_report_bug_button, _settings_button.get_index() + 1)
-
+func _ensure_bug_report_file_dialog() -> void:
 	if _bug_report_file_dialog == null:
 		_bug_report_file_dialog = FileDialog.new()
 		_bug_report_file_dialog.name = "BugReportScreenshotDialog"
@@ -7020,9 +7197,10 @@ func _open_bug_report_overlay() -> void:
 	if _bug_report_overlay != null and is_instance_valid(_bug_report_overlay):
 		return
 
+	_ensure_bug_report_file_dialog()
 	_bug_report_overlay = Control.new()
 	_bug_report_overlay.name = "BugReportOverlay"
-	_bug_report_overlay.z_index = 2250
+	_bug_report_overlay.z_index = _settings_overlay.z_index + 1 if is_instance_valid(_settings_overlay) else 2250
 	_bug_report_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_bug_report_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(_bug_report_overlay)
@@ -7702,7 +7880,8 @@ func _activate_account_profile(
 	auth_mode: String = AUTH_MODE_LOGIN,
 	persist_password: bool = false,
 	prefer_preferred_profile_id: bool = false,
-	public_username: String = ""
+	public_username: String = "",
+	defer_save: bool = false
 ) -> String:
 	_ensure_local_profile_store()
 	var resolved_email := account_email.strip_edges().to_lower()
@@ -7718,7 +7897,8 @@ func _activate_account_profile(
 		_get_auth_password(),
 		persist_password,
 		prefer_preferred_profile_id,
-		resolved_public_username
+		resolved_public_username,
+		defer_save
 	)
 	_set_selected_account_username(resolved_email)
 	_set_selected_account_public_username(resolved_public_username, false)
@@ -8358,7 +8538,7 @@ func _refresh_auth_onboarding_form_state() -> void:
 	_auth_onboarding_continue_button.disabled = not can_submit
 
 func _get_account_min_password_length() -> int:
-	return int(AccountStoreScript.MIN_PASSWORD_LENGTH)
+	return int(LobbyProtocolScript.MIN_PASSWORD_LENGTH)
 
 func _validate_account_auth_details(
 	auth_mode: String,
@@ -8385,9 +8565,9 @@ func _is_valid_account_login_identifier(identifier: String) -> bool:
 
 func _is_valid_account_public_username(username: String) -> bool:
 	var normalized_username := username.strip_edges()
-	if normalized_username.length() < int(AccountStoreScript.MIN_USERNAME_LENGTH):
+	if normalized_username.length() < int(LobbyProtocolScript.MIN_USERNAME_LENGTH):
 		return false
-	if normalized_username.length() > int(AccountStoreScript.MAX_USERNAME_LENGTH):
+	if normalized_username.length() > int(LobbyProtocolScript.MAX_USERNAME_LENGTH):
 		return false
 	for char_index in range(normalized_username.length()):
 		var codepoint := normalized_username.unicode_at(char_index)
@@ -8401,7 +8581,6 @@ func _is_valid_account_public_username(username: String) -> bool:
 
 func _complete_auth_onboarding(auth_mode: String, message: String) -> void:
 	_set_auth_mode(auth_mode)
-	multiplayer_container.visible = false
 	ready_button.visible = false
 	status_label.text = message
 	show_menu()
@@ -8412,9 +8591,9 @@ func _complete_auth_onboarding(auth_mode: String, message: String) -> void:
 	_update_resume_controls()
 	_refresh_account_identity_label()
 	_refresh_auth_controls()
-	if multiplayer_button != null and multiplayer_button.is_visible_in_tree():
-		multiplayer_button.grab_focus()
 	_dismiss_auth_onboarding()
+	if _switch_account_button.is_visible_in_tree():
+		_switch_account_button.grab_focus()
 	if auth_mode in [AUTH_MODE_LOGIN, AUTH_MODE_REGISTER, AUTH_MODE_CLAIM_LEGACY]:
 		_queue_authenticated_lobby_connect("Signing in to lobby...")
 
@@ -8422,15 +8601,12 @@ func _continue_as_guest() -> void:
 	_cancel_pending_authenticated_lobby_connects()
 	_cleanup_lobby(true)
 	var guest_display_name := _activate_guest_profile_session("Guest")
-	multiplayer_container.visible = false
-	if _is_tournament_screen_active():
-		tournament_container.hide()
 	ready_button.visible = false
 	status_label.text = "Continuing as %s. Decks save on this device only." % guest_display_name
 	show_menu()
-	if multiplayer_button != null:
-		multiplayer_button.grab_focus()
 	_dismiss_auth_onboarding()
+	if _switch_account_button.is_visible_in_tree():
+		_switch_account_button.grab_focus()
 
 func _dismiss_auth_onboarding() -> void:
 	if _auth_onboarding_overlay == null:
@@ -8453,12 +8629,18 @@ func _dismiss_auth_onboarding() -> void:
 	_auth_onboarding_continue_button = null
 	_finish_startup_loading()
 
-func _on_deck_builder_pressed() -> void:
+func _on_deck_builder_pressed() -> bool:
+	var deck_builder_script := (await _load_menu_feature(DECK_BUILDER_SCRIPT_PATH, "Loading deck builder...")) as Script
+	if deck_builder_script == null:
+		return false
+	var db := deck_builder_script.new() as Control
+	if db == null:
+		return false
 	var existing := game_container.get_node_or_null("DeckBuilder")
-	if existing:
+	if existing != null:
+		game_container.remove_child(existing)
 		existing.queue_free()
 
-	var db := DeckBuilderUI.new()
 	db.name = "DeckBuilder"
 	db.configure_profile_store(_local_profile_store, _local_profile_id, _get_active_profile_display_name("Player"))
 	if db.has_method("configure_online_sync"):
@@ -8480,14 +8662,17 @@ func _on_deck_builder_pressed() -> void:
 	db.back_pressed.connect(func() -> void:
 		db.queue_free()
 		show_menu()
+		if arena_deck_builder_button.is_visible_in_tree():
+			arena_deck_builder_button.grab_focus()
 	)
 	_hide_embedded_games()
 	game_container.add_child(db)
 	_refresh_server_version_overlay_visibility()
 	show_game()
+	return true
 
 func _open_rules_overlay() -> void:
-	_open_document_overlay("Rules", "Rules and tutorial reference.", RULES_DOC_PATH, "RulesOverlay", rules_button)
+	_open_document_overlay("Rules", "Rules and tutorial reference.", RULES_DOC_PATH, "RulesOverlay", null)
 
 func _on_story_pressed() -> void:
 	if game_container.get_node_or_null("Story") != null:
@@ -8531,7 +8716,6 @@ func _open_tutorial_overlay() -> void:
 	_rules_overlay.name = "TutorialOverlay"
 	_rules_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_rules_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
-	_rules_overlay_focus_button = tutorial_button
 	add_child(_rules_overlay)
 
 	var shade := ColorRect.new()
@@ -9091,8 +9275,8 @@ func _start_interactive_tutorial_lesson(lesson: Dictionary) -> void:
 	_start_practice_tutorial_lesson(lesson_copy)
 
 func _start_deck_builder_tutorial_lesson(lesson: Dictionary) -> void:
-	_on_deck_builder_pressed()
-	_begin_tutorial_coach(lesson, null, "deck_builder")
+	if await _on_deck_builder_pressed():
+		_begin_tutorial_coach(lesson, null, "deck_builder")
 
 func _start_practice_tutorial_lesson(lesson: Dictionary) -> void:
 	_close_tutorial_coach_overlay()
@@ -9666,8 +9850,6 @@ func _close_rules_overlay() -> void:
 	_rules_overlay = null
 	if _rules_overlay_focus_button != null and is_instance_valid(_rules_overlay_focus_button):
 		_rules_overlay_focus_button.grab_focus()
-	elif rules_button != null:
-		rules_button.grab_focus()
 	_rules_overlay_focus_button = null
 	_tutorial_lesson_buttons.clear()
 	_tutorial_title_label = null
@@ -9715,18 +9897,21 @@ func _format_rules_text(markdown: String) -> String:
 	return "\n".join(formatted_lines)
 
 func _on_card_test_pressed() -> void:
+	if game_container.get_node_or_null("CardTest") == null:
+		var packed := (await _load_menu_feature(CARD_TEST_SCENE_PATH, "Loading card test...")) as PackedScene
+		if packed == null or _ensure_embedded_game_scene("CardTest", CARD_TEST_SCENE_PATH, packed) == null:
+			return
 	_match_launch_queued = false
-	_show_embedded_game("CardTest")
-	show_game()
-	var card_test := get_node("GameContainer/CardTest") as CardTestGame
+	var card_test := _show_embedded_game("CardTest")
 	if card_test == null:
 		return
+	show_game()
 	await card_test.start_game()
 
 func _on_practice_thor_pressed() -> void:
 	await _start_practice_match()
 
-func _start_practice_match(match_info: Dictionary = {}) -> PracticeThorGame:
+func _start_practice_match(match_info: Dictionary = {}) -> Node:
 	if not _is_practice_thor_enabled() or _match_loading_overlay.visible:
 		return null
 	_begin_match_loading(true)
@@ -9736,7 +9921,7 @@ func _start_practice_match(match_info: Dictionary = {}) -> PracticeThorGame:
 	_refresh_multiplayer_deck_options()
 	var selected_practice_deck := _get_selected_multiplayer_deck()
 	_match_launch_queued = false
-	var practice_game := _show_embedded_game("PracticeThor") as PracticeThorGame
+	var practice_game = _show_embedded_game("PracticeThor")
 	if practice_game == null:
 		_finish_match_loading()
 		return null
@@ -10306,9 +10491,9 @@ func _on_lobby_room_list_updated(rooms: Array) -> void:
 		if str(entry.get("room_id", "")).strip_edges() == current_room_id:
 			current_room_still_visible = true
 		var room_status := str(entry.get("status", "")).strip_edges().to_lower()
-		if room_status != LobbyRoomScript.STATUS_IN_MATCH and int(entry.get("member_count", 0)) >= int(entry.get("max_players", 2)):
+		if room_status != LobbyProtocolScript.STATUS_IN_MATCH and int(entry.get("member_count", 0)) >= int(entry.get("max_players", 2)):
 			continue
-		if room_status != LobbyRoomScript.STATUS_IN_MATCH and bool(entry.get("host_is_bot", false)):
+		if room_status != LobbyProtocolScript.STATUS_IN_MATCH and bool(entry.get("host_is_bot", false)):
 			_open_seek_rooms.append(entry)
 		else:
 			other_rooms.append(entry)
@@ -10433,7 +10618,7 @@ func _maybe_submit_rematch_ready(room_id: String, snapshot: Dictionary) -> void:
 	if lobby_client == null:
 		return
 	var room_status := str(snapshot.get("status", "")).strip_edges().to_lower()
-	if room_status == LobbyRoomScript.STATUS_IN_MATCH:
+	if room_status == LobbyProtocolScript.STATUS_IN_MATCH:
 		return
 	var local_member := _get_room_member_snapshot(snapshot, _lobby_session_id)
 	if local_member.is_empty():
@@ -11315,8 +11500,8 @@ func _drive_hunting_tactics_smoke(is_host: bool) -> void:
 		local_game_input = mock_game.match_client.get_game_input()
 	if local_game_input == null:
 		# Fallback to a BotGameInput (processes locally) if no networked input exists.
-		local_game_input = BotGameInputScript.new(mock_game.match_manager, local_idx)
-	host_bot = HostHuntingTacticsBotScript.new()
+		local_game_input = load(BOT_GAME_INPUT_PATH).new(mock_game.match_manager, local_idx)
+	host_bot = load(HOST_HUNTING_TACTICS_BOT_PATH).new()
 	host_bot.attach_networked(
 		mock_game.game_manager,
 		mock_game.match_manager,
@@ -11841,7 +12026,7 @@ func _maybe_handle_legacy_seek_switch_error(message: String) -> bool:
 	if _current_room_snapshot.is_empty():
 		_retry_pending_seek_switch_after_room_clear()
 		return true
-	if current_room_status == LobbyRoomScript.STATUS_IN_MATCH:
+	if current_room_status == LobbyProtocolScript.STATUS_IN_MATCH:
 		_pending_seek_switch_join_room_id = ""
 		return false
 	var message_text := "Leaving your current seek before joining %s..." % _pending_seek_switch_join_room_id
@@ -12088,7 +12273,7 @@ func _return_to_menu() -> void:
 	var active_game := _get_active_embedded_game()
 	var return_to_multiplayer: bool = (
 		game_container.visible and active_game != null and active_game.name == &"MockGame"
-	)
+	) or (_is_deck_builder_open() and _is_multiplayer_screen_active())
 	var room_to_leave := _get_active_match_room_id()
 	_pending_rematch_room_id = ""
 	_pending_rematch_ready_submitted = false
@@ -12298,7 +12483,7 @@ func _cleanup_lobby_client() -> void:
 func _cleanup_lobby_server() -> void:
 	if lobby_server == null:
 		return
-	var existing_server: LobbyServer = lobby_server
+	var existing_server = lobby_server
 	lobby_server = null
 	existing_server.stop_server()
 	if existing_server.get_parent() != null:
@@ -12384,12 +12569,48 @@ func _get_player_name(default_name: String) -> String:
 func _ensure_local_profile_store() -> void:
 	if _local_profile_store != null:
 		return
+	_join_startup_background_thread()
+	if _local_profile_preloaded_store != null:
+		# Parsed on a worker thread while the intro was up (see
+		# prepare_startup_background).
+		_local_profile_store = _local_profile_preloaded_store
+		_local_profile_preloaded_store = null
+		_apply_restored_local_profile(_local_profile_preloaded_profile)
+		return
 	_local_profile_store = LocalProfileStoreScript.new()
-	var profile: Dictionary = _local_profile_store.restore_last_profile("Player")
+	_apply_restored_local_profile(_local_profile_store.restore_last_profile("Player"))
+
+func _apply_restored_local_profile(profile: Dictionary) -> void:
 	_local_profile_id = str(profile.get("profile_id", "")).strip_edges()
 	var display_name := str(profile.get("display_name", "Player")).strip_edges()
 	if not display_name.is_empty():
 		player_name_line_edit.text = display_name
+
+func _start_local_profile_preload() -> void:
+	if _local_profile_store != null or _startup_background_thread != null:
+		return
+	_startup_background_thread = Thread.new()
+	var start_error := _startup_background_thread.start(_run_startup_background_work)
+	if start_error != OK:
+		_startup_background_thread = null
+
+func _run_startup_background_work() -> void:
+	# Runs on a worker thread: only the store (pure file/JSON work) and the
+	# version lookup (a git subprocess in editor runs) are touched, and the
+	# results are only read after _join_startup_background_thread().
+	var store = LocalProfileStoreScript.new()
+	var profile: Dictionary = store.restore_last_profile("Player")
+	AppReleaseInfoScript.get_current_version()
+	_local_profile_preloaded_profile = profile
+	_local_profile_preloaded_store = store
+
+func _join_startup_background_thread() -> void:
+	if _startup_background_thread == null:
+		return
+	# Joins even when quitting mid-preload; the worker never touches the tree.
+	_startup_background_thread.wait_to_finish()
+	_startup_background_thread = null
+	_startup_trace("startup background preload ready (profile store, app version)")
 
 func _remember_local_profile(player_name: String) -> String:
 	_ensure_local_profile_store()
@@ -12547,9 +12768,11 @@ func _capture_logged_in_profile(player_name: String) -> void:
 			profile_activation_auth_mode,
 			_is_saved_account_password_save_enabled(),
 			prefer_connected_profile_id,
-			resolved_account_username
+			resolved_account_username,
+			true
 		)
 		_local_profile_id = resolved_profile_id
+		_local_profile_store.request_background_save()
 	else:
 		_logged_in_account_username = ""
 		_account_decks_cache.clear()
@@ -12604,8 +12827,8 @@ func _maybe_save_smoke_account_deck(visible_decks: Array) -> void:
 	var selected_deck: Dictionary = _get_selected_multiplayer_deck()
 	if selected_deck.is_empty():
 		if _hunting_tactics_smoke_active:
-			var ht_factory := PracticeAutofillDeckFactoryScript.new()
-			var purpose_deck := ht_factory.build_purpose_deck("Hunting Tactics Raven Smoke", "Thor", {
+			var ht_factory = load(PRACTICE_AUTOFILL_DECK_FACTORY_PATH).new()
+			var purpose_deck = ht_factory.build_purpose_deck("Hunting Tactics Raven Smoke", "Thor", {
 				"Thor": 1,
 				"Huginn": 24,
 				"Muninn": 24,
@@ -12675,7 +12898,7 @@ func _on_account_deck_list_received(decks, preferred_deck_id: String = "") -> vo
 		mirrored_decks.append(remote_deck)
 	# One batched store write for the whole list; mirroring per deck rewrote the
 	# full profile store ~24 times per response (~12s with a large profile).
-	# The deck upsert and sync-state marking share one flush().
+	# The deck upsert and sync-state marking share one background write.
 	var store_dirty := false
 	if not mirrored_decks.is_empty():
 		if _local_profile_store.upsert_saved_decks(_local_profile_id, mirrored_decks, true) > 0:
@@ -12683,7 +12906,7 @@ func _on_account_deck_list_received(decks, preferred_deck_id: String = "") -> vo
 	if _mark_active_profile_account_decks_synced(remote_deck_ids, true):
 		store_dirty = true
 	if store_dirty:
-		_local_profile_store.flush()
+		_local_profile_store.request_background_save()
 	var merged_decks := _merge_account_deck_catalogs(
 		remote_decks,
 		_get_local_saved_decks_for_active_profile(),
@@ -13148,36 +13371,15 @@ func _build_account_identity_controls() -> void:
 	_account_identity_label.modulate = Color(0.78, 0.84, 0.96)
 	_account_identity_label.add_theme_font_size_override("font_size", MENU_ACCOUNT_IDENTITY_FONT_SIZE)
 	menu_container.add_child(_account_identity_label)
-	var anchor_node: Node = multiplayer_button
-	if _switch_account_button != null:
-		anchor_node = _switch_account_button
-	var insert_index := menu_container.get_children().find(anchor_node) + 1
-	if insert_index <= 0:
-		insert_index = menu_container.get_child_count()
-	menu_container.move_child(_account_identity_label, insert_index)
+	menu_container.move_child(_account_identity_label, title_label.get_index() + 1)
 	_refresh_account_identity_label()
-
-func _build_settings_controls() -> void:
-	if menu_container == null or _settings_button != null:
-		return
-	_settings_button = Button.new()
-	_settings_button.name = "SettingsButton"
-	_settings_button.text = "Settings"
-	_settings_button.pressed.connect(_open_settings_overlay)
-	menu_container.add_child(_settings_button)
-	var insert_index := menu_container.get_children().find(tutorial_button) + 1
-	if insert_index <= 0:
-		insert_index = menu_container.get_children().find(multiplayer_button)
-	if insert_index <= 0:
-		insert_index = menu_container.get_child_count()
-	menu_container.move_child(_settings_button, insert_index)
 
 func _open_settings_overlay() -> void:
 	if _settings_overlay != null and is_instance_valid(_settings_overlay):
 		return
 	_settings_overlay = Control.new()
 	_settings_overlay.name = "SettingsOverlay"
-	_settings_overlay.z_index = 2250
+	_settings_overlay.z_index = _startup_intro.z_index + 1 if _startup_intro != null else 2250
 	_settings_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_settings_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(_settings_overlay)
@@ -13241,6 +13443,7 @@ func _open_settings_overlay() -> void:
 		Callable(self, "_set_settings_menu_number_value")
 	))
 	_settings_music_mute_toggle = created_settings_toggles.get("%s/%s" % [AUDIO_SETTINGS_SECTION, MUSIC_MUTED_KEY]) as CheckButton
+	GameSettingsTabsScript.add_display_tab(settings_tabs, get_tree().root)
 	settings_tabs.add_child(GameSettingsTabsScript.build_god_tab(
 		Callable(self, "_get_settings_menu_value"),
 		Callable(self, "_set_settings_menu_value"),
@@ -13293,18 +13496,31 @@ func _open_settings_overlay() -> void:
 	save_btn.pressed.connect(_on_account_settings_save_pressed)
 	account_tab.add_child(save_btn)
 
+	var footer := HBoxContainer.new()
+	content.add_child(footer)
+
+	_report_bug_button = Button.new()
+	_report_bug_button.text = "Report an Issue"
+	_report_bug_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_report_bug_button.pressed.connect(_open_bug_report_overlay)
+	footer.add_child(_report_bug_button)
+
 	var close_btn := Button.new()
 	close_btn.text = "Close"
 	close_btn.custom_minimum_size = Vector2(0, 38)
+	close_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	close_btn.pressed.connect(_close_settings_overlay)
-	content.add_child(close_btn)
+	footer.add_child(close_btn)
 
 	_refresh_settings_account_section()
+	if _startup_intro != null:
+		close_btn.grab_focus()
 
 func _close_settings_overlay() -> void:
 	if _settings_overlay != null and is_instance_valid(_settings_overlay):
 		_settings_overlay.queue_free()
 	_settings_overlay = null
+	_report_bug_button = null
 	_settings_music_mute_toggle = null
 	_settings_account_status_label = null
 	_settings_auto_login_toggle = null
@@ -13313,6 +13529,8 @@ func _close_settings_overlay() -> void:
 	_settings_current_password_edit = null
 	_settings_new_email_edit = null
 	_settings_new_password_edit = null
+	if _startup_intro != null:
+		_startup_intro.set_options_interactive(true)
 
 func _refresh_settings_account_section() -> void:
 	if _settings_account_status_label == null:
@@ -13415,20 +13633,6 @@ func _set_settings_account_status(message: String, is_error: bool = false) -> vo
 		return
 	_settings_account_status_label.text = message
 	_settings_account_status_label.modulate = Color(1.0, 0.72, 0.72) if is_error else Color(0.78, 0.84, 0.96)
-
-func _build_friends_controls() -> void:
-	if menu_container == null or _friends_button != null:
-		return
-	_friends_button = Button.new()
-	_friends_button.name = "FriendsButton"
-	_friends_button.text = "Friends"
-	_friends_button.pressed.connect(_open_friends_overlay)
-	menu_container.add_child(_friends_button)
-	var insert_index := menu_container.get_children().find(multiplayer_button) + 1
-	if insert_index <= 0:
-		insert_index = menu_container.get_child_count()
-	menu_container.move_child(_friends_button, insert_index)
-	_refresh_friends_button()
 
 func _refresh_friends_button() -> void:
 	if _friends_button == null or not is_instance_valid(_friends_button):
@@ -14307,8 +14511,10 @@ func _save_lobby_resume() -> void:
 		_get_configured_lobby_port(),
 		username,
 		auth_mode,
-		email
+		email,
+		true
 	)
+	_local_profile_store.request_background_save()
 	_update_resume_controls()
 
 func _clear_saved_lobby_resume() -> void:
@@ -14420,8 +14626,8 @@ func _maybe_submit_current_profile_deck(room_id: String, snapshot: Dictionary) -
 			# Purpose deck (validation-free): Raven-heavy, with enough Hex/Charm
 			# targets that opening draws do not starve Huginn/Muninn prime choices.
 			# Banishment avoids attack-triggered voiding so Raven perish hooks still fire.
-			var ht_factory := PracticeAutofillDeckFactoryScript.new()
-			var purpose_deck := ht_factory.build_purpose_deck("Hunting Tactics Raven Smoke", "Thor", {
+			var ht_factory = load(PRACTICE_AUTOFILL_DECK_FACTORY_PATH).new()
+			var purpose_deck = ht_factory.build_purpose_deck("Hunting Tactics Raven Smoke", "Thor", {
 				"Thor": 1,
 				"Huginn": 24,
 				"Muninn": 24,
@@ -14470,7 +14676,7 @@ func _maybe_submit_current_profile_deck(room_id: String, snapshot: Dictionary) -
 		_last_submitted_lobby_deck_hash = ""
 		_refresh_multiplayer_action_state()
 		return
-	var selected_deck_hash := LobbyRoomScript.compute_deck_hash(
+	var selected_deck_hash := LobbyProtocolScript.compute_deck_hash(
 		str(selected_deck.get("name", "Default Deck")),
 		selected_deck.get("cards", {}) as Dictionary,
 		selected_deck.get("special_setup", {}),
@@ -14558,10 +14764,10 @@ func _start_smoke_mode() -> void:
 				or (codepoint >= 65 and codepoint <= 90) \
 				or (codepoint >= 97 and codepoint <= 122)
 			smoke_username_base += smoke_base_name[char_index] if is_letter_or_number else "_"
-		var max_base_length := int(AccountStoreScript.MAX_USERNAME_LENGTH) - smoke_suffix.length() - 1
+		var max_base_length := int(LobbyProtocolScript.MAX_USERNAME_LENGTH) - smoke_suffix.length() - 1
 		if smoke_username_base.length() > max_base_length:
 			smoke_username_base = smoke_username_base.substr(0, max_base_length)
-		if smoke_username_base.length() < int(AccountStoreScript.MIN_USERNAME_LENGTH):
+		if smoke_username_base.length() < int(LobbyProtocolScript.MIN_USERNAME_LENGTH):
 			smoke_username_base = "Smoke"
 		smoke_username = "%s_%s" % [smoke_username_base, smoke_suffix]
 	_set_selected_account_public_username(smoke_username, false)
@@ -14628,57 +14834,21 @@ func _start_smoke_mode() -> void:
 		_join_smoke_room(ht_room_code)
 		return
 
-	if role == "practice_thor":
-		call_deferred("_run_practice_thor_smoke")
-		return
-
-	if role in ["habrok_network_host", "habrok_network_client", "hringhorni_network_host", "hringhorni_network_client"]:
-		call_deferred("_run_card_network_smoke", role)
-		return
-
-	if role == "practice_thor_summon":
-		call_deferred("_run_practice_thor_summon_smoke")
-		return
-
-	if role == "practice_thor_intercept":
-		call_deferred("_run_practice_thor_intercept_smoke")
-		return
-
-	if role == "practice_thor_divine_lightning":
-		call_deferred("_run_practice_thor_divine_lightning_smoke")
-		return
-
-	if role == "practice_thor_byggvir":
-		call_deferred("_run_practice_thor_byggvir_smoke")
-		return
-
-	if role == "practice_thor_fuzz":
-		call_deferred("_run_practice_thor_fuzz_smoke")
-		return
-
-	if role == "ranked_timeout_upkeep":
-		call_deferred("_run_ranked_timeout_upkeep_smoke")
-		return
-
-	if role == "card_test_turn2":
-		call_deferred("_run_card_test_turn2_smoke")
-		return
-
-	if role == "card_test_occult_singularity":
-		call_deferred("_run_card_test_occult_singularity_smoke")
-		return
-
-	if role == "card_test_gala_tura":
-		call_deferred("_run_card_test_gala_tura_smoke")
-		return
-
-	if role == "card_test_saving_grace_baldr":
-		call_deferred("_run_card_test_saving_grace_baldr_smoke")
-		return
-
 	if role == "resume":
 		var resume_timer := get_tree().create_timer(0.5)
 		resume_timer.timeout.connect(Callable(self, "_on_resume_match_pressed"))
+		return
+
+	call_deferred("_run_gameplay_smoke", role)
+
+func _run_gameplay_smoke(role: String) -> void:
+	var smoke_script := load(GAMEPLAY_SMOKE_SCRIPT_PATH) as Script
+	if smoke_script == null:
+		_fail_smoke_if_enabled("gameplay_smoke_script_unavailable")
+		return
+	var runner := smoke_script.new() as Node
+	add_child(runner)
+	await runner.run(role, _smoke_config)
 
 func _wait_for_smoke_room_code() -> void:
 	var timer := get_tree().create_timer(0.5)
@@ -14700,1749 +14870,6 @@ func _join_smoke_room(room_code: String) -> void:
 	room_code_line_edit.text = room_code
 	_pending_join_room_code = room_code
 	_on_connect_pressed()
-
-func _run_card_network_smoke(role: String) -> void:
-	var is_host := role.ends_with("_host")
-	var test_hringhorni := role.begins_with("hringhorni_")
-	var port := int(_smoke_config.get("match_port", 12345))
-	var confirm := not bool(_smoke_config.get("habrok_decline", false))
-	var match_id := "habrok-network-smoke"
-	var human_session := "habrok-smoke-player"
-	var human_token := "habrok-smoke-token"
-	if is_host:
-		var bot_session := "habrok-smoke-bot"
-		var server := HeadlessMatchServer.new()
-		get_tree().root.add_child(server)
-		if server.start_from_config({
-			"match_id": match_id,
-			"match_port": port,
-			"server_mode": MatchSessionScript.SERVER_MODE_DEDICATED_HEADLESS,
-			"is_ranked": false,
-			"player_session_ids": [bot_session, human_session],
-			"player_identity_by_session": {bot_session: {"is_bot": true}},
-			"player_match_tokens": {human_session: human_token},
-			"player_decks_by_session": {
-				bot_session: {"cards": {"Thor": 1, "Brown Bear": 12}, "is_purpose_deck": true},
-				human_session: {"cards": {"Thor": 1, "Brown Bear": 12}, "is_purpose_deck": true},
-			},
-		}) != OK:
-			_fail_smoke_if_enabled("habrok_network_server_start_failed")
-			return
-		var rules := server.game_manager
-		var bot_player := rules.players[0]
-		var human_player := rules.players[1]
-		rules.current_player = bot_player
-		rules.other_player = human_player
-		bot_player.is_turn_player = true
-		human_player.is_turn_player = false
-		var bear := BrownBear.new()
-		bear.card_owner = bot_player
-		var bear_zone: Zone = bot_player.frontline_zones[0]
-		bear_zone.add_card(bear)
-		if test_hringhorni:
-			await _run_hringhorni_network_host(server, human_player, bear)
-			return
-		var habrok := HabrokParagonOfHawks.new()
-		habrok.card_owner = human_player
-		var habrok_zone: Zone = human_player.reserve_zones[0]
-		habrok_zone.add_card(habrok)
-		_write_smoke_trace("habrok_network:server_ready")
-		if not await _wait_for_practice_thor_smoke_condition_seconds(func() -> bool:
-			return rules.current_player == human_player and rules.turn_number >= 2 \
-				and habrok.current_zone == (human_player.hand_zone if confirm else habrok_zone) \
-				and bear.current_zone == (bot_player.graveyard_zone if confirm else bear_zone)
-		, 45.0):
-			_fail_smoke_if_enabled("habrok_network_server_did_not_resolve turn=%d feedback=%s" % [
-				rules.turn_number, server.match_manager.last_move_failed_reason,
-			])
-			return
-		_write_smoke_trace("habrok_network:server_resolved_breakout_and_advanced")
-		await get_tree().create_timer(1.0).timeout
-		_finish_smoke_if_enabled("PASS:habrok_network_host")
-		return
-
-	var client = _show_embedded_game("MockGame")
-	show_game()
-	await client.start_game(false, true, "127.0.0.1", port, {
-		"match_id": match_id, "session_id": human_session, "match_token": human_token,
-		"server_mode": MatchSessionScript.SERVER_MODE_DEDICATED_HEADLESS,
-	})
-	if test_hringhorni:
-		await _run_hringhorni_network_client(client)
-		return
-	if not await _wait_for_practice_thor_smoke_condition_seconds(func() -> bool:
-		return client.game_input is NetworkedGameInput \
-			and client.get("_pending_habrok_breakout") is HabrokParagonOfHawks \
-			and is_instance_valid(client.get("_habrok_breakout_prompt_panel"))
-	, 20.0):
-		_fail_smoke_if_enabled("habrok_network_client_prompt_missing")
-		return
-	_write_smoke_trace("habrok_network:client_received_breakout_prompt")
-	client._resolve_habrok_breakout_prompt(confirm)
-	if not await _wait_for_practice_thor_smoke_condition_seconds(func() -> bool:
-		var rules: GameManager = client.game_manager
-		var human_player := rules.players[1]
-		if rules.current_player != human_player or rules.turn_number < 2:
-			return false
-		if confirm:
-			return _find_smoke_hand_card_by_name(human_player, "Habrok, Paragon of Hawks") != null \
-				and not rules.players[0].graveyard_zone.cards.is_empty()
-		return not human_player.reserve_zones[0].cards.is_empty() \
-			and human_player.reserve_zones[0].cards[0] is HabrokParagonOfHawks \
-			and rules.players[0].graveyard_zone.cards.is_empty()
-	, 10.0):
-		_fail_smoke_if_enabled("habrok_network_client_did_not_receive_resolved_state")
-		return
-	_finish_smoke_if_enabled("PASS:habrok_network_client")
-
-func _run_hringhorni_network_host(server: HeadlessMatchServer, player: Player, attacker: Card) -> void:
-	var rules := server.game_manager
-	rules.turn_number = 1
-	attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
-	var warrior := HariiWarrior.new()
-	warrior.card_owner = player
-	warrior.creature_mode = Card.CreatureMode.DEFENSIVE
-	player.frontline_zones[0].add_card(warrior)
-	var charm := Hringhorni.new()
-	charm.card_owner = player
-	charm.is_prepared = true
-	charm.is_face_down = true
-	player.reserve_zones[0].add_card(charm)
-	rules.prepared_charms[charm] = rules.turn_number
-	var sap := Sap.new()
-	sap.card_owner = player
-	sap.is_prepared = true
-	sap.is_face_down = true
-	player.reserve_zones[1].add_card(sap)
-	rules.prepared_hexes[sap] = rules.turn_number
-	player.gain_mana(sap.mana_cost, false)
-	var recruit := Berserker.new()
-	recruit.card_owner = player
-	player.deck_zone.add_card(recruit)
-	_write_smoke_trace("hringhorni_network:server_ready")
-	if not await _wait_for_practice_thor_smoke_condition_seconds(func() -> bool:
-		return warrior.current_zone == player.graveyard_zone \
-			and charm.current_zone == player.graveyard_zone \
-			and recruit.current_zone != null and recruit.current_zone.is_board_zone() \
-			and rules.action_stack.is_empty()
-	, 55.0):
-		_fail_smoke_if_enabled("hringhorni_network_server_unresolved turn=%d warrior=%s charm=%s feedback=%s" % [
-			rules.turn_number, warrior.current_zone.zone_type, charm.current_zone.zone_type,
-			server.match_manager.last_move_failed_reason,
-		])
-		return
-	_write_smoke_trace("hringhorni_network:server_recruited_berserker")
-	await get_tree().create_timer(1.0).timeout
-	_finish_smoke_if_enabled("PASS:hringhorni_network_host")
-
-func _run_hringhorni_network_client(client) -> void:
-	client._set_priority_auto_mode("play", true, true)
-	if not await _wait_for_practice_thor_smoke_condition_seconds(func() -> bool:
-		var rules: GameManager = client.game_manager
-		var action := rules.get_top_live_stack_action()
-		var cards: Array[Card] = rules.players[1].reserve_zones[0].cards
-		if not client._is_priority_prompt_visible() or action == null:
-			return false
-		if action.event_name == "frontline_entry":
-			client._on_priority_pass_pressed()
-			return false
-		return action.event_name == "destroyed" and action.card is HariiWarrior \
-			and not cards.is_empty() and cards[0] is Hringhorni \
-			and client._is_card_usable_for_priority(cards[0])
-	, 25.0):
-		_fail_smoke_if_enabled("hringhorni_network_client_priority_missing")
-		return
-	var player: Player = client.game_manager.players[1]
-	_write_smoke_trace("hringhorni_network:client_received_destruction_priority")
-	client._on_board_card_pressed(player.reserve_zones[0].cards[0])
-	var select_card: Callable = client.get("_overlay_card_selected")
-	var recruit: Card = null
-	for card in player.deck_zone.cards:
-		if card is Berserker:
-			recruit = card
-			break
-	if not select_card.is_valid() or recruit == null:
-		_fail_smoke_if_enabled("hringhorni_network_client_picker_missing")
-		return
-	_write_smoke_trace("hringhorni_network:client_opened_deck_picker")
-	select_card.call(recruit)
-	if not await _wait_for_practice_thor_smoke_condition_seconds(func() -> bool:
-		var rules: GameManager = client.game_manager
-		var action := rules.get_top_live_stack_action()
-		var cards: Array[Card] = rules.players[1].reserve_zones[1].cards
-		if not client._is_priority_prompt_visible() or action == null:
-			return false
-		if action.event_name == "summon":
-			client._on_priority_pass_pressed()
-			return false
-		return action.event_name == "frontline_entry" and action.card != null and action.card.uid == recruit.uid \
-			and not cards.is_empty() and cards[0] is Sap and client._is_card_usable_for_priority(cards[0])
-	, 12.0):
-		_fail_smoke_if_enabled("hringhorni_network_client_sap_priority_missing")
-		return
-	client._set_priority_auto_mode("play", true, true)
-	await get_tree().process_frame
-	if not client._is_priority_prompt_visible() or client.get("_priority_prompt_idle_deadline_msec") != 0:
-		_fail_smoke_if_enabled("hringhorni_network_client_play_passed_sap_priority")
-		return
-	_write_smoke_trace("hringhorni_network:play_kept_sap_priority")
-	client._set_priority_auto_mode("fast_forward", true, true)
-	if not await _wait_for_practice_thor_smoke_condition_seconds(func() -> bool:
-		var rules: GameManager = client.game_manager
-		var resolved := rules.get_card_by_uid(recruit.uid)
-		return resolved != null and resolved.current_zone != null and resolved.current_zone.is_board_zone() \
-			and rules.action_stack.is_empty()
-	, 12.0):
-		_fail_smoke_if_enabled("hringhorni_network_client_fast_forward_did_not_pass")
-		return
-	_write_smoke_trace("hringhorni_network:fast_forward_passed_sap_priority")
-	_finish_smoke_if_enabled("PASS:hringhorni_network_client")
-
-func _run_practice_thor_smoke() -> void:
-	var practice_game = _show_embedded_game("PracticeThor")
-	if practice_game == null:
-		_complete_practice_thor_smoke(false, "practice_thor_missing")
-		return
-	show_game()
-	practice_game.set_player_practice_deck({})
-	await practice_game.start_game(false, false, "127.0.0.1", 12345, {
-		"player_names": ["Practice Player", "Thor"],
-	})
-	await get_tree().process_frame
-	await get_tree().process_frame
-
-	var setup_error := _get_practice_thor_smoke_setup_error(practice_game)
-	if not setup_error.is_empty():
-		_complete_practice_thor_smoke(false, setup_error)
-		return
-	if practice_game.player1.player_name != "Practice Player" \
-			or practice_game._get_player_display_name_for_index(0) != "Practice Player" \
-			or practice_game._get_player_display_name_for_index(1) != "Thor":
-		_complete_practice_thor_smoke(false, "practice_thor_player_names_not_preserved")
-		return
-
-	var player_one_mana_before_draw: int = practice_game.player1.mana
-	var inspect_click := InputEventMouseButton.new()
-	inspect_click.button_index = MOUSE_BUTTON_RIGHT
-	inspect_click.pressed = true
-	practice_game.draw_button.gui_input.emit(inspect_click)
-	if practice_game._deck_overlay_zone != practice_game.player1.deck_zone \
-			or practice_game.game_manager.has_resolved_turn_upkeep():
-		_complete_practice_thor_smoke(false, "practice_thor_upkeep_deck_inspection_failed")
-		return
-	practice_game._dismiss_zone_overlay()
-	practice_game.draw_button.pressed.emit()
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return practice_game.game_manager.current_player == practice_game.player1 \
-				and practice_game.game_manager.has_resolved_turn_upkeep() \
-				and practice_game.game_manager.action_stack.is_empty(),
-		180
-	):
-		_complete_practice_thor_smoke(false, "practice_thor_player_one_upkeep_timeout")
-		return
-
-	if practice_game.player1.mana != player_one_mana_before_draw:
-		_complete_practice_thor_smoke(false, "practice_thor_draw_choice_must_not_add_mana")
-		return
-	var player_one_mana_before_next_upkeep: int = practice_game.player1.mana
-	if not practice_game.game_input.submit_action({type = "end_turn", discard_uids = []}):
-		_complete_practice_thor_smoke(false, "practice_thor_end_turn_failed")
-		return
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return practice_game.game_manager.current_player == practice_game.player1 \
-				and practice_game.game_manager.turn_number >= 3 \
-				and practice_game.game_manager.action_stack.is_empty(),
-		900
-	):
-		_complete_practice_thor_smoke(false, "practice_thor_turn_timeout")
-		return
-
-	var bot_board_count := _count_cards_in_zones(practice_game.player2.frontline_zones + practice_game.player2.reserve_zones)
-	if bot_board_count <= 0 and practice_game.player1.followers >= 100:
-		_complete_practice_thor_smoke(false, "practice_thor_no_bot_progress")
-		return
-
-	if practice_game.game_manager.has_resolved_turn_upkeep() \
-			or practice_game.player1.mana != player_one_mana_before_next_upkeep + 1:
-		_complete_practice_thor_smoke(false, "practice_thor_automatic_mana_not_granted_before_choice")
-		return
-	var player_one_mana_before_choice: int = practice_game.player1.mana
-	if not practice_game.game_input.submit_action({type = "upkeep_choice", choice = "mana"}):
-		_complete_practice_thor_smoke(false, "practice_thor_turn3_mana_choice_failed")
-		return
-	if practice_game.player1.mana != player_one_mana_before_choice + 4:
-		_complete_practice_thor_smoke(false, "practice_thor_mana_choice_must_add_only_four")
-		return
-
-	_complete_practice_thor_smoke(true, "practice_thor")
-
-func _get_practice_thor_smoke_setup_error(practice_game) -> String:
-	if practice_game == null:
-		return "practice_thor_missing"
-	if practice_game.player2 == null or practice_game.player1 == null:
-		return "practice_thor_players_missing"
-	if practice_game.player2.player_name != "Thor":
-		return "practice_thor_wrong_name"
-	if practice_game.match_manager == null:
-		return "practice_thor_match_manager_missing"
-	if practice_game.network_manager == null or not bool(practice_game.network_manager.get("is_server")):
-		return "practice_thor_not_server"
-	if not _practice_thor_has_bot(practice_game):
-		return "practice_thor_bot_missing"
-	if practice_game.player2.god_zone.cards.size() != 1 or not (practice_game.player2.god_zone.cards[0] is Thor):
-		return "practice_thor_wrong_god"
-	if practice_game.game_manager.current_player != practice_game.player1:
-		return "practice_thor_wrong_start_player"
-	if practice_game.game_manager.has_resolved_turn_upkeep():
-		return "practice_thor_upkeep_already_resolved"
-	if practice_game.player2.mana != 2:
-		return "practice_thor_wrong_starting_mana"
-	var regular_zones := [practice_game.player2.hand_zone, practice_game.player2.deck_zone]
-	if _count_cards_of_type_in_zones(regular_zones, EnkiLordOfEridu) != 2:
-		return "practice_thor_wrong_enki_count"
-	if _count_cards_of_type_in_zones(regular_zones, MeadOfPoetry) != 1:
-		return "practice_thor_wrong_mead_count"
-	if _count_cards_of_type_in_zones(regular_zones, HariiWarrior) != 3:
-		return "practice_thor_wrong_harii_count"
-	if _count_cards_of_type_in_zones(regular_zones, BrownBear) != 3:
-		return "practice_thor_wrong_brown_bear_count"
-	if _count_cards_of_type_in_zones(regular_zones, FallOfTheMighty) != 3:
-		return "practice_thor_wrong_fall_count"
-	if _count_cards_of_type_in_zones(regular_zones, VoidShield) != 3:
-		return "practice_thor_wrong_void_shield_count"
-	if _count_cards_of_type_in_zones(regular_zones, DivineLightning) != 3:
-		return "practice_thor_wrong_divine_lightning_count"
-	if _count_cards_of_type_in_zones(regular_zones, VisionOfOdin) != 2:
-		return "practice_thor_wrong_vision_count"
-	if _count_cards_of_type_in_zones(regular_zones, Askelladen) != 2:
-		return "practice_thor_wrong_askelladen_count"
-	return ""
-
-func _get_practice_thor_bot(practice_game) -> Variant:
-	if practice_game == null:
-		return null
-	if practice_game.has_method("get_thor_bot"):
-		return practice_game.call("get_thor_bot")
-	return practice_game.get("_thor_bot")
-
-func _practice_thor_has_bot(practice_game) -> bool:
-	if practice_game == null:
-		return false
-	if practice_game.has_method("has_thor_bot"):
-		return bool(practice_game.call("has_thor_bot"))
-	return practice_game.get("_thor_bot") != null
-
-func _count_cards_in_zones(zones: Array) -> int:
-	var count := 0
-	for zone in zones:
-		if zone != null:
-			count += zone.cards.size()
-	return count
-
-func _count_cards_of_type_in_zones(zones: Array, script_type, prepared_only: bool = false) -> int:
-	var count := 0
-	for zone in zones:
-		if zone == null:
-			continue
-		for card in zone.cards:
-			if prepared_only and not card.is_prepared:
-				continue
-			if is_instance_of(card, script_type):
-				count += 1
-	return count
-
-func _wait_for_practice_thor_smoke_condition(predicate: Callable, max_frames: int) -> bool:
-	for _frame in range(max_frames):
-		if predicate.call():
-			return true
-		await get_tree().process_frame
-	return false
-
-func _wait_for_practice_thor_smoke_condition_seconds(predicate: Callable, timeout_seconds: float) -> bool:
-	var deadline_msec := Time.get_ticks_msec() + int(timeout_seconds * 1000.0)
-	while Time.get_ticks_msec() < deadline_msec:
-		if predicate.call():
-			return true
-		await get_tree().process_frame
-	return bool(predicate.call())
-
-func _resolve_practice_thor_smoke_player_prompts(practice_game) -> void:
-	if practice_game == null:
-		return
-	var pending_card = practice_game.get("_pending_resurrection_card")
-	if pending_card != null:
-		practice_game._submit_resurrection_choice(pending_card, false)
-		return
-	if practice_game.get("_pending_blessed_knights") != null:
-		practice_game._resolve_blessed_knights_impact("creature_abilities")
-		return
-	practice_game._submit_visible_intercept_choice("")
-
-func _complete_practice_thor_smoke(success: bool, message: String) -> void:
-	if success:
-		_finish_smoke_if_enabled("PASS:%s" % message)
-	else:
-		_fail_smoke_if_enabled(message)
-
-func _run_practice_thor_summon_smoke() -> void:
-	_write_smoke_trace("practice_thor_summon:start")
-	var practice_game = _show_embedded_game("PracticeThor")
-	if practice_game == null:
-		_fail_smoke_if_enabled("practice_thor_summon_missing")
-		return
-	show_game()
-	practice_game.set_player_practice_deck({})
-	await practice_game.start_game()
-	await get_tree().process_frame
-	await get_tree().process_frame
-	_write_smoke_trace("practice_thor_summon:started_game")
-
-	var setup_error := _get_practice_thor_smoke_setup_error(practice_game)
-	if not setup_error.is_empty():
-		_fail_smoke_if_enabled("practice_thor_summon_setup_%s" % setup_error)
-		return
-	_write_smoke_trace("practice_thor_summon:setup_ok")
-	practice_game._set_priority_auto_mode("play", false, true, false)
-	if bool(practice_game.get("_priority_auto_mode_visual_active")):
-		_fail_smoke_if_enabled("practice_thor_summon_auto_pass_started_on")
-		return
-	_write_smoke_trace("practice_thor_summon:auto_pass_initially_off")
-	practice_game._set_priority_auto_mode("play", false, true, true)
-	_write_smoke_trace("practice_thor_summon:auto_pass_enabled")
-
-	if not practice_game.game_input.submit_action({type = "upkeep_choice", choice = "draw"}):
-		_fail_smoke_if_enabled("practice_thor_summon_upkeep_choice_failed")
-		return
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return practice_game.game_manager.current_player == practice_game.player1 \
-				and practice_game.game_manager.has_resolved_turn_upkeep() \
-				and practice_game.game_manager.action_stack.is_empty(),
-		180
-	):
-		_fail_smoke_if_enabled("practice_thor_summon_player_one_upkeep_timeout")
-		return
-	_write_smoke_trace("practice_thor_summon:turn1_upkeep_ok")
-
-	if not practice_game.game_input.submit_action({type = "end_turn", discard_uids = []}):
-		_fail_smoke_if_enabled("practice_thor_summon_end_turn_failed")
-		return
-	if not await _wait_for_practice_thor_smoke_condition_seconds(
-		func() -> bool:
-			_resolve_practice_thor_smoke_player_prompts(practice_game)
-			return practice_game.game_manager.current_player == practice_game.player1 \
-				and practice_game.game_manager.turn_number >= 3 \
-				and practice_game.game_manager.action_stack.is_empty(),
-		10.0
-	):
-		var top_action: CardAction = practice_game.game_manager.action_stack.back() if not practice_game.game_manager.action_stack.is_empty() else null
-		var pending_prompt_types: Array[String] = []
-		var pending_interactions = practice_game.match_manager.get("_pending_ui_interactions")
-		if pending_interactions is Array:
-			for entry in pending_interactions:
-				if entry is Dictionary:
-					pending_prompt_types.append(str((entry as Dictionary).get("type", "")))
-		var thor_bot: Variant = _get_practice_thor_bot(practice_game)
-		_fail_smoke_if_enabled("practice_thor_summon_turn_timeout turn=%d current=%d priority=%d stack=%d top=%s resolving=%d pending_resolution=%s pending_ui=%s targeting=%s bot_step=%s bot_retry=%s label=%s" % [
-			practice_game.game_manager.turn_number,
-			practice_game.game_manager.players.find(practice_game.game_manager.current_player),
-			practice_game.game_manager.players.find(practice_game.game_manager.priority_player),
-			practice_game.game_manager.action_stack.size(),
-			("%s:%s" % [str(top_action.type), str(top_action.event_name)]) if top_action != null else "none",
-			practice_game.game_manager.resolving_stack_actions.size(),
-			str(practice_game.match_manager.is_authoritative_stack_resolution_pending()),
-			",".join(pending_prompt_types),
-			str(practice_game.match_manager.is_targeting_active()),
-			str(thor_bot.get("_step_queued") if thor_bot != null else false),
-			str(thor_bot.get("_retry_poll_queued") if thor_bot != null else false),
-			str(practice_game.action_label.text).replace("\n", " "),
-		])
-		return
-	_write_smoke_trace("practice_thor_summon:turn3_entry_ok")
-
-	if not practice_game.game_input.submit_action({type = "upkeep_choice", choice = "mana"}):
-		_fail_smoke_if_enabled("practice_thor_summon_turn3_upkeep_choice_failed")
-		return
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return practice_game.game_manager.current_player == practice_game.player1 \
-				and practice_game.game_manager.turn_number >= 3 \
-				and practice_game.game_manager.has_resolved_turn_upkeep() \
-				and practice_game.game_manager.action_stack.is_empty(),
-		240
-	):
-		_fail_smoke_if_enabled("practice_thor_summon_turn3_upkeep_timeout")
-		return
-	_write_smoke_trace("practice_thor_summon:turn3_upkeep_ok mana=%d hand=%s" % [
-		practice_game.player1.mana,
-		_describe_smoke_hand(practice_game.player1),
-	])
-
-	var summon_zone: Zone = _find_first_open_smoke_summon_zone(practice_game.player1)
-	var summon_card := _find_smoke_hand_card_by_name(practice_game.player1, "Blessed Knights") as BlessedKnights
-	if summon_zone != null and summon_card == null:
-		summon_card = BlessedKnights.new()
-		summon_card.card_owner = practice_game.player1
-		practice_game.player1.hand_zone.add_card(summon_card)
-	if summon_zone == null or not practice_game.game_manager.can_play_card(practice_game.player1, summon_card, summon_zone):
-		_fail_smoke_if_enabled("practice_thor_summon_no_playable_creature hand=%s mana=%d" % [
-			_describe_smoke_hand(practice_game.player1),
-			practice_game.player1.mana,
-		])
-		return
-	_write_smoke_trace("practice_thor_summon:selected card=%s zone=%d mana=%d" % [
-		summon_card.card_name,
-		summon_zone.zone_index,
-		practice_game.player1.mana,
-	])
-
-	if not practice_game.game_input.submit_action({
-		type = "play_creature",
-		card_uid = summon_card.uid,
-		player_index = practice_game.game_manager.players.find(practice_game.player1),
-		zone_type = summon_zone.zone_type,
-		zone_index = summon_zone.zone_index,
-		mode = Card.CreatureMode.AGGRESSIVE,
-		stealth = false,
-		sacrifice_uids = [],
-		altar_void_uids = [],
-	}):
-		_fail_smoke_if_enabled("practice_thor_summon_submit_failed card=%s hand=%s mana=%d" % [
-			summon_card.card_name,
-			_describe_smoke_hand(practice_game.player1),
-			practice_game.player1.mana,
-		])
-		return
-	_write_smoke_trace("practice_thor_summon:submitted card=%s zone=%d" % [
-		summon_card.card_name,
-		summon_zone.zone_index,
-	])
-
-	if not await _wait_for_practice_thor_smoke_condition_seconds(
-		func() -> bool:
-			_resolve_practice_thor_smoke_player_prompts(practice_game)
-			return summon_card.current_zone == summon_zone \
-				and practice_game.game_manager.current_player == practice_game.player1 \
-				and practice_game.game_manager.action_stack.is_empty() \
-				and not practice_game._stack_resolution_paused \
-				and not practice_game._executing_stack_action,
-		10.0
-	):
-		var top_action: CardAction = practice_game.game_manager.action_stack.back() if not practice_game.game_manager.action_stack.is_empty() else null
-		var top_label := "none"
-		if top_action != null:
-			top_label = "%s:%s" % [str(top_action.type), str(top_action.event_name)]
-		_fail_smoke_if_enabled("practice_thor_summon_stalled card=%s zone=%d stack=%d top=%s paused=%s executing=%s label=%s" % [
-			summon_card.card_name,
-			summon_zone.zone_index,
-			practice_game.game_manager.action_stack.size(),
-			top_label,
-			str(practice_game._stack_resolution_paused),
-			str(practice_game._executing_stack_action),
-			str(practice_game.action_label.text).replace("\n", " "),
-		])
-		return
-
-	var ward := summon_card.get_status_effect(BlessedKnights.BLESSED_WARD_STATUS)
-	if ward.get("ward_kind") != "creature_abilities":
-		_fail_smoke_if_enabled("practice_thor_summon_blessed_ward_missing")
-		return
-	_write_smoke_trace("practice_thor_summon:blessed_ward_applied")
-
-	if not practice_game.game_input.submit_action({type = "end_turn", discard_uids = []}):
-		_fail_smoke_if_enabled("practice_thor_summon_auto_pass_end_turn_failed")
-		return
-	_write_smoke_trace("practice_thor_summon:auto_pass_end_turn_submitted")
-	if not await _wait_for_practice_thor_smoke_condition_seconds(
-		func() -> bool:
-			_resolve_practice_thor_smoke_player_prompts(practice_game)
-			return practice_game.game_manager.current_player == practice_game.player1 \
-				and practice_game.game_manager.turn_number >= 5 \
-				and practice_game.game_manager.action_stack.is_empty(),
-		15.0
-	):
-		var top_action: CardAction = practice_game.game_manager.action_stack.back() if not practice_game.game_manager.action_stack.is_empty() else null
-		var pending_prompt_types: Array[String] = []
-		var pending_interactions = practice_game.match_manager.get("_pending_ui_interactions")
-		if pending_interactions is Array:
-			for entry in pending_interactions:
-				if entry is Dictionary:
-					pending_prompt_types.append(str((entry as Dictionary).get("type", "")))
-		var thor_bot: Variant = _get_practice_thor_bot(practice_game)
-		_fail_smoke_if_enabled("practice_thor_summon_auto_pass_turn_timeout turn=%d current=%d priority=%d stack=%d top=%s resolving=%d pending_resolution=%s pending_ui=%s targeting=%s bot_step=%s bot_retry=%s label=%s" % [
-			practice_game.game_manager.turn_number,
-			practice_game.game_manager.players.find(practice_game.game_manager.current_player),
-			practice_game.game_manager.players.find(practice_game.game_manager.priority_player),
-			practice_game.game_manager.action_stack.size(),
-			("%s:%s" % [str(top_action.type), str(top_action.event_name)]) if top_action != null else "none",
-			practice_game.game_manager.resolving_stack_actions.size(),
-			str(practice_game.match_manager.is_authoritative_stack_resolution_pending()),
-			",".join(pending_prompt_types),
-			str(practice_game.match_manager.is_targeting_active()),
-			str(thor_bot.get("_step_queued") if thor_bot != null else false),
-			str(thor_bot.get("_retry_poll_queued") if thor_bot != null else false),
-			str(practice_game.action_label.text).replace("\n", " "),
-		])
-		return
-
-	_finish_smoke_if_enabled("PASS:practice_thor_summon")
-
-func _run_practice_thor_intercept_smoke() -> void:
-	_write_smoke_trace("practice_thor_intercept:start")
-	var practice_game = _show_embedded_game("PracticeThor")
-	if practice_game == null:
-		_fail_smoke_if_enabled("practice_thor_intercept_missing")
-		return
-	show_game()
-	practice_game.set_player_practice_deck({})
-	await practice_game.start_game()
-	await get_tree().process_frame
-	await get_tree().process_frame
-	_write_smoke_trace("practice_thor_intercept:started_game")
-
-	var setup_error := _get_practice_thor_smoke_setup_error(practice_game)
-	if not setup_error.is_empty():
-		_fail_smoke_if_enabled("practice_thor_intercept_setup_%s" % setup_error)
-		return
-	practice_game._shutdown_thor_bot()
-
-	if not practice_game.game_input.submit_action({type = "upkeep_choice", choice = "draw"}):
-		_fail_smoke_if_enabled("practice_thor_intercept_upkeep_choice_failed")
-		return
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return practice_game.game_manager.current_player == practice_game.player1 \
-				and practice_game.game_manager.has_resolved_turn_upkeep() \
-				and practice_game.game_manager.action_stack.is_empty(),
-		180
-	):
-		_fail_smoke_if_enabled("practice_thor_intercept_upkeep_timeout")
-		return
-
-	practice_game.game_manager.current_player = practice_game.player2
-	practice_game.game_manager.turn_number = 2
-	practice_game.game_manager._upkeep_started_turn = 2
-	practice_game.game_manager._upkeep_resolved_turn = 2
-
-	var attacker_zone: Zone = _find_first_open_smoke_frontline_zone(practice_game.player2)
-	var interceptor_zone: Zone = _find_first_open_smoke_frontline_zone(practice_game.player1)
-	if attacker_zone == null or interceptor_zone == null:
-		_fail_smoke_if_enabled("practice_thor_intercept_missing_frontline_zone")
-		return
-
-	var attacker := HariiWarrior.new()
-	attacker.card_owner = practice_game.player2
-	attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
-	attacker.is_sleeping = false
-	attacker_zone.add_card(attacker)
-
-	var interceptor := StoneMonkey.new()
-	interceptor.card_owner = practice_game.player1
-	interceptor.creature_mode = Card.CreatureMode.DEFENSIVE
-	interceptor.is_sleeping = false
-	interceptor_zone.add_card(interceptor)
-
-	await get_tree().process_frame
-	await get_tree().process_frame
-	practice_game.update_ui()
-
-	if not practice_game.match_manager.can_attack(attacker):
-		_fail_smoke_if_enabled("practice_thor_intercept_attacker_invalid:%s" % practice_game.match_manager.get_attack_invalid_reason(attacker))
-		return
-	if interceptor not in practice_game.match_manager._get_possible_interceptors(attacker, practice_game.player1):
-		_fail_smoke_if_enabled("practice_thor_intercept_no_interceptor")
-		return
-
-	practice_game.match_manager.last_move_failed_reason = ""
-	practice_game.match_manager.request_attack(attacker, practice_game.player1)
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return _is_smoke_intercept_prompt_visible(practice_game) \
-				and _count_pending_smoke_prompts_of_type(practice_game.match_manager, "intercept") == 1,
-		120
-	):
-		_fail_smoke_if_enabled("practice_thor_intercept_prompt_missing reason=%s pending=%d" % [
-			practice_game.match_manager.last_move_failed_reason,
-			_count_pending_smoke_prompts_of_type(practice_game.match_manager, "intercept"),
-		])
-		return
-	_write_smoke_trace("practice_thor_intercept:prompt_visible")
-	practice_game._sync_turn_activity_timers()
-	if practice_game._move_timer_player_index != practice_game.game_manager.players.find(practice_game.player1) \
-			or not practice_game._move_timer_running:
-		_fail_smoke_if_enabled("practice_thor_intercept_defender_clock_not_running")
-		return
-	var attacker_index: int = practice_game.game_manager.players.find(practice_game.player2)
-	var attacker_budget: Dictionary = practice_game._move_timer_player_budgets.get(attacker_index, {})
-	if attacker_budget.is_empty():
-		_fail_smoke_if_enabled("practice_thor_intercept_attacker_clock_not_saved")
-		return
-	var attacker_remaining := int(attacker_budget.get("remaining_msec", -1))
-	var defender_remaining: int = practice_game._get_move_timer_remaining_msec()
-	await get_tree().process_frame
-	await get_tree().process_frame
-	practice_game._sync_turn_activity_timers()
-	if practice_game._get_move_timer_remaining_msec() >= defender_remaining \
-			or int(practice_game._move_timer_player_budgets[attacker_index]["remaining_msec"]) != attacker_remaining:
-		_fail_smoke_if_enabled("practice_thor_intercept_clock_charged_wrong_player")
-		return
-	_write_smoke_trace("practice_thor_intercept:defender_clock_running attacker_clock_preserved")
-	var pending_intercept_prompt: Dictionary = {}
-	for idx in range(practice_game.match_manager._pending_ui_interactions.size() - 1, -1, -1):
-		var entry: Dictionary = practice_game.match_manager._pending_ui_interactions[idx]
-		if str(entry.get("type", "")) == "intercept":
-			pending_intercept_prompt = entry
-			break
-	var intercept_prompt_data: Dictionary = pending_intercept_prompt.get("data", {})
-	if str(intercept_prompt_data.get("attacker_uid", "")) != attacker.uid:
-		_fail_smoke_if_enabled("practice_thor_intercept_missing_attacker_uid")
-		return
-	if str(intercept_prompt_data.get("target_uid", "")) != str(practice_game.game_manager.players.find(practice_game.player1)):
-		_fail_smoke_if_enabled("practice_thor_intercept_missing_target_uid")
-		return
-
-	var prompt_id_before_duplicate := int(pending_intercept_prompt.get("prompt_id", -1))
-	var next_prompt_id_before_duplicate := int(practice_game.match_manager.get("_next_ui_interaction_id"))
-	practice_game.match_manager.emit_ui_interaction_for_player(
-		pending_intercept_prompt.get("player", practice_game.player1),
-		"intercept",
-		intercept_prompt_data
-	)
-	await get_tree().process_frame
-	if _count_pending_smoke_prompts_of_type(practice_game.match_manager, "intercept") != 1:
-		_fail_smoke_if_enabled("practice_thor_intercept_duplicate_prompt_count")
-		return
-	var duplicate_check_prompt: Dictionary = {}
-	for idx in range(practice_game.match_manager._pending_ui_interactions.size() - 1, -1, -1):
-		var entry: Dictionary = practice_game.match_manager._pending_ui_interactions[idx]
-		if str(entry.get("type", "")) == "intercept":
-			duplicate_check_prompt = entry
-			break
-	if int(duplicate_check_prompt.get("prompt_id", -1)) != prompt_id_before_duplicate \
-			or int(practice_game.match_manager.get("_next_ui_interaction_id")) != next_prompt_id_before_duplicate:
-		_fail_smoke_if_enabled("practice_thor_intercept_duplicate_prompt_reoffered")
-		return
-	_write_smoke_trace("practice_thor_intercept:duplicate_offer_suppressed prompt_id=%d" % prompt_id_before_duplicate)
-
-	var validation: Dictionary = practice_game.match_manager._validate_pending_ui_interaction_for_command({
-		type = "intercept_decision",
-		interceptor_uid = interceptor.uid,
-	})
-	var validation_error := str(validation.get("error", ""))
-	if not validation_error.is_empty():
-		var selected_uid: String = practice_game.match_manager.selected_attacker.uid if practice_game.match_manager.selected_attacker != null else "<none>"
-		var pending_target = practice_game.match_manager.pending_attack_target
-		var pending_target_label := "<none>"
-		if pending_target is Card:
-			pending_target_label = "card:%s" % (pending_target as Card).uid
-		elif pending_target is Player:
-			pending_target_label = "player:%d" % practice_game.game_manager.players.find(pending_target)
-		_fail_smoke_if_enabled("practice_thor_intercept_validation_failed:%s selected=%s pending=%s pending_ui=%s" % [
-			validation_error,
-			selected_uid,
-			pending_target_label,
-			practice_game.match_manager._get_pending_ui_debug_summary(),
-		])
-		return
-	var prompt_id := int(validation.get("prompt_id", -1))
-	if prompt_id < 0:
-		_fail_smoke_if_enabled("practice_thor_intercept_missing_prompt_id")
-		return
-	if not practice_game._try_submit_visible_interceptor_card(interceptor):
-		_fail_smoke_if_enabled("practice_thor_intercept_card_click_submit_failed")
-		return
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return not _is_smoke_intercept_prompt_visible(practice_game) \
-				and _count_pending_smoke_prompts_of_type(practice_game.match_manager, "intercept") == 0,
-		30
-	):
-		_fail_smoke_if_enabled("practice_thor_intercept_consumption_stuck prompt_id=%d pending=%d visible=%s" % [
-			prompt_id,
-			_count_pending_smoke_prompts_of_type(practice_game.match_manager, "intercept"),
-			str(_is_smoke_intercept_prompt_visible(practice_game)),
-		])
-		return
-	if practice_game.game_manager.action_stack.is_empty():
-		_fail_smoke_if_enabled("practice_thor_intercept_no_attack_on_stack")
-		return
-	var attack_action: CardAction = practice_game.game_manager.action_stack.back()
-	if attack_action == null or attack_action.type != CardAction.Type.ATTACK:
-		_fail_smoke_if_enabled("practice_thor_intercept_wrong_stack_action")
-		return
-	if attack_action.interceptor != interceptor:
-		_fail_smoke_if_enabled("practice_thor_intercept_wrong_interceptor")
-		return
-	_write_smoke_trace("practice_thor_intercept:accepted prompt_id=%d interceptor=%s" % [prompt_id, interceptor.uid])
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return practice_game.game_manager.action_stack.is_empty() \
-				and not practice_game.match_manager.is_authoritative_stack_resolution_pending(),
-		1200
-	):
-		var stuck_action: CardAction = practice_game.game_manager.action_stack.back() if not practice_game.game_manager.action_stack.is_empty() else null
-		var stuck_summary: String = practice_game.match_manager._get_action_debug_summary(stuck_action) if stuck_action != null else "<none>"
-		_fail_smoke_if_enabled("practice_thor_intercept_resolution_stuck stack=%d pending=%s label=%s" % [
-			practice_game.game_manager.action_stack.size(),
-			str(practice_game.match_manager.is_authoritative_stack_resolution_pending()),
-			str(practice_game.action_label.text).replace("\n", " ") + " action=" + stuck_summary,
-		])
-		return
-	if not attacker.creature_major_action_used or not attacker.has_attacked_this_turn:
-		_fail_smoke_if_enabled("practice_thor_intercept_attacker_action_not_spent")
-		return
-	if interceptor.current_zone == null or not interceptor.current_zone.is_board_zone():
-		_fail_smoke_if_enabled("practice_thor_intercept_stone_monkey_left_board")
-		return
-	if _is_smoke_intercept_prompt_visible(practice_game) \
-			or _count_pending_smoke_prompts_of_type(practice_game.match_manager, "intercept") != 0:
-		_fail_smoke_if_enabled("practice_thor_intercept_prompt_returned")
-		return
-	_write_smoke_trace("practice_thor_intercept:resolved attacker_spent=%s interceptor_zone=%d" % [
-		str(attacker.creature_major_action_used),
-		interceptor.current_zone.zone_index,
-	])
-	practice_game._sync_turn_activity_timers()
-	if practice_game._move_timer_player_index != attacker_index or not practice_game._move_timer_running \
-			or practice_game._get_move_timer_remaining_msec() > attacker_remaining:
-		_fail_smoke_if_enabled("practice_thor_intercept_attacker_clock_not_resumed")
-		return
-
-	_finish_smoke_if_enabled("PASS:practice_thor_intercept")
-
-func _run_practice_thor_divine_lightning_smoke() -> void:
-	_write_smoke_trace("practice_thor_divine_lightning:start")
-	var practice_game = _show_embedded_game("PracticeThor")
-	if practice_game == null:
-		_fail_smoke_if_enabled("practice_thor_divine_lightning_missing")
-		return
-	show_game()
-	practice_game.set_player_practice_deck({})
-	await practice_game.start_game()
-	await get_tree().process_frame
-	await get_tree().process_frame
-	_write_smoke_trace("practice_thor_divine_lightning:started_game")
-
-	var setup_error := _get_practice_thor_smoke_setup_error(practice_game)
-	if not setup_error.is_empty():
-		_fail_smoke_if_enabled("practice_thor_divine_lightning_setup_%s" % setup_error)
-		return
-
-	if not practice_game.has_method("find_thor_hand_divine_lightning") \
-			or not practice_game.has_method("submit_thor_priority_response"):
-		_fail_smoke_if_enabled("practice_thor_divine_lightning_bot_missing")
-		return
-
-	var divine_lightning: Card = practice_game.call("find_thor_hand_divine_lightning") as Card
-	if divine_lightning == null:
-		divine_lightning = DivineLightning.new()
-		divine_lightning.card_owner = practice_game.player2
-		practice_game.player2.hand_zone.add_card(divine_lightning)
-
-	var target_zone: Zone = _find_first_open_smoke_summon_zone(practice_game.player1)
-	if target_zone == null:
-		_fail_smoke_if_enabled("practice_thor_divine_lightning_target_zone_missing")
-		return
-	var target := Hringhorni.new()
-	target.card_owner = practice_game.player1
-	target_zone.add_card(target)
-
-	var top_action := CardAction.new()
-	top_action.type = CardAction.Type.EVENT
-	top_action.event_name = "smoke_priority"
-	top_action.source_player = practice_game.player1
-	top_action.initial_priority_player = practice_game.player2
-	top_action.card = target
-	practice_game.game_manager.action_stack.append(top_action)
-	practice_game.game_manager.priority_player = practice_game.player2
-
-	await get_tree().process_frame
-
-	var smoke_targets: Array[Card] = divine_lightning.get_priority_targets(practice_game.game_manager, top_action)
-	if smoke_targets.is_empty():
-		_fail_smoke_if_enabled("practice_thor_divine_lightning_no_targets")
-		return
-	if practice_game.game_manager.can_card_respond_to_priority(divine_lightning, practice_game.player2):
-		_fail_smoke_if_enabled("practice_thor_divine_lightning_illegal_hand_response_offered")
-		return
-
-	var submitted: bool = bool(practice_game.call("submit_thor_priority_response", divine_lightning))
-	_write_smoke_trace("practice_thor_divine_lightning:submit_result=%s target=%s" % [str(submitted), target.uid])
-	if submitted:
-		_fail_smoke_if_enabled("practice_thor_divine_lightning_illegal_hand_response_accepted")
-		return
-
-	_finish_smoke_if_enabled("PASS:practice_thor_divine_lightning")
-
-func _run_practice_thor_byggvir_smoke() -> void:
-	_write_smoke_trace("practice_thor_byggvir:start")
-	var practice_game = _show_embedded_game("PracticeThor")
-	if practice_game == null:
-		_fail_smoke_if_enabled("practice_thor_byggvir_missing")
-		return
-	show_game()
-	practice_game.set_player_practice_deck({})
-	await practice_game.start_game()
-	await get_tree().process_frame
-	await get_tree().process_frame
-	_write_smoke_trace("practice_thor_byggvir:started_game")
-
-	var setup_error := _get_practice_thor_smoke_setup_error(practice_game)
-	if not setup_error.is_empty():
-		_fail_smoke_if_enabled("practice_thor_byggvir_setup_%s" % setup_error)
-		return
-
-	var byggvir := Byggvir.new()
-	byggvir.card_owner = practice_game.player1
-	var raw_options: Array = [
-		{
-			"kind": "flip",
-			"label": "Unlock Mead of Poetry",
-			"power_uid": "smoke_power_uid",
-		},
-		{
-			"kind": "return",
-			"label": "Return Mead of Poetry to hand",
-			"card_uid": "smoke_card_uid",
-		},
-	]
-
-	practice_game._show_byggvir_reveal_prompt(byggvir, raw_options)
-	# State/prompt refreshes can replace the panel before deferred deletion runs.
-	practice_game._show_byggvir_reveal_prompt(byggvir, raw_options)
-	await get_tree().process_frame
-
-	var panel: Control = practice_game.get_node_or_null("ByggvirPromptPanel") as Control
-	var pending_options = practice_game.get("_pending_byggvir_options")
-	if panel == null or not panel.visible:
-		_fail_smoke_if_enabled("practice_thor_byggvir_prompt_missing")
-		return
-	if not (pending_options is Array) or (pending_options as Array).size() != 2:
-		_fail_smoke_if_enabled("practice_thor_byggvir_options_missing")
-		return
-	_write_smoke_trace("practice_thor_byggvir:prompt_visible options=%d" % (pending_options as Array).size())
-
-	# Resolve a real Brewing choice through the command boundary, then verify
-	# that no renamed replacement panel or pending choice survives completion.
-	practice_game._hide_byggvir_reveal_prompt()
-	practice_game.player1.hand_zone.add_card(byggvir)
-	var mead := BerserkerMead.new()
-	mead.card_owner = practice_game.player1
-	practice_game.player1.graveyard_zone.add_card(mead)
-	var return_option := byggvir.serialize_brewing_option({"kind": "return", "card": mead})
-	practice_game.match_manager.emit_ui_interaction_for_player(practice_game.player1, "byggvir_reveal", {
-		"source_uid": byggvir.uid,
-		"options": [return_option],
-	})
-	practice_game._show_byggvir_reveal_prompt(byggvir, [return_option])
-	practice_game._resolve_byggvir_reveal_option(return_option)
-	if mead.current_zone != practice_game.player1.hand_zone:
-		_fail_smoke_if_enabled("practice_thor_byggvir_choice_not_resolved")
-		return
-	await get_tree().process_frame
-	for child in practice_game.get_children():
-		if child is PanelContainer:
-			for label in child.find_children("*", "Label", true, false):
-				if label.text == "Choose a Brewing effect to resolve on reveal.":
-					_fail_smoke_if_enabled("practice_thor_byggvir_panel_survived_resolution")
-					return
-	if practice_game.get("_pending_byggvir") != null \
-			or not (practice_game.get("_pending_byggvir_options") as Array).is_empty() \
-			or _count_pending_smoke_prompts_of_type(practice_game.match_manager, "byggvir_reveal") != 0:
-		_fail_smoke_if_enabled("practice_thor_byggvir_choice_survived_resolution")
-		return
-	_write_smoke_trace("practice_thor_byggvir:choice_resolved prompt_cleared")
-
-	_finish_smoke_if_enabled("PASS:practice_thor_byggvir")
-
-func _run_practice_thor_fuzz_smoke() -> void:
-	_write_smoke_trace("practice_thor_fuzz:start")
-	var practice_game = _show_embedded_game("PracticeThor")
-	if practice_game == null:
-		_fail_smoke_if_enabled("practice_thor_fuzz_missing")
-		return
-	show_game()
-	var deck_factory := PracticeAutofillDeckFactoryScript.new()
-	var total_games := maxi(1, int(_smoke_config.get("games", 20)))
-	var ranked_decks := bool(_smoke_config.get("ranked_bot_decks", false))
-	var base_seed := int(_smoke_config.get("seed", 1337))
-	var stall_frames := maxi(60, int(_smoke_config.get("stall_frames", 360)))
-	var match_frames := maxi(stall_frames + 60, int(_smoke_config.get("match_frames", 12000)))
-	var player_wins := 0
-	var thor_wins := 0
-	for game_index in range(total_games):
-		var player_seed := base_seed + game_index * 2
-		var thor_seed := base_seed + game_index * 2 + 1
-		var player_deck := deck_factory.build_random_deck(player_seed, "", ranked_decks)
-		if player_deck.is_empty():
-			_fail_smoke_if_enabled("practice_thor_fuzz_player_deck_failed index=%d seed=%d" % [game_index, player_seed])
-			return
-		var thor_deck := deck_factory.build_random_deck(thor_seed, "Thor", ranked_decks)
-		if thor_deck.is_empty():
-			_fail_smoke_if_enabled("practice_thor_fuzz_thor_deck_failed index=%d seed=%d" % [game_index, thor_seed])
-			return
-		_write_smoke_trace("practice_thor_fuzz:match=%d player_seed=%d thor_seed=%d player_god=%s thor_god=%s" % [
-			game_index,
-			player_seed,
-			thor_seed,
-			str(player_deck.get("god_name", "")),
-			str(thor_deck.get("god_name", "")),
-		])
-		var match_result := await _run_single_practice_thor_fuzz_game(
-			practice_game,
-			player_deck,
-			thor_deck,
-			game_index,
-			player_seed,
-			thor_seed,
-			stall_frames,
-			match_frames
-		)
-		if not bool(match_result.get("ok", false)):
-			if practice_game.has_method("cleanup"):
-				practice_game.cleanup()
-			await get_tree().process_frame
-			await get_tree().process_frame
-			_fail_smoke_if_enabled(str(match_result.get("message", "practice_thor_fuzz_match_failed")))
-			return
-		var winner_name := str(match_result.get("winner", "")).strip_edges()
-		if winner_name == "Player 1":
-			player_wins += 1
-		elif winner_name == "Thor":
-			thor_wins += 1
-	if practice_game.has_method("cleanup"):
-		practice_game.cleanup()
-	await get_tree().process_frame
-	await get_tree().process_frame
-	_write_smoke_trace("practice_thor_fuzz:complete games=%d player_wins=%d thor_wins=%d" % [total_games, player_wins, thor_wins])
-	_finish_smoke_if_enabled("PASS:practice_thor_fuzz games=%d player_wins=%d thor_wins=%d seed=%d" % [
-		total_games,
-		player_wins,
-		thor_wins,
-		base_seed,
-	])
-
-func _run_ranked_timeout_upkeep_smoke() -> void:
-	_write_smoke_trace("ranked_timeout_upkeep:start")
-	var mock_game = _show_embedded_game("MockGame")
-	if mock_game == null:
-		_fail_smoke_if_enabled("ranked_timeout_upkeep_missing")
-		return
-	show_game()
-	var deck_factory := PracticeAutofillDeckFactoryScript.new()
-	var host_session_id := "ranked_timeout_host"
-	var guest_session_id := "ranked_timeout_guest"
-	var match_session := MatchSessionScript.new(
-		"ranked-timeout-smoke",
-		"ranked-timeout-room",
-		"127.0.0.1",
-		0,
-		[host_session_id, guest_session_id],
-		{
-			host_session_id: deck_factory.build_random_deck(70101, "Thor"),
-			guest_session_id: deck_factory.build_random_deck(70102, "Thor"),
-		},
-		{
-			host_session_id: {"player_name": "Smoke Host"},
-			guest_session_id: {"player_name": "Smoke Guest"},
-		}
-	)
-	match_session.is_ranked = true
-	match_session.server_mode = MatchSessionScript.SERVER_MODE_IN_PROCESS_HOST
-	match_session.mark_active()
-	var match_info := match_session.to_match_info(host_session_id)
-	if mock_game.has_method("_prepare_for_match_launch"):
-		mock_game._prepare_for_match_launch("Connecting to match...")
-	mock_game.start_game(true, false, "127.0.0.1", 0, match_info, match_session)
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return mock_game.game_manager != null \
-				and mock_game.player1 != null \
-				and mock_game.player2 != null \
-				and mock_game.game_manager.current_player == mock_game.player1 \
-				and not mock_game.game_manager.has_resolved_turn_upkeep() \
-				and bool(mock_game._current_match_info.get("is_ranked", false)),
-		120
-	):
-		_fail_smoke_if_enabled("ranked_timeout_upkeep_setup_failed")
-		return
-	mock_game._move_timer_remaining_msec = 0
-	mock_game._move_timer_turn_number = mock_game.game_manager.turn_number
-	mock_game._move_timer_player_index = mock_game.game_manager.players.find(mock_game.game_manager.current_player)
-	mock_game._move_timer_active_started_msec = mock_game._now_msec()
-	mock_game._move_timer_running = true
-	mock_game._move_timer_timeout_pending = false
-	mock_game._sync_turn_activity_timers()
-	if not await _wait_for_practice_thor_smoke_condition(
-		func() -> bool:
-			return mock_game.game_manager != null \
-				and mock_game.game_manager.current_player == mock_game.player2 \
-				and mock_game.game_manager.turn_number == 2,
-		240
-	):
-		_fail_smoke_if_enabled("ranked_timeout_upkeep_turn_not_passed current=%d turn=%d upkeep=%s label=%s" % [
-			mock_game.game_manager.players.find(mock_game.game_manager.current_player) if mock_game.game_manager != null else -1,
-			mock_game.game_manager.turn_number if mock_game.game_manager != null else -1,
-			str(mock_game.game_manager.has_resolved_turn_upkeep() if mock_game.game_manager != null else false),
-			str(mock_game.action_label.text if mock_game.action_label != null else ""),
-		])
-		return
-	_finish_smoke_if_enabled("PASS:ranked_timeout_upkeep")
-
-func _run_single_practice_thor_fuzz_game(
-	practice_game,
-	player_deck: Dictionary,
-	thor_deck: Dictionary,
-	game_index: int,
-	player_seed: int,
-	thor_seed: int,
-	stall_frames: int,
-	match_frames: int
-) -> Dictionary:
-	if practice_game == null:
-		return {"ok": false, "message": "practice_thor_fuzz_missing_game"}
-	if practice_game.has_method("cleanup"):
-		practice_game.cleanup()
-	await get_tree().process_frame
-	await get_tree().process_frame
-	practice_game.set_player_practice_deck(player_deck)
-	if practice_game.has_method("set_thor_practice_deck"):
-		practice_game.set_thor_practice_deck(thor_deck)
-	await practice_game.start_game()
-	await get_tree().process_frame
-	await get_tree().process_frame
-	var setup_error := _get_practice_thor_fuzz_setup_error(practice_game)
-	if not setup_error.is_empty():
-		return {
-			"ok": false,
-			"message": "practice_thor_fuzz_setup_%s index=%d player_seed=%d thor_seed=%d" % [
-				setup_error,
-				game_index,
-				player_seed,
-				thor_seed,
-			],
-		}
-	var player_bot := PracticeFuzzPlayerBotScript.new()
-	var player_bot_input := BotGameInputScript.new(practice_game.match_manager, 0)
-	player_bot.attach(practice_game.game_manager, practice_game.match_manager, player_bot_input, 0)
-	player_bot.poll()
-	var validated_trace := func(command: Dictionary) -> void:
-		_write_smoke_trace("practice_thor_fuzz:validated index=%d type=%s current=%d turn=%d" % [
-			game_index,
-			str(command.get("type", "")),
-			practice_game.game_manager.players.find(practice_game.game_manager.current_player) if practice_game.game_manager != null else -1,
-			practice_game.game_manager.turn_number if practice_game.game_manager != null else -1,
-		])
-	var failed_trace := func(reason: String) -> void:
-		_write_smoke_trace("practice_thor_fuzz:move_failed index=%d reason=%s" % [game_index, reason])
-	if not practice_game.match_manager.move_validated.is_connected(validated_trace):
-		practice_game.match_manager.move_validated.connect(validated_trace)
-	if not practice_game.match_manager.move_failed.is_connected(failed_trace):
-		practice_game.match_manager.move_failed.connect(failed_trace)
-	var last_snapshot := _build_practice_thor_fuzz_snapshot(practice_game)
-	var unchanged_frames := 0
-	for frame_index in range(match_frames):
-		if practice_game.game_manager != null and practice_game.game_manager.is_game_over:
-			if practice_game.match_manager.move_validated.is_connected(validated_trace):
-				practice_game.match_manager.move_validated.disconnect(validated_trace)
-			if practice_game.match_manager.move_failed.is_connected(failed_trace):
-				practice_game.match_manager.move_failed.disconnect(failed_trace)
-			player_bot.detach()
-			var winner_name := _get_practice_thor_fuzz_winner_name(practice_game)
-			_write_smoke_trace("practice_thor_fuzz:match=%d winner=%s frames=%d turn=%d" % [
-				game_index,
-				winner_name,
-				frame_index,
-				practice_game.game_manager.turn_number if practice_game.game_manager != null else -1,
-			])
-			return {"ok": true, "winner": winner_name}
-		await get_tree().process_frame
-		var snapshot := _build_practice_thor_fuzz_snapshot(practice_game)
-		if snapshot == last_snapshot:
-			unchanged_frames += 1
-		else:
-			last_snapshot = snapshot
-			unchanged_frames = 0
-		if unchanged_frames >= stall_frames:
-			if practice_game.match_manager.move_validated.is_connected(validated_trace):
-				practice_game.match_manager.move_validated.disconnect(validated_trace)
-			if practice_game.match_manager.move_failed.is_connected(failed_trace):
-				practice_game.match_manager.move_failed.disconnect(failed_trace)
-			player_bot.detach()
-			_write_smoke_trace("practice_thor_fuzz:stall index=%d player_seed=%d thor_seed=%d state=%s" % [
-				game_index,
-				player_seed,
-				thor_seed,
-				snapshot,
-			])
-			_write_smoke_trace("practice_thor_fuzz:player_deck=%s" % JSON.stringify(player_deck))
-			_write_smoke_trace("practice_thor_fuzz:thor_deck=%s" % JSON.stringify(thor_deck))
-			return {
-				"ok": false,
-				"message": "practice_thor_fuzz_stall index=%d player_seed=%d thor_seed=%d" % [
-					game_index,
-					player_seed,
-					thor_seed,
-				],
-			}
-	if practice_game.match_manager.move_validated.is_connected(validated_trace):
-		practice_game.match_manager.move_validated.disconnect(validated_trace)
-	if practice_game.match_manager.move_failed.is_connected(failed_trace):
-		practice_game.match_manager.move_failed.disconnect(failed_trace)
-	player_bot.detach()
-	_write_smoke_trace("practice_thor_fuzz:timeout index=%d player_seed=%d thor_seed=%d state=%s" % [
-		game_index,
-		player_seed,
-		thor_seed,
-		last_snapshot,
-	])
-	_write_smoke_trace("practice_thor_fuzz:player_deck=%s" % JSON.stringify(player_deck))
-	_write_smoke_trace("practice_thor_fuzz:thor_deck=%s" % JSON.stringify(thor_deck))
-	return {
-		"ok": false,
-		"message": "practice_thor_fuzz_timeout index=%d player_seed=%d thor_seed=%d" % [
-			game_index,
-			player_seed,
-			thor_seed,
-		],
-	}
-
-func _get_practice_thor_fuzz_setup_error(practice_game) -> String:
-	if practice_game == null:
-		return "missing"
-	if practice_game.player1 == null or practice_game.player2 == null:
-		return "players_missing"
-	if practice_game.match_manager == null:
-		return "match_manager_missing"
-	if practice_game.network_manager == null or not bool(practice_game.network_manager.get("is_server")):
-		return "not_server"
-	if not _practice_thor_has_bot(practice_game):
-		return "thor_bot_missing"
-	if practice_game.player2.player_name != "Thor":
-		return "wrong_enemy_name"
-	if practice_game.game_manager == null:
-		return "game_manager_missing"
-	return ""
-
-func _get_practice_thor_fuzz_winner_name(practice_game) -> String:
-	if practice_game == null or practice_game.player1 == null or practice_game.player2 == null:
-		return ""
-	if practice_game.player1.is_defeated and not practice_game.player2.is_defeated:
-		return "Thor"
-	if practice_game.player2.is_defeated and not practice_game.player1.is_defeated:
-		return "Player 1"
-	if practice_game.player1.followers > practice_game.player2.followers:
-		return "Player 1"
-	if practice_game.player2.followers > practice_game.player1.followers:
-		return "Thor"
-	return "draw"
-
-func _build_practice_thor_fuzz_snapshot(practice_game) -> String:
-	if practice_game == null or practice_game.game_manager == null:
-		return "missing"
-	var game_manager: GameManager = practice_game.game_manager
-	var match_manager: MatchManager = practice_game.match_manager
-	var player1: Player = practice_game.player1
-	var player2: Player = practice_game.player2
-	var snapshot := {
-		"turn": game_manager.turn_number,
-		"current_player": game_manager.players.find(game_manager.current_player),
-		"priority_player": game_manager.players.find(game_manager.priority_player),
-		"upkeep_resolved": game_manager.has_resolved_turn_upkeep(),
-		"stack": game_manager.action_stack.size(),
-		"resolving": game_manager.resolving_stack_actions.size(),
-		"pending_prompts": _count_pending_smoke_prompts(match_manager),
-		"pending_prompt_types": _list_pending_smoke_prompt_types(match_manager),
-		"authoritative_pending": bool(match_manager.get("_authoritative_stack_resolution_pending")) if match_manager != null else false,
-		"p1_followers": player1.followers if player1 != null else -1,
-		"p2_followers": player2.followers if player2 != null else -1,
-		"p1_mana": player1.mana if player1 != null else -1,
-		"p2_mana": player2.mana if player2 != null else -1,
-		"p1_hand": player1.hand_zone.cards.size() if player1 != null and player1.hand_zone != null else -1,
-		"p2_hand": player2.hand_zone.cards.size() if player2 != null and player2.hand_zone != null else -1,
-		"p1_deck": player1.deck_zone.cards.size() if player1 != null and player1.deck_zone != null else -1,
-		"p2_deck": player2.deck_zone.cards.size() if player2 != null and player2.deck_zone != null else -1,
-		"p1_board": _count_board_cards_for_player(player1),
-		"p2_board": _count_board_cards_for_player(player2),
-		"targeting": match_manager.is_targeting_active() if match_manager != null else false,
-		"targeting_name": str(match_manager.get_targeting_name()) if match_manager != null and match_manager.is_targeting_active() else "",
-		"click_selection_mandatory": bool(match_manager.pending_click_selection_confirm.is_valid() and not match_manager.pending_click_selection_allows_cancel) if match_manager != null else false,
-		"stack_top": _describe_smoke_stack_top(game_manager),
-	}
-	return JSON.stringify(snapshot)
-
-func _count_pending_smoke_prompts(match_manager: MatchManager) -> int:
-	if match_manager == null:
-		return 0
-	var pending_prompts = match_manager.get("_pending_ui_interactions")
-	return (pending_prompts as Array).size() if pending_prompts is Array else 0
-
-func _describe_smoke_stack_top(game_manager: GameManager) -> String:
-	if game_manager == null or game_manager.action_stack.is_empty():
-		return ""
-	var top_action: CardAction = game_manager.action_stack.back()
-	if top_action == null:
-		return ""
-	var parts: Array[String] = [
-		str(top_action.type),
-		str(top_action.event_name),
-	]
-	var source := top_action.card
-	if source != null:
-		parts.append("source=" + source.card_name)
-	var completion := str(top_action.event_data.get("deferred_authoritative_completion_command", "")).strip_edges()
-	if not completion.is_empty():
-		parts.append("deferred=" + completion)
-	var prompt_uids = top_action.event_data.get("pending_authoritative_prompt_uids", [])
-	if prompt_uids is Array and not (prompt_uids as Array).is_empty():
-		parts.append("prompt_uids=%s" % str((prompt_uids as Array).size()))
-	return "_".join(parts)
-
-func _list_pending_smoke_prompt_types(match_manager: MatchManager) -> Array:
-	var types: Array = []
-	var pending_prompts = match_manager.get("_pending_ui_interactions") if match_manager != null else null
-	if not (pending_prompts is Array):
-		return types
-	for entry in pending_prompts:
-		if entry is Dictionary and not str((entry as Dictionary).get("type", "")).is_empty():
-			types.append(str((entry as Dictionary).get("type", "")))
-	return types
-
-func _count_board_cards_for_player(player: Player) -> int:
-	if player == null:
-		return 0
-	var total := 0
-	for zone in player.frontline_zones + player.reserve_zones:
-		if zone != null:
-			total += zone.cards.size()
-	return total
-
-func _find_first_open_smoke_frontline_zone(player: Player) -> Zone:
-	if player == null:
-		return null
-	for zone in player.frontline_zones:
-		if zone != null and zone.cards.is_empty():
-			return zone
-	return null
-
-func _find_first_open_smoke_summon_zone(player: Player) -> Zone:
-	if player == null:
-		return null
-	for zone in player.frontline_zones:
-		if zone != null and zone.cards.is_empty():
-			return zone
-	for zone in player.reserve_zones:
-		if zone != null and zone.cards.is_empty():
-			return zone
-	return null
-
-func _find_smoke_hand_card_by_name(player: Player, expected_name: String) -> Card:
-	if player == null or player.hand_zone == null:
-		return null
-	for card in player.hand_zone.cards:
-		if card != null and card.card_name == expected_name:
-			return card
-	return null
-
-func _count_smoke_board_magical_cards(game_manager: GameManager) -> int:
-	if game_manager == null:
-		return 0
-	var count := 0
-	for player: Player in game_manager.players:
-		if player == null:
-			continue
-		for zone: Zone in player.frontline_zones + player.reserve_zones:
-			if zone == null:
-				continue
-			for card: Card in zone.cards:
-				if card != null and card.current_zone == zone and card.is_magical_card():
-					count += 1
-	return count
-
-func _describe_smoke_hand(player: Player) -> String:
-	if player == null or player.hand_zone == null:
-		return ""
-	var names: Array[String] = []
-	for card in player.hand_zone.cards:
-		if card != null:
-			names.append(card.card_name)
-	return ",".join(names)
-
-func _is_smoke_intercept_prompt_visible(practice_game) -> bool:
-	if practice_game == null:
-		return false
-	var panel: Control = practice_game.get_node_or_null("InterceptPromptPanel") as Control
-	return panel != null and panel.visible
-
-func _count_pending_smoke_prompts_of_type(match_manager: MatchManager, prompt_type: String) -> int:
-	if match_manager == null:
-		return 0
-	var pending_prompts = match_manager.get("_pending_ui_interactions")
-	if not (pending_prompts is Array):
-		return 0
-	var count := 0
-	for entry in pending_prompts:
-		if entry is Dictionary and str((entry as Dictionary).get("type", "")) == prompt_type:
-			count += 1
-	return count
-
-func _run_card_test_turn2_smoke() -> void:
-	var card_test = _show_embedded_game("CardTest")
-	if card_test == null:
-		_fail_smoke_if_enabled("card_test_missing")
-		return
-	show_game()
-	await card_test.start_game()
-	# Keep the turn-flow fixture independent of the featured manual sandbox.
-	card_test.load_card_selection_test_scenario()
-	await get_tree().process_frame
-	await get_tree().process_frame
-
-	if not card_test.game_input.submit_action({type = "upkeep_choice", choice = "mana"}):
-		_fail_smoke_if_enabled("card_test_turn1_upkeep_choice_failed")
-		return
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test.game_manager.current_player == card_test.player1 \
-				and card_test.game_manager.has_resolved_turn_upkeep(),
-		180
-	):
-		_fail_smoke_if_enabled(
-			"card_test_turn1_upkeep_timeout current=%s upkeep=%s stack=%d priority=%s pending_ui=%d choice=%s label=%s" % [
-				card_test.game_manager.current_player.player_name if card_test.game_manager.current_player != null else "none",
-				str(card_test.game_manager.has_resolved_turn_upkeep()),
-				card_test.game_manager.action_stack.size(),
-				card_test.game_manager.priority_player.player_name if card_test.game_manager.priority_player != null else "none",
-				card_test.match_manager.get_pending_ui_interaction_count() if card_test.match_manager != null else -1,
-				str(card_test.choice_container.visible),
-				str(card_test.action_label.text).replace("\n", " "),
-			]
-		)
-		return
-	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
-		_fail_smoke_if_enabled(
-			"card_test_turn1_priority_timeout stack=%d paused=%s executing=%s priority=%s pending_ui=%d label=%s" % [
-				card_test.game_manager.action_stack.size(),
-				str(card_test._stack_resolution_paused),
-				str(card_test._executing_stack_action),
-				card_test.game_manager.priority_player.player_name if card_test.game_manager.priority_player != null else "none",
-				card_test.match_manager.get_pending_ui_interaction_count() if card_test.match_manager != null else -1,
-				str(card_test.action_label.text).replace("\n", " "),
-			]
-		)
-		return
-
-	card_test._do_end_turn()
-	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
-		_fail_smoke_if_enabled(
-			"card_test_turn1_end_priority_timeout stack=%d paused=%s executing=%s priority=%s pending_ui=%d label=%s" % [
-				card_test.game_manager.action_stack.size(),
-				str(card_test._stack_resolution_paused),
-				str(card_test._executing_stack_action),
-				card_test.game_manager.priority_player.player_name if card_test.game_manager.priority_player != null else "none",
-				card_test.match_manager.get_pending_ui_interaction_count() if card_test.match_manager != null else -1,
-				str(card_test.action_label.text).replace("\n", " "),
-			]
-		)
-		return
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test.game_manager.current_player == card_test.player2 \
-				and card_test.choice_container.visible,
-		240
-	):
-		_fail_smoke_if_enabled(
-			"card_test_turn2_entry_timeout current=%s upkeep=%s stack=%d priority=%s pending_ui=%d choice=%s end_visible=%s label=%s" % [
-				card_test.game_manager.current_player.player_name if card_test.game_manager.current_player != null else "none",
-				str(card_test.game_manager.has_resolved_turn_upkeep()),
-				card_test.game_manager.action_stack.size(),
-				card_test.game_manager.priority_player.player_name if card_test.game_manager.priority_player != null else "none",
-				card_test.match_manager.get_pending_ui_interaction_count() if card_test.match_manager != null else -1,
-				str(card_test.choice_container.visible),
-				str(card_test.end_turn_button.visible),
-				str(card_test.action_label.text).replace("\n", " "),
-			]
-		)
-		return
-
-	if not card_test.game_input.submit_action({type = "upkeep_choice", choice = "mana"}):
-		_fail_smoke_if_enabled("card_test_turn2_upkeep_choice_failed")
-		return
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test.game_manager.current_player == card_test.player2 \
-				and card_test.game_manager.has_resolved_turn_upkeep(),
-		240
-	):
-		_fail_smoke_if_enabled(
-			"card_test_turn2_stalled stack=%d paused=%s executing=%s label=%s" % [
-				card_test.game_manager.action_stack.size(),
-				str(card_test._stack_resolution_paused),
-				str(card_test._executing_stack_action),
-				str(card_test.action_label.text).replace("\n", " "),
-			]
-		)
-		return
-	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
-		_fail_smoke_if_enabled(
-			"card_test_turn2_priority_timeout stack=%d paused=%s executing=%s priority=%s pending_ui=%d label=%s" % [
-				card_test.game_manager.action_stack.size(),
-				str(card_test._stack_resolution_paused),
-				str(card_test._executing_stack_action),
-				card_test.game_manager.priority_player.player_name if card_test.game_manager.priority_player != null else "none",
-				card_test.match_manager.get_pending_ui_interaction_count() if card_test.match_manager != null else -1,
-				str(card_test.action_label.text).replace("\n", " "),
-			]
-		)
-		return
-
-	_finish_smoke_if_enabled("PASS:card_test_turn2")
-
-func _run_card_test_occult_singularity_smoke() -> void:
-	var card_test = _show_embedded_game("CardTest")
-	if card_test == null:
-		_fail_smoke_if_enabled("card_test_missing")
-		return
-	show_game()
-	await card_test.start_game()
-	# This fixture supplies magical targets on both sides and the spell in hand.
-	card_test.load_card_selection_test_scenario()
-	await get_tree().process_frame
-	await get_tree().process_frame
-
-	if not card_test.game_input.submit_action({type = "upkeep_choice", choice = "mana"}):
-		_fail_smoke_if_enabled("card_test_occult_singularity_upkeep_choice_failed")
-		return
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test.game_manager.current_player == card_test.player1 \
-				and card_test.game_manager.has_resolved_turn_upkeep(),
-		180
-	):
-		_fail_smoke_if_enabled("card_test_occult_singularity_upkeep_timeout")
-		return
-	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
-		_fail_smoke_if_enabled(
-			"card_test_occult_singularity_priority_timeout stack=%d paused=%s executing=%s priority=%s pending_ui=%d label=%s" % [
-				card_test.game_manager.action_stack.size(),
-				str(card_test._stack_resolution_paused),
-				str(card_test._executing_stack_action),
-				card_test.game_manager.priority_player.player_name if card_test.game_manager.priority_player != null else "none",
-				card_test.match_manager.get_pending_ui_interaction_count() if card_test.match_manager != null else -1,
-				str(card_test.action_label.text).replace("\n", " "),
-			]
-		)
-		return
-
-	var occult := _find_smoke_hand_card_by_name(card_test.player1, "Occult Singularity")
-	if occult == null:
-		_fail_smoke_if_enabled("card_test_occult_singularity_missing_spell")
-		return
-	var magical_before := _count_smoke_board_magical_cards(card_test.game_manager)
-	if magical_before < 2:
-		_fail_smoke_if_enabled("card_test_occult_singularity_missing_targets count=%d" % magical_before)
-		return
-	if not card_test.game_input.submit_action({type = "cast_spell", spell_uid = occult.uid}):
-		_fail_smoke_if_enabled("card_test_occult_singularity_cast_failed")
-		return
-	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
-		_fail_smoke_if_enabled("card_test_occult_singularity_response_priority_timeout")
-		return
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test.game_manager.action_stack.is_empty() \
-				and not card_test._stack_resolution_paused \
-				and not card_test._executing_stack_action \
-				and not card_test.game_manager.has_pending_doorway_choice() \
-				and not card_test.game_manager.has_pending_return_to_hand_choice(),
-		240
-	):
-		_fail_smoke_if_enabled(
-			"card_test_occult_singularity_stalled stack=%d paused=%s executing=%s doorway=%s return=%s label=%s" % [
-				card_test.game_manager.action_stack.size(),
-				str(card_test._stack_resolution_paused),
-				str(card_test._executing_stack_action),
-				str(card_test.game_manager.has_pending_doorway_choice()),
-				str(card_test.game_manager.has_pending_return_to_hand_choice()),
-				str(card_test.action_label.text).replace("\n", " "),
-			]
-		)
-		return
-
-	var magical_after := _count_smoke_board_magical_cards(card_test.game_manager)
-	if magical_after >= magical_before:
-		_fail_smoke_if_enabled("card_test_occult_singularity_no_change before=%d after=%d" % [magical_before, magical_after])
-		return
-
-	_finish_smoke_if_enabled("PASS:card_test_occult_singularity before=%d after=%d" % [magical_before, magical_after])
-
-func _run_card_test_gala_tura_smoke() -> void:
-	var card_test = _show_embedded_game("CardTest")
-	if card_test == null:
-		_fail_smoke_if_enabled("card_test_missing")
-		return
-	show_game()
-	await card_test.start_game()
-	card_test.load_gala_tura_test_scenario()
-	await get_tree().process_frame
-	await get_tree().process_frame
-
-	if not card_test.game_input.submit_action({type = "upkeep_choice", choice = "mana"}):
-		_fail_smoke_if_enabled("card_test_gala_tura_upkeep_choice_failed")
-		return
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test.game_manager.current_player == card_test.player1 \
-				and card_test.game_manager.has_resolved_turn_upkeep(),
-		180
-	):
-		_fail_smoke_if_enabled("card_test_gala_tura_upkeep_timeout")
-		return
-	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
-		_fail_smoke_if_enabled("card_test_gala_tura_priority_timeout")
-		return
-
-	# Find Gala-Tura on P1's board and destroy it to trigger Water of Life.
-	var gala_tura: Card = null
-	for zone in card_test.player1.frontline_zones:
-		if zone == null:
-			continue
-		for card in zone.cards:
-			if card is GalaTura:
-				gala_tura = card
-				break
-		if gala_tura != null:
-			break
-	if gala_tura == null:
-		_fail_smoke_if_enabled("card_test_gala_tura_missing_on_board")
-		return
-
-	var second_gala_tura := GalaTura.new()
-	card_test._place_test_board_card(card_test.player2, card_test.player2.frontline_zones[0], second_gala_tura)
-	var second_target := Berserker.new()
-	card_test._add_test_graveyard_card(card_test.player2, second_target)
-	if not card_test.game_manager.request_send_to_graveyard(gala_tura, Callable(), false, true):
-		_fail_smoke_if_enabled("card_test_gala_tura_destroy_failed")
-		return
-	if not card_test.game_manager.request_send_to_graveyard(second_gala_tura, Callable(), false, true):
-		_fail_smoke_if_enabled("card_test_gala_tura_second_destroy_failed")
-		return
-
-	# Wait for the Water of Life destroyed trigger prompt to appear.
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test._is_card_selection_overlay_visible() \
-				and card_test.match_manager.has_pending_ui_interaction(card_test.player1, "gala_tura_destroyed", gala_tura.uid),
-		240
-	):
-		_fail_smoke_if_enabled("card_test_gala_tura_prompt_timeout")
-		return
-
-	# Submit through the overlay while a second Water of Life choice is queued.
-	var targets: Array[Card] = []
-	for card in card_test.player1.graveyard_zone.cards:
-		if card == null:
-			continue
-		if card == gala_tura or card.is_god:
-			continue
-		if card.card_type == Card.CardType.CREATURE:
-			targets.append(card)
-		if targets.size() >= 2:
-			break
-	if targets.is_empty():
-		_fail_smoke_if_enabled("card_test_gala_tura_no_targets")
-		return
-
-	for target in targets:
-		card_test._toggle_overlay_multi_select(target)
-	card_test._submit_overlay_multi_select()
-
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test._is_card_selection_overlay_visible() \
-				and card_test.match_manager.has_pending_ui_interaction(card_test.player2, "gala_tura_destroyed", second_gala_tura.uid),
-		240
-	):
-		_fail_smoke_if_enabled("card_test_gala_tura_second_prompt_missing")
-		return
-	# A selected creature can leave the graveyard before the command lands.
-	card_test._toggle_overlay_multi_select(second_target)
-	card_test.game_manager.send_to_deck_bottom_with_hook(second_target)
-	card_test._submit_overlay_multi_select()
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test._is_card_selection_overlay_visible() \
-				and not card_test._overlay_submit_callback.is_null() \
-				and card_test._overlay_card_wrappers.is_empty(),
-		240
-	):
-		_fail_smoke_if_enabled("card_test_gala_tura_stale_selection_stranded")
-		return
-	card_test._on_card_selection_overlay_cancel_pressed()
-	if card_test.match_manager.get_pending_ui_interaction_count() != 0:
-		_fail_smoke_if_enabled("card_test_gala_tura_decline_failed")
-		return
-
-	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
-		_fail_smoke_if_enabled("card_test_gala_tura_resolution_timeout")
-		return
-
-	var deck := card_test.player1.deck_zone as Zone
-	if deck.cards.slice(-targets.size()) != targets:
-		_fail_smoke_if_enabled("card_test_gala_tura_not_shelved")
-		return
-
-	_finish_smoke_if_enabled("PASS:card_test_gala_tura targets=%d second_prompt_declined=true" % targets.size())
-
-func _run_card_test_saving_grace_baldr_smoke() -> void:
-	var card_test = _show_embedded_game("CardTest")
-	if card_test == null:
-		_fail_smoke_if_enabled("card_test_missing")
-		return
-	show_game()
-	await card_test.start_game()
-	card_test.load_saving_grace_vs_baldr_active_test_scenario()
-	await get_tree().process_frame
-	await get_tree().process_frame
-
-	if not card_test.game_input.submit_action({type = "upkeep_choice", choice = "mana"}):
-		_fail_smoke_if_enabled("card_test_saving_grace_baldr_upkeep_choice_failed")
-		return
-	if not await _wait_for_card_test_turn2_smoke_condition(
-		func() -> bool:
-			return card_test.game_manager.current_player == card_test.player1 \
-				and card_test.game_manager.has_resolved_turn_upkeep(),
-		180
-	):
-		_fail_smoke_if_enabled("card_test_saving_grace_baldr_upkeep_timeout")
-		return
-	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
-		_fail_smoke_if_enabled("card_test_saving_grace_baldr_priority_timeout")
-		return
-
-	_finish_smoke_if_enabled("PASS:card_test_saving_grace_baldr")
-
-func _wait_for_card_test_turn2_smoke_condition(predicate: Callable, max_frames: int) -> bool:
-	for _frame in range(max_frames):
-		if predicate.call():
-			return true
-		await get_tree().process_frame
-	return false
-
-func _settle_card_test_turn2_smoke_priority(card_test, max_frames: int) -> bool:
-	for _frame in range(max_frames):
-		if card_test.game_manager.action_stack.is_empty() \
-				and not card_test._stack_resolution_paused \
-				and not card_test._executing_stack_action:
-			return true
-		if card_test.match_manager != null \
-				and card_test.match_manager.get_pending_ui_interaction_count() > 0 \
-				and card_test.game_manager.priority_player != null:
-			card_test.game_input.submit_action({type = "priority_pass"})
-		await get_tree().process_frame
-	return false
 
 func _maybe_progress_smoke_from_room_snapshot(room_id: String) -> void:
 	if _smoke_config.is_empty():
@@ -16640,7 +15067,7 @@ func _start_in_process_lobby_server() -> bool:
 	# authoritatively in-process. Used only by the hunting_tactics smoke.
 	if lobby_server != null and is_instance_valid(lobby_server):
 		return true
-	var server := LobbyServerScript.new()
+	var server = load(LOBBY_SERVER_PATH).new()
 	server.name = "LobbyPeer"
 	# In-process matches: the host runs the authoritative match server itself.
 	server.use_dedicated_match_processes = false
@@ -16814,13 +15241,8 @@ func _build_auth_controls() -> void:
 		_switch_account_button = Button.new()
 		_switch_account_button.name = "SwitchAccountButton"
 		_switch_account_button.text = "Login"
-		_switch_account_button.visible = false
 		_switch_account_button.pressed.connect(_on_switch_account_pressed)
-		menu_container.add_child(_switch_account_button)
-		var switch_insert_index := menu_container.get_children().find(multiplayer_button) + 1
-		if switch_insert_index <= 0:
-			switch_insert_index = menu_container.get_child_count()
-		menu_container.move_child(_switch_account_button, switch_insert_index)
+		multiplayer_back_button.get_parent().add_child(_switch_account_button)
 	_sync_legacy_auth_fields()
 	_refresh_auth_controls()
 
@@ -16898,8 +15320,6 @@ func _get_selected_auth_mode() -> String:
 func _refresh_switch_account_button() -> void:
 	if _switch_account_button == null:
 		return
-	if not _is_lobby_screen_active():
-		_switch_account_button.visible = true
 	_switch_account_button.text = "Login"
 	if _is_guest_session_active():
 		_switch_account_button.tooltip_text = GUEST_ACCOUNT_PROMPT

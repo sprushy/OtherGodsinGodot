@@ -340,6 +340,10 @@ static func warm_cache_batch(batch_size: int = 24) -> bool:
 		_rebuild_card_alias_cache()
 	return _discovery_complete
 
+# (scripts loaded so far, total scripts) for startup diagnostics.
+static func get_discovery_progress() -> Vector2i:
+	return Vector2i(_discovery_next_index, CARD_SCRIPT_PATHS.size())
+
 # Synchronous completion for consumers that cannot tolerate a partial cache.
 static func _ensure_discovery_complete() -> void:
 	if _discovery_complete:

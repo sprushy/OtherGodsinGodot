@@ -43,9 +43,39 @@ func _initialize() -> void:
 	if not _check_offline_account_saves(MainMenuScript):
 		quit(1)
 		return
+	if not _check_background_lobby_saves():
+		quit(1)
+		return
 
 	print("PROFILE_PERSISTENCE_PROBE: PASS")
 	quit()
+
+func _check_background_lobby_saves() -> bool:
+	var store := LocalProfileStore.new()
+	var profile := store.activate_account_session("lobby-save-probe@example.com")
+	var profile_id := str(profile["profile_id"])
+
+	store.remember_lobby_resume(profile_id, "session", "first", "Probe", "127.0.0.1", 22345, "", "login", "", true)
+	store.request_background_save()
+	store.poll_background_save()
+	store.remember_lobby_resume(profile_id, "session", "queued", "Probe", "127.0.0.1", 22345, "", "login", "", true)
+	store.request_background_save()
+	store.finish_background_saves()
+	var reopened := LocalProfileStore.new()
+	if reopened.get_lobby_resume(profile_id).get("reconnect_token") != "queued":
+		push_error("PROFILE_PERSISTENCE_PROBE: shutdown lost a queued lobby save")
+		return false
+
+	store.remember_lobby_resume(profile_id, "session", "background", "Probe", "127.0.0.1", 22345, "", "login", "", true)
+	store.request_background_save()
+	store.poll_background_save()
+	store.remember_lobby_resume(profile_id, "session", "synchronous", "Probe", "127.0.0.1", 22345)
+	store.finish_background_saves()
+	reopened = LocalProfileStore.new()
+	if reopened.get_lobby_resume(profile_id).get("reconnect_token") != "synchronous":
+		push_error("PROFILE_PERSISTENCE_PROBE: a background write superseded a newer synchronous save")
+		return false
+	return true
 
 func _check_offline_account_saves(main_menu_script: GDScript) -> bool:
 	var store := LocalProfileStore.new()

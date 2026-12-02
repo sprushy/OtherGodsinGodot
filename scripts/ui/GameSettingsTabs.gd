@@ -1,6 +1,8 @@
 class_name GameSettingsTabs
 extends RefCounted
 
+const DisplaySettingsScript = preload("res://scripts/core/DisplaySettings.gd")
+
 const AUDIO_SETTINGS_SECTION := "audio"
 const COMBAT_SETTINGS_SECTION := "combat"
 const GOD_SPECIFIC_SETTINGS_SECTION := "god_specific"
@@ -133,6 +135,76 @@ static func build_god_tab(get_value: Callable, set_value: Callable, created_togg
 
 	return scroll
 
+static func add_display_tab(tabs: TabContainer, window: Window) -> void:
+	if not DisplaySettingsScript.can_change_window():
+		return
+	var settings := VBoxContainer.new()
+	settings.name = "Display"
+	settings.add_theme_constant_override("separation", 10)
+	tabs.add_child(settings)
+
+	var mode := _make_setting_option_row(settings, "Window mode")
+	mode.add_item("Fullscreen", Window.MODE_FULLSCREEN)
+	mode.add_item("Windowed", Window.MODE_WINDOWED)
+
+	var resolution := _make_setting_option_row(settings, "Resolution")
+	var help := Label.new()
+	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	settings.add_child(help)
+
+	var refresh := func() -> void:
+		var fullscreen := window.mode in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
+		mode.select(0 if fullscreen else 1)
+		var screen_size := DisplayServer.screen_get_size(window.current_screen)
+		var current: Vector2i
+		var sizes: Array[Vector2i]
+		if fullscreen:
+			help.text = "Native matches your display. Lower resolutions render the game at fewer pixels and scale it up."
+			current = window.content_scale_size if window.content_scale_mode == Window.CONTENT_SCALE_MODE_VIEWPORT else Vector2i.ZERO
+			sizes = DisplaySettingsScript.render_resolution_options(screen_size)
+		else:
+			help.text = "Resolution sets the size of the game window."
+			var usable_size := DisplayServer.screen_get_usable_rect(window.current_screen).size
+			var saved := DisplaySettingsScript.load_preferences()
+			current = window.size
+			if window.mode != Window.MODE_WINDOWED or current.x > usable_size.x or current.y > usable_size.y:
+				current = DisplaySettingsScript.fit_window_size(saved.window_size, usable_size)
+			sizes = DisplaySettingsScript.window_size_options(usable_size, current)
+
+		resolution.clear()
+		for size in sizes:
+			var native_label := "Native (%d × %d)" % [screen_size.x, screen_size.y]
+			var pixels := DisplaySettingsScript.expanded_render_size(size, screen_size) if fullscreen else size
+			resolution.add_item(native_label if size == Vector2i.ZERO else "%d × %d" % [pixels.x, pixels.y])
+			resolution.set_item_metadata(resolution.item_count - 1, size)
+		resolution.select(maxi(0, sizes.find(current)))
+
+	mode.item_selected.connect(func(index: int) -> void:
+		var preferences := DisplaySettingsScript.load_preferences()
+		preferences.mode = DisplaySettingsScript.FULLSCREEN if mode.get_item_id(index) == Window.MODE_FULLSCREEN else DisplaySettingsScript.WINDOWED
+		DisplaySettingsScript.apply(window, preferences)
+		DisplaySettingsScript.save_preferences(preferences)
+		refresh.call()
+	)
+	resolution.item_selected.connect(func(index: int) -> void:
+		var preferences := DisplaySettingsScript.load_preferences()
+		var size: Vector2i = resolution.get_item_metadata(index)
+		if mode.get_selected_id() == Window.MODE_FULLSCREEN:
+			preferences.mode = DisplaySettingsScript.FULLSCREEN
+			preferences.render_resolution = size
+		else:
+			preferences.mode = DisplaySettingsScript.WINDOWED
+			preferences.window_size = size
+		DisplaySettingsScript.apply(window, preferences)
+		DisplaySettingsScript.save_preferences(preferences)
+		refresh.call()
+	)
+	settings.visibility_changed.connect(func() -> void:
+		if settings.is_visible_in_tree():
+			refresh.call()
+	)
+	refresh.call()
+
 static func _make_section_label(label_text: String) -> Label:
 	var label := Label.new()
 	label.text = label_text
@@ -151,7 +223,7 @@ static func _add_setting_toggle(parent: Node, label_text: String, section: Strin
 	parent.add_child(toggle)
 	created_toggles[_toggle_ref_key(section, key)] = toggle
 
-static func _add_setting_option(parent: Node, label_text: String, section: String, key: String, default_value: String, options: Array, get_value: Callable, set_value: Callable) -> void:
+static func _make_setting_option_row(parent: Node, label_text: String) -> OptionButton:
 	var row := HBoxContainer.new()
 	row.custom_minimum_size = Vector2(0, 34)
 	row.add_theme_constant_override("separation", 10)
@@ -165,6 +237,12 @@ static func _add_setting_option(parent: Node, label_text: String, section: Strin
 
 	var option := OptionButton.new()
 	option.custom_minimum_size = Vector2(220, 34)
+	option.accessibility_name = label_text
+	row.add_child(option)
+	return option
+
+static func _add_setting_option(parent: Node, label_text: String, section: String, key: String, default_value: String, options: Array, get_value: Callable, set_value: Callable) -> void:
+	var option := _make_setting_option_row(parent, label_text)
 	var selected_index := 0
 	for option_index in range(options.size()):
 		var option_entry: Dictionary = options[option_index]
@@ -179,7 +257,6 @@ static func _add_setting_option(parent: Node, label_text: String, section: Strin
 	var apply_setting := func(option_index: int) -> void:
 		set_value.call(section, key, str(option.get_item_metadata(option_index)))
 	option.item_selected.connect(apply_setting)
-	row.add_child(option)
 
 static func _add_setting_slider(parent: Node, label_text: String, section: String, key: String, default_value: float, get_number_value: Callable, set_number_value: Callable) -> void:
 	var row := HBoxContainer.new()

@@ -1,8 +1,7 @@
 extends RefCounted
 class_name GameCursor
 
-const CURSOR_SOURCE := preload("res://images/ui/cursors/StealthFogCursor.png")
-const UIArtScalerScript = preload("res://scripts/ui/UIArtScaler.gd")
+const CURSOR_TEXTURE := preload("res://images/ui/cursors/StealthFogCursorSmall.png")
 
 const CURSOR_TARGET_HEIGHT := 53
 const CURSOR_HOTSPOT_RATIO := Vector2(0.10, 0.08)
@@ -18,10 +17,14 @@ static func get_target_height() -> int:
 	return CURSOR_TARGET_HEIGHT
 
 static func build_texture() -> Texture2D:
-	return UIArtScalerScript.build_cursor_texture(CURSOR_SOURCE, get_target_height())
+	# Share the pre-sized texture the project uses during Windows startup.
+	return CURSOR_TEXTURE
 
 static func get_hotspot(texture: Texture2D) -> Vector2:
-	return UIArtScalerScript.get_cursor_hotspot(texture, CURSOR_HOTSPOT_RATIO)
+	if texture == null:
+		return Vector2.ZERO
+	var size := texture.get_size()
+	return (size * CURSOR_HOTSPOT_RATIO).clamp(Vector2.ZERO, (size - Vector2.ONE).max(Vector2.ZERO))
 
 static func ensure_registered(cursor_shapes: Array = DEFAULT_CURSOR_SHAPES) -> bool:
 	var target_height := get_target_height()

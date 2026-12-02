@@ -7,6 +7,16 @@ const PUNCH_REFLECTOR_PORT: int = 22346
 const WS_PORT: int = 24443
 const MATCH_PORT: int = 12345
 const PASSWORD_RESET_CODE_LENGTH := 6
+# Account rules shared by the lobby server's account store and the client's
+# local validation. They live here so the menu can check a username/password
+# without compiling the whole server-side AccountStore.
+const MIN_USERNAME_LENGTH := 3
+const MAX_USERNAME_LENGTH := 24
+const MIN_PASSWORD_LENGTH := 8
+# Room states reported by the lobby server (LobbyRoom uses these directly).
+const STATUS_WAITING := "waiting"
+const STATUS_READY := "ready"
+const STATUS_IN_MATCH := "in_match"
 const LADDER_PAGE_SIZE := 50
 const LADDER_FILTER_EVERYONE := "everyone"
 const LADDER_FILTER_PLAYERS := "players"
@@ -136,6 +146,59 @@ const PLAYERS_ONLINE := "players_online"
 const TOURNAMENT_LIST := "tournament_list"
 const TOURNAMENT_SNAPSHOT := "tournament_snapshot"
 const TOURNAMENT_RESULT := "tournament_result"
+
+# Deck fingerprint shared by the lobby server (LobbyRoom) and the client. It
+# lives in the protocol so the menu can compare its selected deck without
+# compiling the server-side lobby room.
+static func compute_deck_hash(
+	deck_name: String,
+	deck_cards: Dictionary,
+	special_setup: Dictionary = {},
+	reinforcements: Dictionary = {}
+) -> String:
+	var card_rows: Array[String] = []
+	for raw_card_name in deck_cards.keys():
+		var card_name := str(raw_card_name).strip_edges()
+		if card_name.is_empty():
+			continue
+		card_rows.append("%s=%d" % [card_name, int(deck_cards[raw_card_name])])
+	card_rows.sort()
+	var reinforcement_rows: Array[String] = []
+	for raw_card_name in reinforcements.keys():
+		var reinforcement_name := str(raw_card_name).strip_edges()
+		if reinforcement_name.is_empty():
+			continue
+		reinforcement_rows.append("%s=%d" % [reinforcement_name, int(reinforcements[raw_card_name])])
+	reinforcement_rows.sort()
+	var special_rows: Array[String] = []
+	var tiamat_slots = special_setup.get("tiamat_slots", [])
+	if tiamat_slots is Array:
+		for slot_index in range((tiamat_slots as Array).size()):
+			var raw_slot = (tiamat_slots as Array)[slot_index]
+			if raw_slot is not Array:
+				continue
+			var slot_rows: Array[String] = []
+			for raw_card_name in raw_slot:
+				var card_name := str(raw_card_name).strip_edges()
+				if not card_name.is_empty():
+					slot_rows.append(card_name)
+			slot_rows.sort()
+			if not slot_rows.is_empty():
+				special_rows.append("slot%d=%s" % [slot_index + 1, ",".join(slot_rows)])
+	var art_variants = special_setup.get("art_variants", {})
+	if art_variants is Dictionary:
+		for raw_card_name in (art_variants as Dictionary).keys():
+			var card_name := str(raw_card_name).strip_edges()
+			var variant_index := int((art_variants as Dictionary)[raw_card_name])
+			if not card_name.is_empty() and variant_index > 0:
+				special_rows.append("art:%s=%d" % [card_name, variant_index])
+	special_rows.sort()
+	return "%s|%s|%s|%s" % [
+		deck_name.strip_edges(),
+		"|".join(card_rows),
+		"|".join(reinforcement_rows),
+		"|".join(special_rows)
+	]
 
 static func make_message(message_type: String, payload: Dictionary = {}) -> Dictionary:
 	return {

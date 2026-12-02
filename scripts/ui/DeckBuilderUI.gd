@@ -43,7 +43,7 @@ const MAX_DECK_PANEL_WIDTH := 380.0
 const NARROW_DECK_PANEL_WIDTH := 300.0
 const COMPACT_PREVIEW_WIDTH_THRESHOLD := 300.0
 const STACKED_LAYOUT_WIDTH_THRESHOLD := 900.0
-const DESKTOP_LAYOUT_BOTTOM_CLEARANCE := 44.0
+const LAYOUT_EDGE_INSET := 8.0
 const DECK_SCROLLBAR_CONTENT_CLEARANCE := 32
 const DECK_SCROLL_BUTTON_STEP_MIN := 96.0
 const DECK_SCROLL_BUTTON_STEP_RATIO := 0.72
@@ -84,6 +84,7 @@ var _collection_mode: String = COLLECTION_MODE_CARDS
 var _saved_decks_cache: Array[Dictionary] = []
 var _grid_refresh_queued: bool = false
 var _collection_layout_refresh_queued: bool = false
+var _responsive_layout_refresh_queued: bool = false
 
 # ── major UI refs ──────────────────────────────────────────────────
 var _grid:             HFlowContainer
@@ -95,7 +96,6 @@ var _deck_scroll:      ScrollContainer
 var _page_label:       Label
 var _prev_page_btn:    Button
 var _next_page_btn:    Button
-var _card_view_controls_bar: HBoxContainer
 var _card_view_label:       Label
 var _card_overlays_toggle:  CheckBox
 var _show_illegal_toggle:   CheckBox
@@ -116,7 +116,6 @@ var _reinforcements_mode_btn: Button
 var _visual_deck_view_btn: Button
 var _saved_decks_option: OptionButton
 var _saved_decks_view_btn: Button
-var _saved_actions_bar: HBoxContainer
 var _deck_scroll_nav_bar: HBoxContainer
 var _deck_scroll_up_btn: Button
 var _deck_scroll_down_btn: Button
@@ -340,6 +339,9 @@ func _build_ui() -> void:
 
 	var root := VBoxContainer.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.offset_left = LAYOUT_EDGE_INSET
+	root.offset_right = -LAYOUT_EDGE_INSET
+	root.offset_bottom = -LAYOUT_EDGE_INSET
 	root.add_theme_constant_override("separation", 0)
 	add_child(root)
 
@@ -355,13 +357,14 @@ func _build_ui() -> void:
 	body_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_apply_deckbuilder_scrollbar_style(body_scroll)
 	body_scroll.gui_input.connect(_on_deckbuilder_scroll_gui_input)
+	body_scroll.resized.connect(_queue_responsive_layout_refresh)
 	root.add_child(body_scroll)
 
 	var body := GridContainer.new()
 	_body_grid = body
 	body.columns = 2
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 6)
 	body_scroll.add_child(body)
 
@@ -520,8 +523,9 @@ func _build_collection_panel(parent: Control) -> void:
 	content.add_theme_constant_override("separation", 4)
 	panel.add_child(content)
 
-	var view_bar := HBoxContainer.new()
-	view_bar.add_theme_constant_override("separation", 6)
+	var view_bar := HFlowContainer.new()
+	view_bar.add_theme_constant_override("h_separation", 6)
+	view_bar.add_theme_constant_override("v_separation", 4)
 	content.add_child(view_bar)
 
 	var sort_lbl := Label.new()
@@ -564,7 +568,7 @@ func _build_collection_panel(parent: Control) -> void:
 	search_edit.placeholder_text = "Card names, keywords, or tags"
 	search_edit.text = _search_query
 	search_edit.clear_button_enabled = true
-	search_edit.custom_minimum_size = Vector2(420, 28)
+	search_edit.custom_minimum_size = Vector2(180, 28)
 	search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	search_edit.text_changed.connect(_set_search_query)
 	view_bar.add_child(search_edit)
@@ -573,54 +577,49 @@ func _build_collection_panel(parent: Control) -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	view_bar.add_child(spacer)
 
-	var saved_hdr := HBoxContainer.new()
-	_saved_actions_bar = saved_hdr
-	saved_hdr.add_theme_constant_override("separation", 6)
-	saved_hdr.size_flags_horizontal = Control.SIZE_SHRINK_END
-	view_bar.add_child(saved_hdr)
-
 	var save_btn := Button.new()
 	save_btn.text = "Save Deck"
 	save_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	save_btn.pressed.connect(_save_profile_deck)
-	saved_hdr.add_child(save_btn)
+	view_bar.add_child(save_btn)
 
 	var export_btn := Button.new()
 	export_btn.text = "Export"
 	export_btn.tooltip_text = "Copy a share code for the current deck"
 	export_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	export_btn.pressed.connect(_export_current_deck)
-	saved_hdr.add_child(export_btn)
+	view_bar.add_child(export_btn)
 
 	var send_friend_btn := Button.new()
 	send_friend_btn.text = "Send"
 	send_friend_btn.tooltip_text = "Send the current deck to a friend"
 	send_friend_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	send_friend_btn.pressed.connect(_show_send_friend_dialog)
-	saved_hdr.add_child(send_friend_btn)
+	view_bar.add_child(send_friend_btn)
 
 	var import_btn := Button.new()
 	import_btn.text = "Import"
 	import_btn.tooltip_text = "Paste a shared deck code"
 	import_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	import_btn.pressed.connect(_show_import_deck_dialog)
-	saved_hdr.add_child(import_btn)
+	view_bar.add_child(import_btn)
 
 	var new_btn := Button.new()
 	new_btn.text = "New Deck"
 	new_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	new_btn.pressed.connect(_new_deck)
-	saved_hdr.add_child(new_btn)
+	view_bar.add_child(new_btn)
 
 	_saved_decks_view_btn = Button.new()
 	_saved_decks_view_btn.text = "Saved Decks"
 	_saved_decks_view_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_saved_decks_view_btn.pressed.connect(_toggle_saved_decks_view)
-	saved_hdr.add_child(_saved_decks_view_btn)
+	view_bar.add_child(_saved_decks_view_btn)
 
 	_collection_host = Control.new()
 	_collection_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_collection_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_collection_host.custom_minimum_size.y = 128.0
 	_collection_host.clip_contents = false
 	_collection_host.resized.connect(_queue_collection_layout_refresh)
 	content.add_child(_collection_host)
@@ -634,8 +633,9 @@ func _build_collection_panel(parent: Control) -> void:
 	_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_collection_host.add_child(_grid)
 
-	var page_bar := HBoxContainer.new()
-	page_bar.add_theme_constant_override("separation", 6)
+	var page_bar := HFlowContainer.new()
+	page_bar.add_theme_constant_override("h_separation", 6)
+	page_bar.add_theme_constant_override("v_separation", 4)
 	page_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content.add_child(page_bar)
 
@@ -658,20 +658,15 @@ func _build_collection_panel(parent: Control) -> void:
 	_next_page_btn.custom_minimum_size = Vector2(120, 28)
 	_next_page_btn.pressed.connect(_show_next_page)
 
-	var card_view_bar := HBoxContainer.new()
-	_card_view_controls_bar = card_view_bar
-	card_view_bar.add_theme_constant_override("separation", 6)
-	page_bar.add_child(card_view_bar)
-
 	var view_lbl := Label.new()
 	_card_view_label = view_lbl
 	view_lbl.text = "Card View:"
 	view_lbl.add_theme_font_size_override("font_size", 11)
 	view_lbl.modulate = Color(0.7, 0.7, 0.7)
 	view_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	card_view_bar.add_child(view_lbl)
+	page_bar.add_child(view_lbl)
 
-	_add_card_view_controls(card_view_bar)
+	_add_card_view_controls(page_bar)
 
 	var page_spacer := Control.new()
 	page_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -691,7 +686,7 @@ func _build_deck_panel(parent: Control) -> void:
 	# ── preview ──────────────────────────────────────────
 	var prev_outer := PanelContainer.new()
 	_preview_outer = prev_outer
-	prev_outer.custom_minimum_size = Vector2(NARROW_DECK_PANEL_WIDTH, 220)
+	prev_outer.custom_minimum_size.y = 220
 	prev_outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prev_outer.clip_contents = true
 	var prev_style := StyleBoxFlat.new()
@@ -793,8 +788,9 @@ func _build_deck_panel(parent: Control) -> void:
 	# ── deck header ──────────────────────────────────────
 
 	# ── deck scroll list ─────────────────────────────────
-	var deck_name_row := HBoxContainer.new()
-	deck_name_row.add_theme_constant_override("separation", 4)
+	var deck_name_row := HFlowContainer.new()
+	deck_name_row.add_theme_constant_override("h_separation", 4)
+	deck_name_row.add_theme_constant_override("v_separation", 4)
 	panel.add_child(deck_name_row)
 
 	_deck_name_edit = LineEdit.new()
@@ -854,7 +850,7 @@ func _build_deck_panel(parent: Control) -> void:
 	_deck_scroll = deck_scroll
 	deck_scroll.size_flags_vertical   = Control.SIZE_EXPAND_FILL
 	deck_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	deck_scroll.custom_minimum_size.y = 280
+	deck_scroll.custom_minimum_size.y = 72
 	deck_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	deck_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_apply_deckbuilder_scrollbar_style(deck_scroll, true)
@@ -2321,7 +2317,8 @@ func _build_visual_deck_panel_contents() -> void:
 	_deck_visual_main_scroll = main_scroll
 	main_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	main_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	main_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	# Let the scroll area shrink before recalculating the grid's column count.
+	main_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	main_scroll.resized.connect(_queue_visual_deck_layout_refresh)
 	main_box.add_child(main_scroll)
 
@@ -2601,6 +2598,7 @@ func _layout_visual_deck_view() -> void:
 	var available_width := 0.0
 	if _deck_visual_main_scroll != null and is_instance_valid(_deck_visual_main_scroll):
 		available_width = _deck_visual_main_scroll.size.x
+		available_width -= _deck_visual_main_scroll.get_v_scroll_bar().get_combined_minimum_size().x
 	if available_width <= 0.0 and _deck_visual_main_drop_area != null and is_instance_valid(_deck_visual_main_drop_area):
 		available_width = _deck_visual_main_drop_area.size.x
 	if available_width <= 0.0 and is_instance_valid(_deck_scroll):
@@ -2611,7 +2609,7 @@ func _layout_visual_deck_view() -> void:
 	if available_width <= 0.0:
 		return
 	var tile_width := 182.0
-	var desired_columns := clampi(int(floor((available_width + 10.0) / tile_width)), 2, 12)
+	var desired_columns := clampi(int(floor((available_width + 10.0) / tile_width)), 1, 12)
 	_deck_visual_main_grid.columns = desired_columns
 
 func _refresh_tiamat_panel() -> void:
@@ -4972,9 +4970,13 @@ func _flush_collection_layout_refresh() -> void:
 	_update_collection_layout()
 
 func _queue_responsive_layout_refresh() -> void:
+	if _responsive_layout_refresh_queued:
+		return
+	_responsive_layout_refresh_queued = true
 	call_deferred("_update_responsive_layout")
 
 func _update_responsive_layout() -> void:
+	_responsive_layout_refresh_queued = false
 	if not is_instance_valid(_deck_panel) or not is_instance_valid(_body_grid):
 		return
 
@@ -4983,52 +4985,27 @@ func _update_responsive_layout() -> void:
 	if viewport_width <= 0.0:
 		return
 
-	var use_stacked_layout := viewport_width < STACKED_LAYOUT_WIDTH_THRESHOLD
 	var use_visual_deck_layout := _visual_deck_view_enabled
-	var body_available_height := 0.0
-	if is_instance_valid(_body_scroll) and _body_scroll.size.y > 0.0:
-		body_available_height = _body_scroll.size.y
-	else:
-		var body_top := _body_scroll.position.y if is_instance_valid(_body_scroll) else 84.0
-		body_available_height = maxf(0.0, viewport_height - body_top - 18.0)
-	body_available_height = maxf(0.0, body_available_height - 12.0)
-	var column_available_height := body_available_height
-	if not use_stacked_layout:
-		column_available_height = maxf(0.0, body_available_height - DESKTOP_LAYOUT_BOTTOM_CLEARANCE)
-	if use_visual_deck_layout:
-		column_available_height = body_available_height
-	_body_grid.columns = 1 if use_stacked_layout or use_visual_deck_layout else 2
-	_body_grid.custom_minimum_size.x = maxf(0.0, viewport_width - 16.0)
-	_body_grid.custom_minimum_size.y = column_available_height * (2.0 if use_stacked_layout and not use_visual_deck_layout else 1.0)
-	_body_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL if use_visual_deck_layout else Control.SIZE_SHRINK_BEGIN
-	if is_instance_valid(_body_scroll):
-		_body_scroll.custom_minimum_size.y = 0.0
-		_body_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	var use_stacked_layout := not use_visual_deck_layout and viewport_width < STACKED_LAYOUT_WIDTH_THRESHOLD
+	var use_two_columns := not use_stacked_layout and not use_visual_deck_layout
+	_body_grid.columns = 2 if use_two_columns else 1
+	# In the side-by-side layout, let the containers allocate the remaining
+	# viewport height after the toolbars and footers take their actual space.
+	var column_min_height := _body_scroll.size.y if use_stacked_layout else 0.0
 
 	var target_panel_width := clampf(floor(viewport_width * 0.34), MIN_DECK_PANEL_WIDTH, MAX_DECK_PANEL_WIDTH)
-	if use_visual_deck_layout:
-		target_panel_width = max(MIN_DECK_PANEL_WIDTH, viewport_width - 24.0)
-	elif use_stacked_layout:
-		target_panel_width = max(MIN_DECK_PANEL_WIDTH, viewport_width - 24.0)
-	else:
-		if viewport_width < 1100.0:
-			target_panel_width = min(target_panel_width, NARROW_DECK_PANEL_WIDTH)
-		if viewport_width < 860.0:
-			target_panel_width = MIN_DECK_PANEL_WIDTH
+	if not use_two_columns:
+		target_panel_width = _body_scroll.size.x
+	elif viewport_width < 1100.0:
+		target_panel_width = minf(target_panel_width, NARROW_DECK_PANEL_WIDTH)
 
-	_deck_panel.custom_minimum_size.x = target_panel_width
-	_deck_panel.custom_minimum_size.y = column_available_height
-	_deck_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL if use_stacked_layout or use_visual_deck_layout else Control.SIZE_FILL
-	_deck_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_deck_panel.custom_minimum_size = Vector2(target_panel_width if use_two_columns else 0.0, column_min_height)
+	_deck_panel.size_flags_horizontal = Control.SIZE_FILL if use_two_columns else Control.SIZE_EXPAND_FILL
 	if is_instance_valid(_collection_panel):
 		_collection_panel.visible = not use_visual_deck_layout
-		_collection_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_collection_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		_collection_panel.custom_minimum_size.y = column_available_height
+		_collection_panel.custom_minimum_size.y = column_min_height
 	if is_instance_valid(_preview_outer):
 		_preview_outer.visible = not use_visual_deck_layout
-	if is_instance_valid(_collection_host):
-		_collection_host.custom_minimum_size.y = maxf(196.0, column_available_height - 84.0)
 	if is_instance_valid(_deck_scroll_nav_bar):
 		_deck_scroll_nav_bar.visible = not use_visual_deck_layout
 	if is_instance_valid(_deck_footer_buttons):
@@ -5050,7 +5027,7 @@ func _update_responsive_layout() -> void:
 			preview_height = min(preview_height, 184.0)
 		if viewport_height < 720.0:
 			preview_height = min(preview_height, 164.0)
-		_preview_outer.custom_minimum_size = Vector2(target_panel_width, preview_height)
+		_preview_outer.custom_minimum_size.y = preview_height
 
 	if is_instance_valid(_preview_layout):
 		_preview_layout.add_theme_constant_override("separation", 4 if target_panel_width <= COMPACT_PREVIEW_WIDTH_THRESHOLD else 6)
@@ -5065,25 +5042,7 @@ func _update_responsive_layout() -> void:
 		_preview_text_box.custom_minimum_size.x = 0
 
 	if is_instance_valid(_deck_scroll):
-		var visible_child_count := 0
-		var fixed_deck_panel_height := 0.0
-		for child in _deck_panel.get_children():
-			if not (child is Control):
-				continue
-			var control_child := child as Control
-			if not control_child.visible:
-				continue
-			visible_child_count += 1
-			if control_child == _deck_scroll:
-				continue
-			fixed_deck_panel_height += control_child.get_combined_minimum_size().y
-
-		var deck_panel_separation := float(_deck_panel.get_theme_constant("separation"))
-		fixed_deck_panel_height += maxf(0.0, float(visible_child_count - 1)) * deck_panel_separation
-		var deck_scroll_height := maxf(72.0, column_available_height - fixed_deck_panel_height)
-		if use_visual_deck_layout:
-			deck_scroll_height = maxf(420.0, column_available_height - fixed_deck_panel_height)
-		_deck_scroll.custom_minimum_size.y = deck_scroll_height
+		_deck_scroll.custom_minimum_size.y = 420.0 if use_visual_deck_layout else 72.0
 		call_deferred("_update_deck_scroll_nav_buttons")
 		call_deferred("_layout_visual_deck_view")
 

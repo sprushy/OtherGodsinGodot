@@ -1,7 +1,6 @@
 extends RefCounted
 class_name LocalProfileStore
 
-const TiamatScript = preload("res://scripts/cards/Gods/TiamatThePrimordial.gd")
 const DeckCatalogUtilsScript = preload("res://scripts/core/DeckCatalogUtils.gd")
 const CardArtVariantsScript = preload("res://scripts/core/CardArtVariants.gd")
 const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
@@ -20,12 +19,18 @@ const AUTH_MODE_LOGIN := "login"
 const AUTH_MODE_REGISTER := "register"
 const AUTH_MODE_CLAIM_LEGACY := "claim_legacy_account"
 const DISMISSED_RELEASE_VERSION_KEY := "dismissed_release_version"
+# How stale the persisted last_seen_unix may get before ensure_profile() (with
+# skip_save_when_unchanged) rewrites the whole store just for that timestamp.
+const LAST_SEEN_PERSIST_INTERVAL_SECONDS := 3600
 
 var _data: Dictionary = {}
 var _loaded: bool = false
 var _rng := RandomNumberGenerator.new()
 var _pending_legacy_claim_username: String = ""
 var _pending_legacy_claim_password: String = ""
+var _background_save_thread: Thread = null
+var _background_save_pending: bool = false
+var _background_save_failed: bool = false
 
 func _init() -> void:
 	_rng.randomize()
@@ -36,7 +41,15 @@ func restore_last_profile(default_name: String = DEFAULT_PROFILE_NAME) -> Dictio
 	if not current_profile_id.is_empty():
 		var existing: Dictionary = get_profile(current_profile_id)
 		if not existing.is_empty():
-			var restored: Dictionary = remember_profile(current_profile_id, str(existing.get("display_name", default_name)))
+			# Usually nothing changed since the last launch, so skip the full
+			# store write a plain remember_profile() would trigger every start.
+			var restored: Dictionary = ensure_profile(
+				current_profile_id,
+				str(existing.get("display_name", default_name)),
+				true,
+				false,
+				true
+			)
 			_import_legacy_deck_if_needed(str(restored.get("profile_id", "")))
 			return restored
 	var created: Dictionary = ensure_profile("", default_name, true)
@@ -111,22 +124,31 @@ func find_profile_id_by_display_name(display_name: String) -> String:
 			return str(profile_id)
 	return ""
 
-func ensure_profile(profile_id: String = "", display_name: String = DEFAULT_PROFILE_NAME, make_current: bool = true, defer_save: bool = false) -> Dictionary:
+func ensure_profile(
+	profile_id: String = "",
+	display_name: String = DEFAULT_PROFILE_NAME,
+	make_current: bool = true,
+	defer_save: bool = false,
+	skip_save_when_unchanged: bool = false
+) -> Dictionary:
 	_ensure_loaded()
 	var clean_name: String = display_name.strip_edges()
 	if clean_name.is_empty():
 		clean_name = DEFAULT_PROFILE_NAME
 
-	var profiles: Dictionary = _get_profiles()
+	var profiles: Dictionary = _get_profiles_ref().duplicate()
 	var resolved_profile_id: String = profile_id.strip_edges()
 	var now_unix: int = int(Time.get_unix_time_from_system())
 	if resolved_profile_id.is_empty():
 		resolved_profile_id = _generate_id("profile_", 12)
 
+	var is_new_profile: bool = not profiles.has(resolved_profile_id)
 	var profile: Dictionary = profiles.get(resolved_profile_id, {
 		"profile_id": resolved_profile_id,
 		"created_unix": now_unix,
-	})
+	}).duplicate()
+	var previous_display_name: String = str(profile.get("display_name", ""))
+	var previous_last_seen: int = int(profile.get("last_seen_unix", 0))
 	profile["profile_id"] = resolved_profile_id
 	profile["display_name"] = clean_name
 	if not profile.has("created_unix"):
@@ -134,10 +156,24 @@ func ensure_profile(profile_id: String = "", display_name: String = DEFAULT_PROF
 	profile["last_seen_unix"] = now_unix
 	profiles[resolved_profile_id] = profile
 	_data["profiles"] = profiles
+	var current_profile_changed: bool = false
 	if make_current:
+		current_profile_changed = str(_data.get("current_profile_id", "")) != resolved_profile_id
 		_data["current_profile_id"] = resolved_profile_id
 	if not defer_save:
-		_save()
+		# Re-ensuring the profile that is already current only moves
+		# last_seen_unix. Persisting that would rewrite the whole (multi-MB)
+		# store on every launch, so callers that opt in only write when
+		# something else changed or the timestamp is a full interval stale.
+		# Only use this on a freshly loaded store (no deferred mutations).
+		var only_last_seen_changed: bool = not is_new_profile \
+			and previous_display_name == clean_name \
+			and not current_profile_changed
+		var skip_save: bool = skip_save_when_unchanged \
+			and only_last_seen_changed \
+			and now_unix - previous_last_seen < LAST_SEEN_PERSIST_INTERVAL_SECONDS
+		if not skip_save:
+			_save()
 	return profile.duplicate(true)
 
 func remember_profile(profile_id: String, display_name: String = DEFAULT_PROFILE_NAME) -> Dictionary:
@@ -184,12 +220,13 @@ func activate_account_session(
 	_password: String = "",
 	_persist_password: bool = false,
 	prefer_preferred_profile_id: bool = false,
-	public_username: String = ""
+	public_username: String = "",
+	defer_save: bool = false
 ) -> Dictionary:
 	_ensure_loaded()
 	var resolved_email := account_email.strip_edges().to_lower()
 	if resolved_email.is_empty():
-		return ensure_profile(preferred_profile_id, DEFAULT_PROFILE_NAME, true)
+		return ensure_profile(preferred_profile_id, DEFAULT_PROFILE_NAME, true, defer_save)
 	var previous_account_email := str(_data.get("last_account_email", "")).strip_edges().to_lower()
 	var resolved_auth_mode := auth_mode.strip_edges().to_lower()
 	if resolved_auth_mode not in [AUTH_MODE_LOGIN, AUTH_MODE_REGISTER, AUTH_MODE_CLAIM_LEGACY]:
@@ -212,10 +249,10 @@ func activate_account_session(
 	var resolved_profile_id := str(profile.get("profile_id", "")).strip_edges()
 	if resolved_profile_id.is_empty():
 		return profile
-	var profiles := _get_profiles()
+	var profiles := _get_profiles_ref().duplicate()
 	var stored_profile = profiles.get(resolved_profile_id, {})
 	if stored_profile is Dictionary:
-		var updated_profile := (stored_profile as Dictionary).duplicate(true)
+		var updated_profile := (stored_profile as Dictionary).duplicate()
 		updated_profile["display_name"] = resolved_public_username
 		updated_profile["account_email"] = resolved_email
 		updated_profile["account_email_key"] = resolved_email.to_lower()
@@ -235,7 +272,8 @@ func activate_account_session(
 			_data.erase("saved_account_password")
 	else:
 		clear_account_password(false)
-	_save()
+	if not defer_save:
+		_save()
 	return get_profile(resolved_profile_id)
 
 func save_deck(
@@ -508,6 +546,40 @@ func mark_account_decks_synced(profile_id: String, deck_ids: Array, defer_save: 
 func flush() -> void:
 	_save()
 
+func request_background_save() -> void:
+	_background_save_pending = true
+
+func poll_background_save() -> void:
+	if _background_save_thread != null:
+		if _background_save_thread.is_alive():
+			return
+		_join_background_save()
+	if not _background_save_pending:
+		return
+	_background_save_pending = false
+	_sanitize_loaded_auth_state()
+	# The worker owns its snapshot. Login, reconnect and deck sync may keep
+	# updating the live store while this write runs.
+	var snapshot := _data.duplicate(true)
+	_background_save_thread = Thread.new()
+	if _background_save_thread.start(_persist_snapshot.bind(snapshot, false)) != OK:
+		_background_save_thread = null
+		_background_save_pending = true
+		_save()
+
+func finish_background_saves() -> void:
+	_join_background_save()
+	if _background_save_pending or _background_save_failed:
+		_save()
+
+func _join_background_save() -> void:
+	if _background_save_thread == null:
+		return
+	_background_save_failed = not bool(_background_save_thread.wait_to_finish())
+	_background_save_thread = null
+	if _background_save_failed:
+		push_warning("LocalProfileStore: background save failed.")
+
 func get_deleted_account_deck_ids(profile_id: String) -> PackedStringArray:
 	_ensure_loaded()
 	var resolved_profile_id := profile_id.strip_edges()
@@ -672,7 +744,8 @@ func remember_lobby_resume(
 	lobby_port: int,
 	username: String = "",
 	auth_mode: String = AUTH_MODE_LOGIN,
-	email: String = ""
+	email: String = "",
+	defer_save: bool = false
 ) -> Dictionary:
 	_ensure_loaded()
 	var resolved_profile_id := _resolve_profile_id(profile_id)
@@ -696,7 +769,8 @@ func remember_lobby_resume(
 	var lobby_resume_by_profile := _get_lobby_resume_by_profile()
 	lobby_resume_by_profile[resolved_profile_id] = resume_entry
 	_data["lobby_resume_by_profile"] = lobby_resume_by_profile
-	_save()
+	if not defer_save:
+		_save()
 	return resume_entry.duplicate(true)
 
 func get_lobby_resume(profile_id: String = "") -> Dictionary:
@@ -842,14 +916,24 @@ func _ensure_loaded() -> void:
 		print("LocalProfileStore: Migrating profile data from legacy app storage.")
 		_save(true)
 
-static var _debug_save_counter: int = 0
+var _debug_save_counter: int = 0
 
 func _save(skip_backup_refresh: bool = false) -> bool:
+	# A synchronous save supersedes queued snapshots and runs after an active
+	# writer, so an older background snapshot can never overwrite it.
+	_join_background_save()
+	var has_deferred_changes := _background_save_pending or _background_save_failed
+	_background_save_pending = false
+	_sanitize_loaded_auth_state()
+	var saved := _persist_snapshot(_data, skip_backup_refresh)
+	_background_save_failed = not saved and has_deferred_changes
+	return saved
+
+func _persist_snapshot(snapshot: Dictionary, skip_backup_refresh: bool) -> bool:
 	if not _ensure_storage_parent_exists(STORAGE_PATH):
 		return false
-	_sanitize_loaded_auth_state()
 	var save_started_ms := Time.get_ticks_msec()
-	var json_string := JSON.stringify(_data, "\t")
+	var json_string := JSON.stringify(snapshot, "\t")
 	if not skip_backup_refresh and FileAccess.file_exists(STORAGE_PATH):
 		if FileAccess.file_exists(STORAGE_BACKUP_PATH):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(STORAGE_BACKUP_PATH))
@@ -1102,31 +1186,32 @@ func _sanitize_loaded_auth_state() -> bool:
 	if not bool(_data.get("account_password_save_enabled", false)) and _data.has("saved_account_password"):
 		_data.erase("saved_account_password")
 		changed = true
-	var profiles := _get_profiles()
-	var profiles_changed := false
+	var profiles := _get_profiles_ref()
+	var updated_profiles := {}
 	for profile_id in profiles.keys():
 		var profile = profiles.get(profile_id, {})
 		if not (profile is Dictionary):
 			continue
-		var updated_profile := (profile as Dictionary).duplicate(true)
-		var account_email := str(updated_profile.get("account_email", "")).strip_edges().to_lower()
-		var account_email_key := str(updated_profile.get("account_email_key", "")).strip_edges().to_lower()
-		var account_username_key := str(updated_profile.get("account_username_key", "")).strip_edges().to_lower()
+		var stored_account_email := str(profile.get("account_email", "")).strip_edges().to_lower()
+		var account_email := stored_account_email
+		var account_email_key := str(profile.get("account_email_key", "")).strip_edges().to_lower()
+		var account_username_key := str(profile.get("account_username_key", "")).strip_edges().to_lower()
 		if account_email.is_empty() and account_email_key.find("@") > 0:
 			account_email = account_email_key
 		if account_email.is_empty() and account_username_key.find("@") > 0:
 			account_email = account_username_key
-		if account_email.is_empty():
+		if account_email.is_empty() or (stored_account_email == account_email and account_email_key == account_email):
 			continue
-		if str(updated_profile.get("account_email", "")).strip_edges().to_lower() != account_email:
+		if updated_profiles.is_empty():
+			updated_profiles = profiles.duplicate()
+		var updated_profile := (profile as Dictionary).duplicate()
+		if stored_account_email != account_email:
 			updated_profile["account_email"] = account_email
-			profiles_changed = true
-		if str(updated_profile.get("account_email_key", "")).strip_edges().to_lower() != account_email:
+		if account_email_key != account_email:
 			updated_profile["account_email_key"] = account_email
-			profiles_changed = true
-		profiles[profile_id] = updated_profile
-	if profiles_changed:
-		_data["profiles"] = profiles
+		updated_profiles[profile_id] = updated_profile
+	if not updated_profiles.is_empty():
+		_data["profiles"] = updated_profiles
 		changed = true
 	return changed
 

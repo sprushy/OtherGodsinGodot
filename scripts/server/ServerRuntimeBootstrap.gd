@@ -1,6 +1,5 @@
 extends Node2D
 
-const LobbyServerScript = preload("res://scripts/server/LobbyServer.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
 const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
 const HermesLadderMigration = preload("res://scripts/server/HermesLadderMigration.gd")
@@ -33,6 +32,13 @@ func _boot_server_runtime() -> void:
 	_boot_lobby_runtime(_launch_args)
 
 func _boot_lobby_runtime(launch_args: Dictionary) -> void:
+	# mainfork.tscn also uses this bootstrap for client launches.
+	var lobby_server_script := load("res://scripts/server/LobbyServer.gd") as Script
+	if lobby_server_script == null:
+		push_error("ServerRuntimeBootstrap: could not load dedicated lobby runtime.")
+		get_tree().quit(1)
+		return
+
 	if OS.has_feature("dedicated_server"):
 		# Repair old stores before the lobby or any match workers read them.
 		# The on-disk marker makes all later launches skip the scan.
@@ -47,11 +53,11 @@ func _boot_lobby_runtime(launch_args: Dictionary) -> void:
 	var ready_file_path: String = str(launch_args.get("ready_file", "")).strip_edges()
 	var trace_file_path: String = str(launch_args.get("trace_file", "")).strip_edges()
 
-	var lobby_server = LobbyServerScript.new()
+	var lobby_server = lobby_server_script.new()
 	lobby_server.name = "LobbyPeer"
 	lobby_server.use_dedicated_match_processes = true
 	lobby_server.allow_in_process_match_fallback = false
-	lobby_server.server_bot_self_play_limit = LobbyServerScript.get_dedicated_bot_self_play_limit(launch_args)
+	lobby_server.server_bot_self_play_limit = lobby_server_script.get_dedicated_bot_self_play_limit(launch_args)
 	lobby_server.use_default_multiplayer = true
 	lobby_server.trace_file_path = trace_file_path
 	var lobby_parent := _resolve_lobby_runtime_parent()
