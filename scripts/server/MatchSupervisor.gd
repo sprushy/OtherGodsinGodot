@@ -5,6 +5,7 @@ const MatchSessionScript = preload("res://scripts/server/MatchSession.gd")
 const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
 const WebSocketEndpointsScript = preload("res://scripts/network/WebSocketEndpoints.gd")
+const MaintenanceStateScript = preload("res://scripts/server/MaintenanceState.gd")
 const HEADLESS_ENTRY_SCRIPT_PATH := "res://scripts/server/HeadlessMatchServerMain.gd"
 const DEDICATED_SERVER_EXPORT_RELATIVE_PATH := "res://.exports/server/OtherGodsServer.exe"
 const MATCH_STATUS_FILE_STALE_SECONDS := 20
@@ -41,6 +42,9 @@ var _cleanup_poll_interval_seconds: float = 3.0
 var _cleanup_poll_elapsed: float = 0.0
 var _supervisor_heartbeat_path: String = ""
 var _next_supervisor_heartbeat_msec: int = 0
+# Cached maintenance-window state: reconnect deadlines are frozen while the
+# server updates, so the lobby must not abandon matches for expiring windows.
+var _maintenance_active := false
 
 func _ready() -> void:
 	_rng.randomize()
@@ -53,6 +57,7 @@ func _process(delta: float) -> void:
 	if _cleanup_poll_elapsed < _cleanup_poll_interval_seconds:
 		return
 	_cleanup_poll_elapsed = 0.0
+	_maintenance_active = MaintenanceStateScript.is_active(MaintenanceStateScript.load_state())
 	if not _supervisor_heartbeat_path.is_empty() and Time.get_ticks_msec() >= _next_supervisor_heartbeat_msec:
 		_write_supervisor_heartbeat()
 	_refresh_active_matches()
@@ -71,6 +76,9 @@ func configure(
 	godot_executable_path = _resolve_runtime_executable_path(p_godot_executable_path)
 	project_path = p_project_path if not p_project_path.is_empty() else ProjectSettings.globalize_path("res://")
 	allow_in_process_fallback = p_allow_in_process_fallback
+	# Beat from the start (not just when the first match launches) so ranked
+	# matches adopted after a lobby restart immediately see a live supervisor.
+	_ensure_supervisor_heartbeat()
 
 func create_match(
 	room_id: String,
@@ -321,6 +329,120 @@ func clear(reason: String = "") -> void:
 		close_match(str(match_id), MatchSessionScript.STATUS_ABANDONED, true, reason)
 	_remove_supervisor_heartbeat()
 
+## Snapshot every outlive-able match session to disk before the lobby stops for
+## a server update. Dedicated subprocess matches already keep their launch
+## config on disk; rewriting it captures mid-series state. Player-hosted
+## matches never had a config file, so one is written now. In-process and
+## shared-worker matches die with the lobby and are not persisted.
+func persist_sessions_for_restart() -> int:
+	var persisted := 0
+	for session in active_matches.values():
+		if session == null:
+			continue
+		if not (session.is_dedicated_headless() or session.is_player_host()):
+			continue
+		var config_path := str(session.launch_config_path).strip_edges()
+		if config_path.is_empty():
+			config_path = ServerPathsScript.get_dedicated_matches_dir().path_join(
+				"%s.json" % str(session.match_id)
+			)
+			session.launch_config_path = config_path
+		if JsonStoreScript.save_json(config_path, session.to_launch_config(), "MatchSupervisor"):
+			persisted += 1
+		else:
+			push_warning("MatchSupervisor: could not persist match %s for the server restart." % str(session.match_id))
+	if persisted > 0:
+		print("MatchSupervisor: persisted %d match session(s) for the server restart." % persisted)
+	return persisted
+
+## Rebuild in-memory match sessions for match runtimes that outlived a lobby
+## restart (server updates pause matches in place). Only call this when a
+## maintenance window was recently active, otherwise a fresh lobby would adopt
+## match files belonging to another instance. Returns the adopted match count.
+func adopt_orphaned_matches() -> int:
+	var base_dir := ServerPathsScript.get_dedicated_matches_dir()
+	var dir := DirAccess.open(base_dir)
+	if dir == null:
+		return 0
+	if not _ensure_supervisor_heartbeat():
+		return 0
+	var config_paths: Array[String] = []
+	dir.list_dir_begin()
+	var file_name := dir.get_next()
+	while not file_name.is_empty():
+		if not dir.current_is_dir() and file_name.ends_with(".json") and not file_name.ends_with(".status.json"):
+			config_paths.append(base_dir.path_join(file_name))
+		file_name = dir.get_next()
+	dir.list_dir_end()
+	var now_unix := int(Time.get_unix_time_from_system())
+	var adopted := 0
+	for config_path in config_paths:
+		var config := JsonStoreScript.load_dictionary(config_path, {}, "MatchSupervisor", false)
+		var match_id := str(config.get("match_id", "")).strip_edges()
+		if match_id.is_empty() or active_matches.has(match_id):
+			continue
+		var status_path := str(config.get("status_file_path", "")).strip_edges()
+		if status_path.is_empty():
+			status_path = _get_status_file_path_for_match(match_id)
+		var status := JsonStoreScript.load_dictionary(status_path, {}, "MatchSupervisor", false)
+		if _should_adopt_orphaned_match(config, status, now_unix):
+			var session := MatchSessionScript.from_launch_config(config)
+			if session == null:
+				_sweep_orphaned_match_files(config_path, status_path)
+				continue
+			session.launch_config_path = config_path
+			session.status_file_path = status_path
+			session.process_id = int(status.get("process_id", 0))
+			_apply_status_file_state(session, status)
+			active_matches[match_id] = session
+			adopted += 1
+		else:
+			_sweep_orphaned_match_files(config_path, status_path)
+	if adopted > 0:
+		print("MatchSupervisor: adopted %d live match server(s) after the lobby restart." % adopted)
+	return adopted
+
+## A match is adoptable when its runtime is still alive: either the status file
+## names a live process id, or (for pre-pid builds and player-hosted matches)
+## its status heartbeat is fresh. Dead or stale runtimes are swept instead.
+func _should_adopt_orphaned_match(config: Dictionary, status: Dictionary, now_unix: int) -> bool:
+	if config.is_empty():
+		return false
+	var status_value := str(status.get("status", "")).strip_edges()
+	if status_value == MatchSessionScript.STATUS_ABANDONED:
+		return false
+	var process_id := int(status.get("process_id", 0))
+	if process_id > 0:
+		return OS.is_process_running(process_id)
+	# Player-hosted matches have no local process; their status heartbeat is
+	# written by the lobby that persisted them, so accept a live config as-is.
+	if str(config.get("server_mode", "")).strip_edges() == MatchSessionScript.SERVER_MODE_PLAYER_HOST:
+		return true
+	var heartbeat_unix := int(status.get("heartbeat_unix", 0))
+	return heartbeat_unix > 0 and now_unix - heartbeat_unix < MATCH_STATUS_FILE_STALE_SECONDS
+
+func _apply_status_file_state(session, status: Dictionary) -> void:
+	var status_value := str(status.get("status", "")).strip_edges()
+	if status_value == MatchSessionScript.STATUS_ACTIVE:
+		session.mark_active()
+	elif status_value == MatchSessionScript.STATUS_FINISHED:
+		session.mark_finished()
+	elif status_value == MatchSessionScript.STATUS_ABANDONED:
+		session.mark_abandoned()
+	var series = status.get("series", {})
+	if series is Dictionary and not (series as Dictionary).is_empty():
+		var series_snapshot := series as Dictionary
+		var wins = series_snapshot.get("wins", [])
+		if wins is Array:
+			for player_index in range(mini((wins as Array).size(), session.player_session_ids.size())):
+				session.series_wins_by_session[str(session.player_session_ids[player_index])] = int((wins as Array)[player_index])
+		session.series_game_number = int(series_snapshot.get("game_number", session.series_game_number))
+	session.reconnect_deadline_unix = int(status.get("reconnect_deadline_unix", 0))
+
+func _sweep_orphaned_match_files(config_path: String, status_path: String) -> void:
+	_cleanup_launch_config_path(config_path)
+	_cleanup_launch_config_path(status_path)
+
 func _generate_match_id() -> String:
 	const CHARS := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	var output: String = "match_"
@@ -436,16 +558,26 @@ func _write_launch_config(session) -> String:
 		return ""
 	var config_path := base_dir.path_join("%s.json" % str(session.match_id))
 	session.status_file_path = _get_status_file_path_for_match(str(session.match_id))
-	if _supervisor_heartbeat_path.is_empty():
-		_supervisor_heartbeat_path = base_dir.path_join(
-			"supervisor_%d_%d.heartbeat" % [OS.get_process_id(), get_instance_id()]
-		)
-	if not _write_supervisor_heartbeat():
+	if not _ensure_supervisor_heartbeat():
 		return ""
 	session.supervisor_heartbeat_path = _supervisor_heartbeat_path
 	if not JsonStoreScript.save_json(config_path, session.to_launch_config(), "MatchSupervisor"):
 		return ""
 	return config_path
+
+## Create the supervisor heartbeat file if it does not exist yet. Returns true
+## when a heartbeat path is available and was just refreshed.
+func _ensure_supervisor_heartbeat() -> bool:
+	if not _supervisor_heartbeat_path.is_empty():
+		return _write_supervisor_heartbeat()
+	var base_dir := ServerPathsScript.get_dedicated_matches_dir()
+	var mkdir_err := DirAccess.make_dir_recursive_absolute(base_dir)
+	if mkdir_err != OK and mkdir_err != ERR_ALREADY_EXISTS:
+		return false
+	_supervisor_heartbeat_path = base_dir.path_join(
+		"supervisor_%d_%d.heartbeat" % [OS.get_process_id(), get_instance_id()]
+	)
+	return _write_supervisor_heartbeat()
 
 func _write_supervisor_heartbeat() -> bool:
 	_next_supervisor_heartbeat_msec = Time.get_ticks_msec() + SUPERVISOR_HEARTBEAT_INTERVAL_MSEC
@@ -481,7 +613,7 @@ func _refresh_match(match_id: String, now_unix: int) -> void:
 				return
 		close_match(match_id, status_close_reason, status_close_reason != MatchSessionScript.STATUS_FINISHED)
 		return
-	if session.has_reconnect_timed_out(now_unix):
+	if not _maintenance_active and session.has_reconnect_timed_out(now_unix):
 		close_match(match_id, MatchSessionScript.STATUS_ABANDONED, true)
 		return
 	if session.has_spawned_process() and not OS.is_process_running(int(session.process_id)):

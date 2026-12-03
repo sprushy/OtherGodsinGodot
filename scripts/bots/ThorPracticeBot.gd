@@ -4360,11 +4360,10 @@ func _plan_special_card(card: Card, attacks: Array[Dictionary], attack: Dictiona
 		var score := CardStrategy.effect_score(self, card)
 		return {"score": score, "command": {"type": "activate_prepared_hex", "hex_uid": card.uid}} if score > 0 else {}
 	if card is GorgonsGaze:
-		# Proactive flip on the bot's own turn: petrify the opposing board
-		# once the disable value beats the card and its 1-mana activation.
+		# Price the option to save the sweep for a wider board or a bigger threat.
 		if not card.can_activate_prepared(game_manager, bot_player):
 			return {}
-		var gaze_score := CardStrategy.effect_score(self, card)
+		var gaze_score := CardStrategy.effect_score(self, card) - CardStrategy.sweeper_hold_value(card)
 		return {"score": gaze_score, "command": {"type": "activate_prepared_hex", "hex_uid": card.uid}} if gaze_score > 0 else {}
 	if card is ErisBattleCry:
 		# Proactive flip on the bot's own turn: compel the opposing board

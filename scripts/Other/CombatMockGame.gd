@@ -349,6 +349,7 @@ var _opponent_follower_casualty_bubbles: Array = []
 var _follower_casualty_records_by_player_key: Dictionary = {}
 var _follower_casualty_last_followers_by_player_key: Dictionary = {}
 var _follower_loss_flash_started_by_player_key: Dictionary = {}
+var _follower_protection_flash_started_by_player_index: Dictionary[int, int] = {}
 var _pending_follower_conversion_out_by_player_key: Dictionary = {}
 var _pending_follower_conversion_in_by_player_key: Dictionary = {}
 var _enemy_hand_overlay: Control = null
@@ -917,6 +918,10 @@ var _ui_update_generation: int = 0
 var _post_game_board_refresh_locked: bool = false
 var _match_reconnect_waiting: bool = false
 var _match_reconnect_wait_message: String = "Waiting for opponent to reconnect..."
+# True while the full-screen wait overlay is showing a server-update pause (as
+# opposed to an opponent-disconnect wait), so the resume event only lifts the
+# overlay when the pause owns it.
+var _match_maintenance_pause_waiting: bool = false
 var _awaiting_initial_full_state: bool = false
 var _initial_state_sync_generation: int = 0
 var _network_well_of_fire_choosing_player_index: int = -1
@@ -12801,6 +12806,7 @@ func _make_god_cluster(zone: Zone, player: Player, is_enemy: bool) -> Control:
 
 	var god_zone_ui := BoardZoneUI.new()
 	god_zone_ui.follower_loss_flash_started_msec = int(_follower_loss_flash_started_by_player_key.get(_get_follower_casualty_player_key(player), -1))
+	god_zone_ui.follower_protection_flash_started_msec = _follower_protection_flash_started_by_player_index.get(game_manager.players.find(player), -1)
 	god_zone_ui.show_god_deck_count = false
 	god_zone_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	god_wrapper.add_child(god_zone_ui)
@@ -28780,7 +28786,12 @@ func _on_board_effect_requested(effect_name: String, target_player: Player) -> v
 		_play_board_effect(effect_name, game_manager.players.find(target_player))
 
 func _play_board_effect(effect_name: String, target_player_index: int) -> void:
-	if effect_name != "meteor_storm" or _game_finished or _series_between_games_active:
+	if _game_finished or _series_between_games_active:
+		return
+	if effect_name == GameManager.FOLLOWER_PROTECTION_EFFECT:
+		_show_follower_protection_flash(target_player_index)
+		return
+	if effect_name != "meteor_storm":
 		return
 	if _get_meteor_storm_geometry(target_player_index).is_empty():
 		return
@@ -28794,6 +28805,15 @@ func _play_board_effect(effect_name: String, target_player_index: int) -> void:
 	effect.play(_get_meteor_storm_geometry.bind(target_player_index))
 	_queue_board_effect(effect, _get_grave_resolution_source_uid())
 	_sync_visual_linger_input_blocker()
+
+func _show_follower_protection_flash(player_index: int) -> void:
+	if game_manager == null or player_index < 0 or player_index >= game_manager.players.size():
+		return
+	var started_msec := Time.get_ticks_msec()
+	_follower_protection_flash_started_by_player_index[player_index] = started_msec
+	var zone_ui := _get_zone_ui_for_zone(game_manager.players[player_index].god_zone)
+	if zone_ui != null:
+		zone_ui.follower_protection_flash_started_msec = started_msec
 
 func _queue_board_effect(effect: Control, resolution_uid: String) -> void:
 	effect.set_meta("resolution_source_uid", resolution_uid)
@@ -29017,6 +29037,7 @@ func _get_scorch_geometry(target_player_index: int) -> Dictionary:
 	}
 
 func _clear_resolution_effects() -> void:
+	_follower_protection_flash_started_by_player_index.clear()
 	_active_board_effects.clear()
 	_board_scorch_marks.clear()
 	for child in get_children():
@@ -31476,7 +31497,9 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 		"match_reconnect_ok",
 		"match_reconnect_failed",
 		"match_connection_lost",
-		"server_disconnected"
+		"server_disconnected",
+		"match_paused",
+		"match_resumed"
 	]:
 		return
 	if _should_ignore_local_host_network_event(event_type):
@@ -31530,6 +31553,7 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 				update_ui()
 				return
 			var wait_message := "%s disconnected. Waiting up to %ds for reconnect..." % [player_name, seconds_remaining]
+			_match_maintenance_pause_waiting = false
 			_set_match_reconnect_wait(true, wait_message)
 			_set_action_label_text(wait_message)
 			update_ui()
@@ -31550,6 +31574,7 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 			_cancel_match_locally(reason)
 		"match_reconnect_started":
 			var reconnect_status := _format_connection_retry_status(data, "Connection lost. Reconnecting to the match server")
+			_match_maintenance_pause_waiting = false
 			_set_match_reconnect_wait(true, reconnect_status)
 			_set_action_label_text(reconnect_status)
 			update_ui()

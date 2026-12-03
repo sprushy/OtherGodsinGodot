@@ -101,6 +101,9 @@ const ADMIN_REPORT_TOURNAMENT_RESULT := "admin_report_tournament_result"
 const ADMIN_DISQUALIFY_ENTRANT := "admin_disqualify_entrant"
 
 const HELLO_OK := "hello_ok"
+# Server-push notice: the lobby is going down for a managed update, active
+# matches pause, and play resumes automatically when the server returns.
+const SERVER_MAINTENANCE := "server_maintenance"
 const ROOM_LIST := "room_list"
 const ROOM_SNAPSHOT := "room_snapshot"
 const ROOM_ERROR := "room_error"

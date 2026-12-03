@@ -32,6 +32,7 @@ const GAME_END_REASON_DRAW := "draw"
 const GAME_END_REASON_MUTUAL_DRAW := "mutual_draw"
 const GAME_END_REASON_FORFEIT := "forfeit"
 const GAME_END_REASON_MATCH_FORFEIT := "match_forfeit"
+const FOLLOWER_PROTECTION_EFFECT := "follower_protection"
 const GOD_DEATH_FOLLOWER_LOSS := 7
 const FATIGUE_START_TURN := 49
 const FATIGUE_INITIAL_FOLLOWER_LOSS := 7
@@ -80,7 +81,7 @@ var prepared_charms: Dictionary = {}
 var attack_restrictions: Dictionary = {}# player -> turns remaining
 var has_resolved_attack_this_turn: bool = false
 var turn_destruction_wards: Dictionary = {} # player -> {expires_turn, source_card}
-var turn_follower_loss_preventions: Dictionary = {} # player -> {expires_turn, source_card}
+var turn_follower_loss_preventions: Dictionary = {} # player -> {expires_turn, source_card, public_source_name}
 var turn_opponent_targeting_immunities: Dictionary = {} # player -> {expires_turn, source_card}
 var died_this_turn: Array[Card] = []
 var destroyed_this_turn: Array[Card] = []
@@ -413,13 +414,16 @@ func _clear_expired_turn_destruction_wards(current_turn: int) -> void:
 		if expires_turn <= current_turn:
 			turn_destruction_wards.erase(player)
 
-func grant_turn_follower_loss_prevention(player: Player, source_card: Card = null, expires_turn: int = -1) -> void:
+func grant_turn_follower_loss_prevention(
+	player: Player, source_card: Card = null, expires_turn: int = -1, public_source_name: String = ""
+) -> void:
 	if player == null:
 		return
 	var resolved_expires_turn := turn_number if expires_turn < 0 else expires_turn
 	turn_follower_loss_preventions[player] = {
 		"expires_turn": resolved_expires_turn,
 		"source_card": source_card,
+		"public_source_name": public_source_name,
 	}
 
 func has_turn_follower_loss_prevention(player: Player) -> bool:
@@ -434,14 +438,28 @@ func has_turn_follower_loss_prevention(player: Player) -> bool:
 func can_player_lose_followers_now(player: Player) -> bool:
 	return player != null and not has_turn_follower_loss_prevention(player) and not has_dominion_of_love(player)
 
+func get_follower_protection_names(player: Player) -> PackedStringArray:
+	var names := PackedStringArray()
+	if has_turn_follower_loss_prevention(player):
+		var source_name := str(turn_follower_loss_preventions[player].get("public_source_name", ""))
+		if not source_name.is_empty():
+			names.append(source_name)
+	var aphrodite := _get_dominion_of_love_source(player)
+	if aphrodite != null:
+		names.append(aphrodite.get_display_name())
+	return names
+
 func has_dominion_of_love(player: Player, excluded: Array = []) -> bool:
+	return _get_dominion_of_love_source(player, excluded) != null
+
+func _get_dominion_of_love_source(player: Player, excluded: Array = []) -> AphroditeActive:
 	if player == null:
-		return false
+		return null
 	for zone in player.frontline_zones + player.reserve_zones:
 		for card in zone.cards:
 			if card is AphroditeActive and card not in excluded and card.protects_followers(player):
-				return true
-	return false
+				return card
+	return null
 
 func grant_turn_opponent_targeting_immunity(player: Player, source_card: Card = null, expires_turn: int = -1) -> void:
 	if player == null:
@@ -645,6 +663,7 @@ func _apply_follower_damage_reductions(
 		calculation += " = %d, rounded down" % adjusted
 	var label := "Follower damage after Guard" if guard_absorbed > 0 else "Follower damage"
 	if remaining > 0 and not can_player_lose_followers_now(damaged_player):
+		board_effect_requested.emit(FOLLOWER_PROTECTION_EFFECT, damaged_player)
 		note_player_feedback("%s (%s). Follower loss prevented." % [label, calculation])
 		return 0
 	note_player_feedback("%s (%s)." % [label, calculation])

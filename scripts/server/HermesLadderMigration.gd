@@ -25,15 +25,15 @@ static func run(server_data: String) -> Error:
 		if not parsed is Dictionary:
 			return _report_error(relative, ERR_PARSE_ERROR)
 		var before := JSON.stringify(parsed)
-		var err := _migrate_store(relative, parsed)
-		if err != OK:
-			return _report_error(relative, err)
+		var stage_error := _migrate_store(relative, parsed)
+		if stage_error != OK:
+			return _report_error(relative, stage_error)
 		var after := JSON.stringify(parsed)
 		if before == after:
 			continue
-		err = _write_file(staging_dir.path_join(relative), after)
-		if err != OK:
-			return _report_error(relative, err)
+		stage_error = _write_file(staging_dir.path_join(relative), after)
+		if stage_error != OK:
+			return _report_error(relative, stage_error)
 		changed.append(relative)
 
 	# Every changed file is staged before any live file is replaced. If a write
@@ -42,21 +42,21 @@ static func run(server_data: String) -> Error:
 		var target := server_data.path_join(relative)
 		var backup := migration_dir.path_join("originals").path_join(relative)
 		if not FileAccess.file_exists(backup):
-			var err := DirAccess.make_dir_recursive_absolute(backup.get_base_dir())
-			if err == OK:
-				err = DirAccess.copy_absolute(target, backup + ".tmp")
-			if err == OK:
-				err = DirAccess.rename_absolute(backup + ".tmp", backup)
-			if err != OK:
-				return _report_error(relative, err)
-		var err := DirAccess.rename_absolute(staging_dir.path_join(relative), target)
-		if err != OK:
-			return _report_error(relative, err)
-	var err := _write_file(marker + ".tmp", "Hermes Psychopompos ladder migration complete.\n")
-	if err == OK:
-		err = DirAccess.rename_absolute(marker + ".tmp", marker)
-	if err != OK:
-		return _report_error(marker, err)
+			var backup_error := DirAccess.make_dir_recursive_absolute(backup.get_base_dir())
+			if backup_error == OK:
+				backup_error = DirAccess.copy_absolute(target, backup + ".tmp")
+			if backup_error == OK:
+				backup_error = DirAccess.rename_absolute(backup + ".tmp", backup)
+			if backup_error != OK:
+				return _report_error(relative, backup_error)
+		var replace_error := DirAccess.rename_absolute(staging_dir.path_join(relative), target)
+		if replace_error != OK:
+			return _report_error(relative, replace_error)
+	var marker_error := _write_file(marker + ".tmp", "Hermes Psychopompos ladder migration complete.\n")
+	if marker_error == OK:
+		marker_error = DirAccess.rename_absolute(marker + ".tmp", marker)
+	if marker_error != OK:
+		return _report_error(marker, marker_error)
 	print("Hermes ladder migration completed: updated %d files." % changed.size())
 	return OK
 

@@ -17,6 +17,11 @@ const AUTH_RESPONSE_TIMEOUT_SECONDS := 8.0
 const AUTO_RECONNECT_MAX_ATTEMPTS := 6
 const AUTO_RECONNECT_BACKOFF_SECONDS := [1.0, 2.0, 4.0, 8.0, 12.0]
 const AUTO_RECONNECT_BACKOFF_MAX_SECONDS := 12.0
+# During a server-update maintenance window, keep retrying the reconnect until
+# the advertised resume time (plus a margin) instead of giving up after ~30s.
+const MAINTENANCE_RECONNECT_MARGIN_SECONDS := 120
+const MAINTENANCE_RECONNECT_MAX_SECONDS := 30 * 60
+const MAINTENANCE_RECONNECT_ATTEMPT_DELAY_SECONDS := 5.0
 const ALLOW_INSECURE_ACCOUNT_AUTH_ENV := "OTHERGODS_ALLOW_INSECURE_ACCOUNT_AUTH"
 const ALLOW_INSECURE_ACCOUNT_AUTH_SETTING := "application/config/allow_insecure_account_auth"
 # OTHERGODS_LOBBY_TRANSPORT=enet|ws pins a transport for testing.
@@ -82,6 +87,9 @@ signal disconnected_from_lobby()
 signal match_host_viability_requested()
 signal lobby_auto_reconnect_started(attempt: int, max_attempts: int)
 signal lobby_auto_reconnect_failed()
+## Server-update maintenance notice: matches pause and the lobby restarts.
+## Payload: active, reason, eta_seconds, estimated_resume_unix, began_unix.
+signal server_maintenance_received(active: bool, payload: Dictionary)
 
 var current_session_id: String = ""
 var current_reconnect_token: String = ""
@@ -146,6 +154,11 @@ var _last_server_port: int = LobbyProtocolScript.PORT
 var _transport_attempts: Array[Dictionary] = []
 var _transport_attempt_index: int = -1
 var _last_transport_failure_was_timeout: bool = false
+# Server-update maintenance: while a window is active the lobby restart is
+# expected, so the auto-reconnect budget is extended to cover the downtime.
+var _lobby_maintenance_active := false
+var _lobby_maintenance_resume_unix := 0
+var _lobby_maintenance_received_unix := 0
 
 func _ready() -> void:
 	_ensure_network_manager()
@@ -389,6 +402,7 @@ func disconnect_from_server() -> void:
 	_pending_password = ""
 	_pending_recovery_token = ""
 	_reconnect_fallback_attempted = false
+	_clear_maintenance_state()
 	_set_current_server_version("")
 	if network_manager != null:
 		network_manager.disconnect_client()
@@ -950,6 +964,9 @@ func lobby_event(message: Dictionary) -> void:
 			_cancel_auth_response_timeout()
 			_finish_auto_reconnect()
 			_is_authenticated = true
+			# A successful sign-in supersedes any stale maintenance notice; the
+			# server re-pushes the notice if the window is still open.
+			_clear_maintenance_state()
 			_set_current_server_version(str(payload.get("server_version", "")))
 			current_session_id = str(payload.get("session_id", ""))
 			current_reconnect_token = str(payload.get("reconnect_token", ""))
@@ -981,6 +998,9 @@ func lobby_event(message: Dictionary) -> void:
 			_cancel_auth_response_timeout()
 			_finish_auto_reconnect()
 			_is_authenticated = true
+			# A successful reconnect supersedes any stale maintenance notice; the
+			# server re-pushes the notice if the window is still open.
+			_clear_maintenance_state()
 			_set_current_server_version(str(payload.get("server_version", "")))
 			current_session_id = str(payload.get("session_id", ""))
 			current_reconnect_token = str(payload.get("reconnect_token", ""))
@@ -1040,6 +1060,10 @@ func lobby_event(message: Dictionary) -> void:
 				connection_failed.emit(error_message)
 				return
 			room_error.emit(error_message)
+		LobbyProtocolScript.SERVER_MAINTENANCE:
+			var maintenance_active := bool(payload.get("active", false))
+			_apply_maintenance_state(payload)
+			server_maintenance_received.emit(maintenance_active, payload.duplicate(true))
 		LobbyProtocolScript.MATCH_ASSIGNED:
 			var assignment := _prepare_match_info(payload)
 			if not bool(assignment.get("observer_mode", false)):
@@ -1464,15 +1488,22 @@ func _try_auto_reconnect() -> bool:
 func _continue_auto_reconnect() -> void:
 	if not _auto_reconnect_active:
 		return
-	if _auto_reconnect_attempt >= AUTO_RECONNECT_MAX_ATTEMPTS:
+	var maintenance_extends := _maintenance_extends_auto_reconnect()
+	if _auto_reconnect_attempt >= AUTO_RECONNECT_MAX_ATTEMPTS and not maintenance_extends:
 		_emit_auto_reconnect_failure()
 		return
 	_auto_reconnect_attempt += 1
 	var attempt := _auto_reconnect_attempt
-	lobby_auto_reconnect_started.emit(attempt, AUTO_RECONNECT_MAX_ATTEMPTS)
+	var display_max := AUTO_RECONNECT_MAX_ATTEMPTS
+	if maintenance_extends:
+		# The server is updating: show an open-ended series instead of "6".
+		display_max = maxi(AUTO_RECONNECT_MAX_ATTEMPTS, attempt)
+	lobby_auto_reconnect_started.emit(attempt, display_max)
 	_auto_reconnect_serial += 1
 	var expected_serial := _auto_reconnect_serial
 	var delay_seconds := _get_auto_reconnect_delay(attempt)
+	if maintenance_extends:
+		delay_seconds = minf(delay_seconds, MAINTENANCE_RECONNECT_ATTEMPT_DELAY_SECONDS)
 	var tree := get_tree()
 	if tree == null:
 		_emit_auto_reconnect_failure()
@@ -1484,6 +1515,33 @@ func _get_auto_reconnect_delay(attempt: int) -> float:
 	if attempt - 1 >= AUTO_RECONNECT_BACKOFF_SECONDS.size():
 		return AUTO_RECONNECT_BACKOFF_MAX_SECONDS
 	return float(AUTO_RECONNECT_BACKOFF_SECONDS[attempt - 1])
+
+## The lobby restart is expected during a maintenance window, so the normal
+## ~30 second reconnect budget is stretched to cover the advertised downtime.
+func _maintenance_extends_auto_reconnect() -> bool:
+	if not _lobby_maintenance_active:
+		return false
+	var now_unix := int(Time.get_unix_time_from_system())
+	if _lobby_maintenance_resume_unix > 0:
+		return now_unix < _lobby_maintenance_resume_unix + MAINTENANCE_RECONNECT_MARGIN_SECONDS
+	return _lobby_maintenance_received_unix > 0 \
+		and now_unix < _lobby_maintenance_received_unix + MAINTENANCE_RECONNECT_MAX_SECONDS
+
+func is_lobby_maintenance_active() -> bool:
+	return _lobby_maintenance_active
+
+func _apply_maintenance_state(payload: Dictionary) -> void:
+	if bool(payload.get("active", false)):
+		_lobby_maintenance_active = true
+		_lobby_maintenance_received_unix = int(Time.get_unix_time_from_system())
+		_lobby_maintenance_resume_unix = int(payload.get("estimated_resume_unix", 0))
+	else:
+		_clear_maintenance_state()
+
+func _clear_maintenance_state() -> void:
+	_lobby_maintenance_active = false
+	_lobby_maintenance_resume_unix = 0
+	_lobby_maintenance_received_unix = 0
 
 func _perform_auto_reconnect(expected_serial: int) -> void:
 	if expected_serial != _auto_reconnect_serial or not _auto_reconnect_active:

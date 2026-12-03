@@ -10207,6 +10207,8 @@ func _bind_lobby_client_signals() -> void:
 		lobby_client.lobby_auto_reconnect_started.connect(_on_lobby_auto_reconnect_started)
 	if lobby_client.has_signal("lobby_auto_reconnect_failed") and not lobby_client.lobby_auto_reconnect_failed.is_connected(_on_lobby_auto_reconnect_failed):
 		lobby_client.lobby_auto_reconnect_failed.connect(_on_lobby_auto_reconnect_failed)
+	if lobby_client.has_signal("server_maintenance_received") and not lobby_client.server_maintenance_received.is_connected(_on_lobby_server_maintenance_received):
+		lobby_client.server_maintenance_received.connect(_on_lobby_server_maintenance_received)
 	if not lobby_client.server_version_updated.is_connected(_on_server_version_updated):
 		lobby_client.server_version_updated.connect(_on_server_version_updated)
 	if tournament_panel != null:
@@ -12160,12 +12162,38 @@ func _on_lobby_auto_reconnect_started(attempt: int, max_attempts: int) -> void:
 	_request_bot_ladder()
 	_lobby_auto_reconnect_was_active = true
 	if status_label != null:
+		if lobby_client != null and lobby_client.has_method("is_lobby_maintenance_active") \
+				and lobby_client.is_lobby_maintenance_active():
+			_set_lobby_connection_status("Server update in progress. Reconnecting automatically when it finishes...")
+			return
 		_set_lobby_connection_status("Connection lost. Reconnecting to the lobby... (attempt %d of %d)" % [attempt, max_attempts])
 
 ## Runs right before disconnected_from_lobby once auto-reconnect is exhausted.
 ## Keep this non-destructive: the follow-up disconnect handler owns the cleanup.
 func _on_lobby_auto_reconnect_failed() -> void:
 	_write_smoke_trace("lobby_auto_reconnect_failed")
+
+## The server announced a managed update window: matches pause in place and
+## resume when the server returns. Surface the ETA while the player is in the
+## menus; in-match players see the pause overlay instead.
+func _on_lobby_server_maintenance_received(active: bool, payload: Dictionary) -> void:
+	_write_smoke_trace("server_maintenance %s" % str(active))
+	if not active:
+		_set_lobby_connection_status("Server update complete. Matches are resuming.")
+		return
+	var eta_text := str(payload.get("eta_text", "")).strip_edges()
+	if eta_text.is_empty():
+		var eta_seconds := int(payload.get("eta_seconds", 0))
+		if eta_seconds > 0:
+			if eta_seconds < 60:
+				eta_text = "about %d seconds" % eta_seconds
+			else:
+				var eta_minutes := int(round(float(eta_seconds) / 60.0))
+				eta_text = "about 1 minute" if eta_minutes == 1 else "about %d minutes" % eta_minutes
+	var message := "Server update in progress. Live matches are paused and will resume automatically."
+	if not eta_text.is_empty():
+		message += " Estimated time: %s." % eta_text
+	_set_lobby_connection_status(message)
 
 func _maybe_check_for_update_after_lobby_failure(message: String) -> void:
 	if not _release_updates_enabled():

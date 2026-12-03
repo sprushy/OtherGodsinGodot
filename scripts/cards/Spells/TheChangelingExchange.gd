@@ -114,9 +114,9 @@ func resolve(game_manager: GameManager, target = null) -> void:
 func resolve_from_command(game_manager: GameManager, command: Dictionary) -> void:
 	if game_manager == null:
 		return
-	var targets: Array = _resolve_targets(game_manager, command)
-	var friendly: Card = targets[0] as Card
-	var enemy: Card = targets[1] as Card
+	var resolved_targets: Array = _resolve_targets(game_manager, command)
+	var friendly: Card = resolved_targets[0] as Card
+	var enemy: Card = resolved_targets[1] as Card
 	_resolve_with_cards(game_manager, friendly, enemy)
 
 func _resolve_with_cards(game_manager: GameManager, friendly: Card, enemy: Card) -> void:

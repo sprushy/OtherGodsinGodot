@@ -24,6 +24,7 @@ const RankBadgeCatalog = preload("res://scripts/core/RankBadgeCatalog.gd")
 const TournamentRunnerScript = preload("res://scripts/server/TournamentRunner.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
 const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
+const MaintenanceStateScript = preload("res://scripts/server/MaintenanceState.gd")
 const LOBBY_EVENT_TYPE := "__lobby_event__"
 const SEEK_TIMEOUT_SECONDS := 30 * 60
 const SEEK_TIMEOUT_CHECK_INTERVAL_SECONDS := 5.0
@@ -55,6 +56,12 @@ const BOT_SELF_PLAY_BLOCK_LOG_INTERVAL_SECONDS := 60.0
 ## reported result. This bounds how long an unreported match may hold its room.
 const LOCAL_BOT_MATCH_RESULT_TIMEOUT_SECONDS := 3 * 60 * 60
 const LOCAL_BOT_MATCH_RESULT_RELAY_GRACE_SECONDS := 5.0
+# Server-update maintenance window: the update script flags downtime, the
+# lobby notifies every connected player, and live lobby state (sessions and
+# rooms) is snapshotted so the replacement lobby can restore it seamlessly.
+const MAINTENANCE_POLL_INTERVAL_SECONDS := 1.0
+const LIVE_STATE_FILE_NAME := "lobby_live_state.json"
+const LIVE_STATE_MAX_AGE_SECONDS := 30 * 60
 ## A tournament bot-vs-bot job is held briefly before it is offered to a local
 ## bot worker; if the volunteer stalls, the room is requeued for another host.
 const TOURNAMENT_BOT_WORK_TTL_SECONDS := 10 * 60
@@ -150,6 +157,9 @@ var _local_bot_matches_by_id: Dictionary = {}
 var _spectator_acks_by_key: Dictionary = {}
 var _issue_report_last_submit_by_peer: Dictionary = {}
 var _bot_proposal_last_submit_by_account: Dictionary = {}
+var _maintenance_active := false
+var _maintenance_notice_state: Dictionary = {}
+var _maintenance_poll_elapsed := 0.0
 
 # Ladder cache — the full sorted ladder is expensive to rebuild on every request.
 # It is rebuilt only when _ladder_cache_dirty is true, then reused for subsequent
@@ -308,10 +318,19 @@ func _process(delta: float) -> void:
 	_lobby_frame_seconds = lerpf(_lobby_frame_seconds, delta, 0.08)
 	if _bot_history_broadcast_pending:
 		_broadcast_bot_match_history()
+	_maintenance_poll_elapsed += delta
+	if _maintenance_poll_elapsed >= MAINTENANCE_POLL_INTERVAL_SECONDS:
+		_maintenance_poll_elapsed = 0.0
+		_poll_maintenance_state()
 	_seek_timeout_check_elapsed += delta
 	if _seek_timeout_check_elapsed < SEEK_TIMEOUT_CHECK_INTERVAL_SECONDS:
 		return
 	_seek_timeout_check_elapsed = 0.0
+	if _maintenance_active:
+		# Room-member grace, seek timeouts, and player-host expiry all measure
+		# wall-clock time; freeze them while the server updates so restored
+		# seats are not evicted during the downtime.
+		return
 	_expire_stale_seeks()
 	_expire_client_bot_jobs()
 	_expire_disconnected_room_members()
@@ -367,6 +386,7 @@ func start_server(p_advertised_host: String = "127.0.0.1", port: int = LobbyProt
 	_configure_ranked_season()
 	is_listening = true
 	_start_punch_reflector()
+	_recover_from_maintenance_restart()
 	_trace("listening on %s:%d" % [advertised_host, lobby_port])
 	status_changed.emit("Lobby server listening on %s:%d" % [advertised_host, lobby_port])
 	_ensure_server_bot_seeks()
@@ -445,6 +465,9 @@ func stop_server() -> void:
 	_bot_history_broadcast_pending = false
 	_bot_history_broadcast_last_msec = 0
 	_next_bot_self_play_msec = 0
+	_maintenance_active = false
+	_maintenance_notice_state = {}
+	_maintenance_poll_elapsed = 0.0
 	sessions_by_id.clear()
 	session_id_by_peer.clear()
 	rooms_by_id.clear()
@@ -1057,6 +1080,7 @@ func _complete_login_for_peer(
 		"room": room_snapshot,
 		"active_match_info": active_match_info,
 	})
+	_notify_peer_of_active_maintenance(peer_id)
 	if not room_id.is_empty() and rooms_by_id.has(room_id):
 		var restored_room: LobbyRoom = rooms_by_id[room_id]
 		_broadcast_room_snapshot(restored_room)
@@ -1131,6 +1155,7 @@ func _handle_reconnect_request(peer_id: int, payload: Dictionary) -> void:
 		"room": room_snapshot,
 		"active_match_info": active_match_info,
 	})
+	_notify_peer_of_active_maintenance(peer_id)
 	if restored_room != null:
 		_broadcast_room_snapshot(restored_room)
 	_send_room_list_to_peer(peer_id)
@@ -6337,6 +6362,184 @@ func _build_active_match_info_for_session(session_id: String, room: LobbyRoom = 
 			continue
 		return match_session.to_match_info(participant_session_id)
 	return {}
+
+# --- Server-update maintenance ------------------------------------------------
+
+## Poll the shared maintenance file. The update script writes it before
+## stopping this process; the replacement lobby reads it at boot. Players are
+## notified on both transitions, and live state is snapshotted on begin.
+func _poll_maintenance_state() -> void:
+	var state := MaintenanceStateScript.load_state()
+	var now_active := MaintenanceStateScript.is_active(state)
+	if now_active == _maintenance_active:
+		if not now_active:
+			MaintenanceStateScript.cleanup_stale_state()
+		return
+	_maintenance_active = now_active
+	if now_active:
+		_maintenance_notice_state = state.duplicate(true)
+		var message := MaintenanceStateScript.format_player_message(state)
+		print("LobbyServer: maintenance began — %s" % message)
+		status_changed.emit("Server maintenance: %s" % message)
+		if match_supervisor != null:
+			match_supervisor.persist_sessions_for_restart()
+		_persist_live_state_for_restart()
+		_broadcast_maintenance_notice(true, state)
+	else:
+		_maintenance_notice_state = {}
+		print("LobbyServer: maintenance ended.")
+		status_changed.emit(MaintenanceStateScript.format_ended_message())
+		_broadcast_maintenance_notice(false, state)
+		MaintenanceStateScript.cleanup_stale_state()
+
+func _broadcast_maintenance_notice(active: bool, state: Dictionary) -> void:
+	var payload := MaintenanceStateScript.to_notice_payload(state, active)
+	var notified_peers := {}
+	for session_id_variant in sessions_by_id.keys():
+		var raw_session = sessions_by_id.get(session_id_variant, {})
+		if not (raw_session is Dictionary):
+			continue
+		var session := raw_session as Dictionary
+		if bool(session.get("is_local", false)) or not bool(session.get("connected", false)):
+			continue
+		var peer_id := int(session.get("peer_id", 0))
+		if peer_id <= 0 or notified_peers.has(peer_id):
+			continue
+		notified_peers[peer_id] = true
+		_send_to_peer(peer_id, LobbyProtocolScript.SERVER_MAINTENANCE, payload)
+
+## Tell a freshly authenticated peer about an in-progress maintenance window;
+## they connected while the server was coming back up.
+func _notify_peer_of_active_maintenance(peer_id: int) -> void:
+	if not _maintenance_active or peer_id <= 0 or _maintenance_notice_state.is_empty():
+		return
+	_send_to_peer(
+		peer_id,
+		LobbyProtocolScript.SERVER_MAINTENANCE,
+		MaintenanceStateScript.to_notice_payload(_maintenance_notice_state, true)
+	)
+
+## Snapshot sessions and rooms so the replacement lobby (new process, new
+## memory) can restore every player's seat after the update.
+func _persist_live_state_for_restart() -> void:
+	if not is_listening:
+		return
+	var now_unix := int(Time.get_unix_time_from_system())
+	var sessions: Array = []
+	for session_id_variant in sessions_by_id.keys():
+		var raw_session = sessions_by_id.get(session_id_variant, {})
+		if not (raw_session is Dictionary):
+			continue
+		var session := raw_session as Dictionary
+		if bool(session.get("is_local", false)):
+			continue
+		var clean_session := session.duplicate(true)
+		clean_session["peer_id"] = 0
+		clean_session["connected"] = false
+		sessions.append(clean_session)
+	var rooms: Array = []
+	for room_id_variant in rooms_by_id.keys():
+		var room_variant = rooms_by_id.get(room_id_variant, null)
+		if room_variant is LobbyRoom:
+			rooms.append((room_variant as LobbyRoom).to_persist_state())
+	var state := {
+		"saved_unix": now_unix,
+		"maintenance": true,
+		"sessions": sessions,
+		"rooms": rooms,
+	}
+	if not JsonStoreScript.save_json(ServerPathsScript.get_server_data_file_path(LIVE_STATE_FILE_NAME), state, "LobbyServer", true):
+		push_warning("LobbyServer: could not persist live state for the server restart.")
+		return
+	print("LobbyServer: persisted live state for the server restart (%d sessions, %d rooms)." % [sessions.size(), rooms.size()])
+
+## After a lobby restart during a server update: restore sessions and rooms,
+## adopt still-paused match runtimes, and drop rooms whose matches died.
+func _recover_from_maintenance_restart() -> void:
+	var boot_state := MaintenanceStateScript.load_state()
+	_maintenance_active = MaintenanceStateScript.is_active(boot_state)
+	if _maintenance_active:
+		_maintenance_notice_state = boot_state.duplicate(true)
+		print("LobbyServer: booting during an active server-update maintenance window.")
+	if not MaintenanceStateScript.was_recently_active():
+		return
+	var restored := _restore_live_state_after_restart()
+	var adopted := 0
+	if match_supervisor != null:
+		adopted = match_supervisor.adopt_orphaned_matches()
+	if restored or adopted > 0:
+		_reconcile_restored_match_rooms()
+		_broadcast_room_lists()
+
+func _restore_live_state_after_restart() -> bool:
+	var state_path := ServerPathsScript.get_server_data_file_path(LIVE_STATE_FILE_NAME)
+	var state := JsonStoreScript.load_dictionary(state_path, {}, "LobbyServer", false)
+	if state.is_empty() or not bool(state.get("maintenance", false)):
+		return false
+	var saved_unix := int(state.get("saved_unix", 0))
+	if saved_unix <= 0 or int(Time.get_unix_time_from_system()) - saved_unix > LIVE_STATE_MAX_AGE_SECONDS:
+		return false
+	var restored_sessions := 0
+	var raw_sessions = state.get("sessions", [])
+	if raw_sessions is Array:
+		for raw_session in (raw_sessions as Array):
+			if not (raw_session is Dictionary):
+				continue
+			var session := (raw_session as Dictionary).duplicate(true)
+			var session_id := str(session.get("session_id", "")).strip_edges()
+			if session_id.is_empty() or sessions_by_id.has(session_id):
+				continue
+			session["peer_id"] = 0
+			session["connected"] = false
+			sessions_by_id[session_id] = session
+			restored_sessions += 1
+	var restored_rooms := 0
+	var raw_rooms = state.get("rooms", [])
+	if raw_rooms is Array:
+		for raw_room in (raw_rooms as Array):
+			var room := LobbyRoomScript.from_persist_state(raw_room)
+			if room == null or rooms_by_id.has(room.room_id):
+				continue
+			rooms_by_id[room.room_id] = room
+			for member_id in room.members:
+				room_id_by_session[str(member_id)] = room.room_id
+			restored_rooms += 1
+	# In-match seats survive via the match server's own reconnect window;
+	# waiting-room seats get the standard member grace measured from the save.
+	for session_id_variant in sessions_by_id.keys():
+		var session_id := str(session_id_variant)
+		var raw_session = sessions_by_id.get(session_id_variant, {})
+		if not (raw_session is Dictionary):
+			continue
+		var session := raw_session as Dictionary
+		var room: LobbyRoom = rooms_by_id.get(str(room_id_by_session.get(session_id, "")), null)
+		session["room_disconnected_since_unix"] = 0 if room != null and room.status == LobbyRoomScript.STATUS_IN_MATCH else saved_unix
+		sessions_by_id[session_id] = session
+	print("LobbyServer: restored live state after the server restart (%d sessions, %d rooms)." % [restored_sessions, restored_rooms])
+	# The snapshot served its purpose; remove it so a much later restart cannot
+	# resurrect long-dead sessions.
+	for suffix: String in ["", ".tmp", ".bak"]:
+		var target := state_path + suffix
+		if FileAccess.file_exists(target):
+			DirAccess.remove_absolute(target)
+	return restored_sessions > 0 or restored_rooms > 0
+
+## Close restored rooms whose matches did not survive the restart so their
+## players are freed back into matchmaking instead of sitting in a dead room.
+func _reconcile_restored_match_rooms() -> void:
+	for room_id_variant in rooms_by_id.keys().duplicate():
+		var room_id := str(room_id_variant)
+		var room: LobbyRoom = rooms_by_id.get(room_id, null)
+		if room == null or room.status != LobbyRoomScript.STATUS_IN_MATCH:
+			continue
+		var match_id := str(room.assigned_match_id).strip_edges()
+		if not match_id.is_empty() and match_supervisor != null and match_supervisor.get_match(match_id) != null:
+			continue
+		if _room_has_server_bot(room):
+			_close_room(room_id)
+			continue
+		_close_room(room_id, "The match ended during the server update.")
+	_broadcast_room_lists()
 
 func _ensure_match_supervisor() -> void:
 	if match_supervisor != null:

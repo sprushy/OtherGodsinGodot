@@ -2516,6 +2516,33 @@ func _check_combat_rounding(failures: PackedStringArray) -> void:
 			or not manager.last_resolution_text.contains("5 (rounded down) − 5 (Guard) = 0"):
 		failures.append("Follower damage log did not show how much Guard was spent to block all damage")
 
+	var protected_players: Array[Player] = []
+	game.board_effect_requested.connect(func(effect_name: String, target_player: Player) -> void:
+		if effect_name == GameManager.FOLLOWER_PROTECTION_EFFECT:
+			protected_players.append(target_player)
+	)
+	var ward := NamburbiApotropaeon.new()
+	ward.card_owner = opponent
+	ward.resolve(game)
+	opponent.guard = 5
+	manager._finish_followers_attack(action, opponent)
+	if not protected_players.is_empty():
+		failures.append("Guard absorbed all follower damage but the ward still flashed")
+	manager._finish_followers_attack(action, opponent)
+	if protected_players != [opponent] or opponent.followers != 6:
+		failures.append("Follower protection did not flash for the protected defender when the ward absorbed damage")
+	var client_game := _new_fixture_game()
+	client_game.players.assign([_new_fixture_player(), _new_fixture_player()])
+	var state := GameState.serialize(game, 0)
+	GameState.apply_to_manager(state, client_game)
+	var client_defender := client_game.players[1]
+	if client_game.get_follower_protection_names(client_defender) != PackedStringArray([ward.card_name]):
+		failures.append("Opponent state lost the public follower protection source")
+	client_game.turn_number += 1
+	game.turn_number += 1
+	if not client_game.get_follower_protection_names(client_defender).is_empty():
+		failures.append("Follower protection tooltip source survived the turn it expired")
+
 	var tez := TezcatlipocaActive.new()
 	tez.card_owner = player
 	tez.creature_mode = Card.CreatureMode.AGGRESSIVE

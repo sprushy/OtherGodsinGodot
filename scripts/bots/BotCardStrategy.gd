@@ -9,6 +9,8 @@ const MANA_VALUE := 1000
 const PROJECTED_LEVELS_KEY := "_projected_level_bonuses"
 @warning_ignore("integer_division")
 const FOLLOWER_VALUE := CARD_VALUE / 25
+@warning_ignore("integer_division")
+const HIGH_FOLLOWER_DISCOUNT := FOLLOWER_VALUE / 10
 # A face-up Kur-Jara on board is a repeatable value engine: Tree of Life
 # withdraws it into the grave with a chosen Divine/Priest and resurrects both
 # two own turns later, re-arming the ability while grave fuel remains. Price
@@ -140,6 +142,8 @@ static func follower_change_value(before: int, after: int) -> int:
 	var score := (high - low) * FOLLOWER_VALUE
 	# Use the lower total on each step so healing and damage are inverse.
 	# Callers score wins and losses separately from the change in followers.
+	var high_follower_points := maxi(0, high - maxi(low, 75))
+	score -= high_follower_points * HIGH_FOLLOWER_DISCOUNT
 	for remaining in range(low, mini(50, high)):
 		var pressure := (50 - remaining) / 50.0
 		score += roundi(FOLLOWER_VALUE * pressure * pressure * 3.0)
@@ -2352,7 +2356,7 @@ static func preparation_removal_penalty(bot, card: Card) -> int:
 
 static func sweeper_hold_value(card: Card) -> int:
 	@warning_ignore("integer_division")
-	return CARD_VALUE / 2 if card is TheInferno or card is TheDeluge else 0
+	return CARD_VALUE / 2 if card is TheInferno or card is TheDeluge or card is GorgonsGaze else 0
 
 static func preparation_score(bot, card: Card) -> int:
 	var id := key(card)

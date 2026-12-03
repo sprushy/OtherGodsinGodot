@@ -63,7 +63,7 @@ func activate(game_manager: GameManager, _activation_data = null) -> void:
 	mute_turns_remaining = 0
 	_mute_applied_owner_turn_number = -1
 	on_unlock(game_manager)
-	game_manager.grant_turn_follower_loss_prevention(card_owner, self)
+	game_manager.grant_turn_follower_loss_prevention(card_owner, self, -1, get_display_name())
 
 	var feedback := "%s flips face-up. %s cannot lose followers this turn." % [
 		card_name,

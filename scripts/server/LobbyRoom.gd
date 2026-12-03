@@ -235,3 +235,56 @@ static func compute_deck_hash(
 	# Shared implementation lives in LobbyProtocol so the client can use it
 	# without compiling the server-side lobby room.
 	return LobbyProtocolScript.compute_deck_hash(deck_name, deck_cards, special_setup, reinforcements)
+
+## Serializable snapshot for the maintenance live-state file. Rooms survive a
+## lobby restart during server updates so players keep their seats and rematch
+## flow. Seek timers restart fresh on restore, so they are not persisted.
+func to_persist_state() -> Dictionary:
+	return {
+		"room_id": room_id,
+		"host_session_id": host_session_id,
+		"assigned_match_id": assigned_match_id,
+		"status": status,
+		"is_ranked": is_ranked,
+		"is_bot_self_play": is_bot_self_play,
+		"best_of": best_of,
+		"tournament_id": tournament_id,
+		"tournament_match_key": tournament_match_key,
+		"tournament_name": tournament_name,
+		"tournament_round_label": tournament_round_label,
+		"members": members.duplicate(),
+		"ready_by_session_id": ready_by_session_id.duplicate(true),
+		"deck_submission_by_session_id": deck_submission_by_session_id.duplicate(true),
+	}
+
+static func from_persist_state(value) -> LobbyRoom:
+	if not (value is Dictionary) or (value as Dictionary).is_empty():
+		return null
+	var state := value as Dictionary
+	var resolved_room_id := str(state.get("room_id", "")).strip_edges()
+	if resolved_room_id.is_empty():
+		return null
+	var room := LobbyRoom.new(resolved_room_id, str(state.get("host_session_id", "")))
+	room.assigned_match_id = str(state.get("assigned_match_id", ""))
+	room.status = str(state.get("status", STATUS_WAITING))
+	room.is_ranked = bool(state.get("is_ranked", true))
+	room.is_bot_self_play = bool(state.get("is_bot_self_play", false))
+	room.best_of = int(state.get("best_of", 1))
+	room.tournament_id = str(state.get("tournament_id", ""))
+	room.tournament_match_key = str(state.get("tournament_match_key", ""))
+	room.tournament_name = str(state.get("tournament_name", ""))
+	room.tournament_round_label = str(state.get("tournament_round_label", ""))
+	var stored_members = state.get("members", [])
+	if stored_members is Array:
+		for member in (stored_members as Array):
+			var member_id := str(member).strip_edges()
+			if not member_id.is_empty() and not room.members.has(member_id):
+				room.members.append(member_id)
+	var stored_ready = state.get("ready_by_session_id", {})
+	if stored_ready is Dictionary:
+		room.ready_by_session_id = (stored_ready as Dictionary).duplicate(true)
+	var stored_decks = state.get("deck_submission_by_session_id", {})
+	if stored_decks is Dictionary:
+		room.deck_submission_by_session_id = (stored_decks as Dictionary).duplicate(true)
+	room.waiting_for_opponent_since_msec = 0
+	return room

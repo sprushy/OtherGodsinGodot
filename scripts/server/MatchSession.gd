@@ -354,6 +354,18 @@ func get_spectator_visible_player_indices(session_id: String) -> Array[int]:
 func is_waiting_for_reconnect() -> bool:
 	return not disconnected_sessions.is_empty()
 
+## Give every currently disconnected player a fresh rejoin window. Used when a
+## match resumes after a server-update pause so nobody's window expired while
+## the server was down.
+func extend_reconnect_windows(seconds: int) -> void:
+	if seconds <= 0 or disconnected_sessions.is_empty():
+		return
+	var deadline_unix := int(Time.get_unix_time_from_system()) + seconds
+	for session_id in disconnected_sessions.keys():
+		disconnected_sessions[session_id] = maxi(int(disconnected_sessions[session_id]), deadline_unix)
+	_refresh_reconnect_deadline()
+
+
 func is_session_waiting_for_reconnect(session_id: String) -> bool:
 	return disconnected_sessions.has(session_id)
 

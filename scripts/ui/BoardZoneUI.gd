@@ -592,6 +592,12 @@ var show_god_deck_count: bool = true
 var game_manager: GameManager
 var owning_player: Player
 var follower_loss_flash_started_msec: int = -1
+var follower_protection_flash_started_msec: int = -1:
+	set(value):
+		follower_protection_flash_started_msec = value
+		if is_instance_valid(_follower_count_badge):
+			_follower_count_badge.show_protection_flash(value)
+var _follower_count_badge: FollowerCountBadgeScript
 var zone_index: int
 var _drop_callback: Callable
 var _is_enemy: bool = false
@@ -2812,7 +2818,10 @@ func _on_badge_mouse_entered() -> void:
 	var preview_card: Card = null
 	if badge_control.has_meta("hover_badge_preview_card"):
 		preview_card = badge_control.get_meta("hover_badge_preview_card") as Card
-	_show_badge_hover_popup(badge_control, str(badge_control.get_meta("hover_badge_text", "")), preview_card)
+	var hover_text := str(badge_control.get_meta("hover_badge_text", ""))
+	if badge_control == _follower_count_badge:
+		hover_text = _get_follower_count_hover_text()
+	_show_badge_hover_popup(badge_control, hover_text, preview_card)
 
 func _on_badge_mouse_exited() -> void:
 	_badge_hovered = false
@@ -3190,6 +3199,15 @@ func _get_stealth_fog_overlay_seed(card: Card) -> int:
 		seed_parts.append(str(get_instance_id()))
 	return posmod("|".join(seed_parts).hash(), 1000000)
 
+func _get_follower_count_hover_text() -> String:
+	var text := _follower_count_badge.tooltip_text
+	if game_manager == null or game_manager.can_player_lose_followers_now(owning_player):
+		return text
+	var protection_names := game_manager.get_follower_protection_names(owning_player)
+	if protection_names.is_empty():
+		return text + "\nFollowers protected"
+	return text + "\nFollowers protected by " + ", ".join(protection_names)
+
 func _add_follower_count_badge(overlay: Control) -> void:
 	if owning_player == null or zone == null or zone.zone_type != Zone.ZoneType.GOD_SLOT:
 		return
@@ -3197,6 +3215,7 @@ func _add_follower_count_badge(overlay: Control) -> void:
 	badge.name = "FollowerCountBadge"
 	badge.set_followers(owning_player.followers)
 	badge.show_loss_flash(follower_loss_flash_started_msec)
+	badge.show_protection_flash(follower_protection_flash_started_msec)
 	owning_player.followers_changed.connect(badge.set_followers)
 	# Keep aligned with the mana globe, near the top of the God card.
 	badge.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -3207,6 +3226,7 @@ func _add_follower_count_badge(overlay: Control) -> void:
 	badge.offset_bottom = 62
 	badge.z_index = 21
 	overlay.add_child(badge)
+	_follower_count_badge = badge
 	_connect_badge_hover(badge, badge.tooltip_text)
 
 func _add_guard_indicator(overlay: Control) -> void:

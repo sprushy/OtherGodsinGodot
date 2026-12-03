@@ -48,12 +48,12 @@ func can_trigger_breakout(game_manager: GameManager, ending_player: Player) -> b
 	return _is_only_friendly_board_creature(controller)
 
 func get_breakout_prompt_text(game_manager: GameManager, viewer: Player) -> String:
-	var targets := get_breakout_targets(game_manager)
-	if targets.is_empty():
+	var breakout_targets := get_breakout_targets(game_manager)
+	if breakout_targets.is_empty():
 		return "Return %s to your hand?" % card_name
-	if targets.size() > 1:
+	if breakout_targets.size() > 1:
 		return "Return %s to your hand and choose a creature tied for lowest STR to destroy?" % card_name
-	return "Return %s to your hand and destroy %s?" % [card_name, targets[0].get_target_log_display_name(viewer)]
+	return "Return %s to your hand and destroy %s?" % [card_name, breakout_targets[0].get_target_log_display_name(viewer)]
 
 func resolve_breakout_choice(game_manager: GameManager, do_breakout: bool, target: Card = null) -> void:
 	if game_manager == null:

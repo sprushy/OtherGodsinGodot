@@ -385,6 +385,7 @@ static func _serialize_turn_follower_loss_preventions(gm: GameManager) -> Array:
 			player_index = gm.players.find(player),
 			expires_turn = int((prevention_data as Dictionary).get("expires_turn", -1)),
 			source_uid = source.uid if source != null and "uid" in source else "",
+			public_source_name = str((prevention_data as Dictionary).get("public_source_name", "")),
 		})
 	return result
 
@@ -505,6 +506,7 @@ static func apply_to_manager(data: Dictionary, gm: GameManager) -> void:
 			gm.turn_follower_loss_preventions[gm.players[p_idx]] = {
 				expires_turn = int(entry.get("expires_turn", -1)),
 				source_card = null,
+				public_source_name = str(entry.get("public_source_name", "")),
 			}
 
 	gm.prepared_hexes.clear()

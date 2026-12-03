@@ -13,6 +13,7 @@ const PracticeFuzzPlayerBotScript = preload("res://scripts/bots/PracticeFuzzPlay
 const ServerBotGameInputScript = preload("res://scripts/bots/ServerBotGameInput.gd")
 const BotSideboardPolicyScript = preload("res://scripts/bots/BotSideboardPolicy.gd")
 const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
+const MaintenanceStateScript = preload("res://scripts/server/MaintenanceState.gd")
 const INITIAL_JOIN_TIMEOUT_SECONDS := 120
 const ABANDONED_MATCH_SHUTDOWN_DELAY_SECONDS := 0.25
 const GAME_END_SHUTDOWN_DELAY_SECONDS := 3.0
@@ -63,6 +64,10 @@ var _ranked_clock_remaining_by_player: Dictionary = {}
 var _ranked_clock_started_msec := 0
 var _ranked_timeout_turn_number := -1
 var _ranked_timeout_deadline_msec := 0
+# Maintenance pause: the update script flags a server update; the match freezes
+# its clocks and deadlines until the file clears, then resumes in place.
+var _maintenance_pause_active := false
+var _maintenance_pause_started_msec := 0
 # The ranked turn clock is checked a few times per second instead of every frame:
 # timeouts are measured in seconds (180s budget + 8s grace), so per-frame scans
 # of the pending interaction list buy nothing.
@@ -74,22 +79,87 @@ func _process(delta: float) -> void:
 		_status_heartbeat_elapsed += delta
 		if _status_heartbeat_elapsed >= STATUS_HEARTBEAT_INTERVAL_SECONDS:
 			_status_heartbeat_elapsed = 0.0
-			if not _finished_shutdown_pending and _has_lost_bot_supervisor():
+			if not _finished_shutdown_pending and not _maintenance_pause_active and _has_lost_bot_supervisor():
 				_shutdown_abandoned_match("Lobby supervisor exited.")
 				return
 			_write_status_file()
 			_send_volunteer_spectate_bounce()
+			_poll_maintenance_state()
 	_shutdown_if_match_was_abandoned()
 	_ranked_clock_check_elapsed += delta
 	if _ranked_clock_check_elapsed >= _RANKED_CLOCK_CHECK_INTERVAL_SECONDS:
 		_ranked_clock_check_elapsed = 0.0
 		_check_ranked_turn_clock()
 	if _bot_review_started_msec > 0 and not _abandoned_shutdown_started and not _finished_shutdown_pending:
-		var now := Time.get_ticks_msec()
-		if now - _bot_review_progress_msec >= BOT_SELF_PLAY_STALL_MSEC:
-			_shutdown_abandoned_match("Bot self-play stopped advancing turns.")
-		elif now - _bot_review_started_msec >= BOT_SELF_PLAY_LIMIT_MSEC:
-			_shutdown_abandoned_match("Bot self-play reached its match time limit.")
+		if _maintenance_pause_active:
+			# Bot self-play progress markers must not trip the stall watchdog
+			# while the match is frozen for a server update.
+			_bot_review_progress_msec = Time.get_ticks_msec()
+		else:
+			var now := Time.get_ticks_msec()
+			if now - _bot_review_progress_msec >= BOT_SELF_PLAY_STALL_MSEC:
+				_shutdown_abandoned_match("Bot self-play stopped advancing turns.")
+			elif now - _bot_review_started_msec >= BOT_SELF_PLAY_LIMIT_MSEC:
+				_shutdown_abandoned_match("Bot self-play reached its match time limit.")
+
+## Watch the shared maintenance file and pause/resume this match around server
+## updates. The lobby tells players over its own connection; this path freezes
+## the authoritative match itself.
+func _poll_maintenance_state() -> void:
+	var state := MaintenanceStateScript.load_state()
+	var now_active := MaintenanceStateScript.is_active(state)
+	if now_active == _maintenance_pause_active:
+		return
+	if now_active:
+		_enter_maintenance_pause(state)
+	else:
+		_exit_maintenance_pause()
+
+func _enter_maintenance_pause(state: Dictionary) -> void:
+	_maintenance_pause_active = true
+	_maintenance_pause_started_msec = Time.get_ticks_msec()
+	# Freeze the ranked turn clock exactly like the reconnect-wait path so each
+	# player's remaining budget survives the pause.
+	_save_ranked_clock_budget(Time.get_ticks_msec())
+	_ranked_clock_context.clear()
+	_ranked_timeout_turn_number = -1
+	_ranked_timeout_deadline_msec = 0
+	var message := MaintenanceStateScript.format_player_message(state)
+	if match_session != null:
+		print("HeadlessMatchServer: match %s paused for server update (%s)" % [match_session.match_id, message])
+	if network_manager != null:
+		network_manager.broadcast_event_to_all("match_paused", {
+			"reason": str(state.get("reason", "Server update")),
+			"message": message,
+			"eta_seconds": MaintenanceStateScript.get_eta_seconds(state),
+			"estimated_resume_unix": MaintenanceStateScript.get_estimated_resume_unix(state),
+		})
+	_write_status_file()
+
+func _exit_maintenance_pause() -> void:
+	if not _maintenance_pause_active:
+		return
+	_maintenance_pause_active = false
+	var paused_msec := maxi(0, Time.get_ticks_msec() - _maintenance_pause_started_msec)
+	_maintenance_pause_started_msec = 0
+	# The bot self-play time limit measures wall-clock play time; skip the pause.
+	if _bot_review_started_msec > 0:
+		_bot_review_started_msec += paused_msec
+	# A player whose client quit during the downtime should not lose their seat
+	# because the reconnect window expired while the server was offline.
+	if match_session != null:
+		match_session.extend_reconnect_windows(match_session.reconnect_window_seconds)
+	if _initial_join_deadline_unix > 0:
+		_initial_join_deadline_unix = int(Time.get_unix_time_from_system()) + INITIAL_JOIN_TIMEOUT_SECONDS
+	print("HeadlessMatchServer: match %s resumed after server update" % str(match_session.match_id if match_session != null else ""))
+	if network_manager != null:
+		network_manager.broadcast_event_to_all("match_resumed", {
+			"message": "Server update complete. The match is resuming.",
+		})
+	_write_status_file()
+
+func is_maintenance_paused() -> bool:
+	return _maintenance_pause_active
 
 func _has_lost_bot_supervisor() -> bool:
 	if match_session == null or not match_session.is_ranked:
@@ -97,8 +167,33 @@ func _has_lost_bot_supervisor() -> bool:
 	var heartbeat_path: String = match_session.supervisor_heartbeat_path
 	if heartbeat_path.is_empty():
 		return false
-	var last_heartbeat := FileAccess.get_modified_time(heartbeat_path)
-	return last_heartbeat <= 0 or Time.get_unix_time_from_system() - last_heartbeat >= MatchSessionScript.SUPERVISOR_HEARTBEAT_TIMEOUT_SECONDS
+	var timeout_seconds := MatchSessionScript.SUPERVISOR_HEARTBEAT_TIMEOUT_SECONDS
+	if _is_fresh_heartbeat(FileAccess.get_modified_time(heartbeat_path), timeout_seconds):
+		return false
+	# The lobby restarts during server updates and the replacement supervisor
+	# writes its own heartbeat file, so accept any fresh supervisor heartbeat
+	# in the shared dedicated-matches directory.
+	return not _any_supervisor_heartbeat_is_fresh(heartbeat_path.get_base_dir(), timeout_seconds)
+
+func _is_fresh_heartbeat(modified_unix: float, timeout_seconds: int) -> bool:
+	if modified_unix <= 0.0:
+		return false
+	return Time.get_unix_time_from_system() - modified_unix < timeout_seconds
+
+func _any_supervisor_heartbeat_is_fresh(directory: String, timeout_seconds: int) -> bool:
+	var dir := DirAccess.open(directory)
+	if dir == null:
+		return false
+	dir.list_dir_begin()
+	var file_name := dir.get_next()
+	while not file_name.is_empty():
+		if not dir.current_is_dir() and file_name.begins_with("supervisor_") and file_name.ends_with(".heartbeat"):
+			if _is_fresh_heartbeat(FileAccess.get_modified_time(directory.path_join(file_name)), timeout_seconds):
+				dir.list_dir_end()
+				return true
+		file_name = dir.get_next()
+	dir.list_dir_end()
+	return false
 
 func _check_ranked_turn_clock() -> void:
 	if not _match_started or _finished_shutdown_pending or match_session == null \
@@ -111,6 +206,11 @@ func _check_ranked_turn_clock() -> void:
 		_ranked_clock_started_msec = 0
 		_ranked_timeout_turn_number = -1
 		_ranked_timeout_deadline_msec = 0
+	if _maintenance_pause_active:
+		# Server-update pause: freeze every player's clock budget.
+		_save_ranked_clock_budget(Time.get_ticks_msec())
+		_ranked_clock_context.clear()
+		return
 	if match_session.is_waiting_for_reconnect():
 		_save_ranked_clock_budget(Time.get_ticks_msec())
 		_ranked_clock_context.clear()
@@ -680,6 +780,10 @@ func _shutdown_if_match_was_abandoned() -> void:
 		return
 	if _finished_shutdown_pending:
 		return
+	if _maintenance_pause_active:
+		# Reconnect and initial-join deadlines are frozen while the server
+		# updates; they are re-armed when the pause lifts.
+		return
 	var now_unix := int(Time.get_unix_time_from_system())
 	if match_session.has_reconnect_timed_out(now_unix):
 		_shutdown_abandoned_match("Reconnect window expired.")
@@ -709,12 +813,25 @@ func _shutdown_abandoned_match(reason: String) -> void:
 	shutdown_timer.timeout.connect(_finish_runtime_shutdown)
 
 func _finish_runtime_shutdown() -> void:
+	# The match runtime owns its launch config for its whole lifetime (the
+	# supervisor and the adoption scan rely on it), so clean it up here. The
+	# supervisor's own close path removes the same files harmlessly.
+	if match_session != null:
+		_cleanup_runtime_files(str(match_session.launch_config_path), str(match_session.status_file_path))
 	if exit_tree_on_shutdown:
 		var tree := get_tree()
 		if tree != null:
 			tree.quit()
 		return
 	queue_free()
+
+func _cleanup_runtime_files(config_path: String, status_path: String) -> void:
+	for path in [config_path.strip_edges(), status_path.strip_edges()]:
+		if path.is_empty():
+			continue
+		for suffix in ["", ".tmp", ".bak"]:
+			if FileAccess.file_exists(path + suffix):
+				DirAccess.remove_absolute(path + suffix)
 
 func _record_match_result(winner: Player, loser: Player) -> Dictionary:
 	if match_session == null or game_manager == null:
@@ -799,6 +916,8 @@ func _write_status_file(status_override: String = "", reason: String = "") -> vo
 		"reconnect_deadline_unix": int(match_session.reconnect_deadline_unix),
 		"reinforcement_phase": _reinforcement_phase_active,
 		"series": match_session.get_series_snapshot(),
+		"process_id": OS.get_process_id(),
+		"maintenance_paused": _maintenance_pause_active,
 	}
 	var clean_reason := reason.strip_edges()
 	if not clean_reason.is_empty():
