@@ -158,17 +158,46 @@ try {
     }
 
     Write-Log "Updating from '$current' to '$latest'"
-    Stop-Process -Name OtherGodsServer -Force -ErrorAction SilentlyContinue
-    Stop-Process -Name OtherGodsServer_console -Force -ErrorAction SilentlyContinue
-    Stop-Process -Name ClaudeOtherGodsServer -Force -ErrorAction SilentlyContinue
-    Stop-Process -Name ClaudeOtherGodsServer_console -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
+
+    # Stage the full download and extraction while the current lobby keeps
+    # serving players. The process is only stopped for the final file swap,
+    # so downtime is the copy + restart instead of the whole download.
+    $stagingDir = Join-Path $Root ("update_staging_" + [guid]::NewGuid().ToString("N"))
+    $stagingZip = Join-Path $stagingDir "OtherGodsServer-windows.zip"
+    $stagingExtract = Join-Path $stagingDir "expanded"
     Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue
+    try {
+        $null = New-Item -ItemType Directory -Path $stagingExtract -Force
 
-    $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $Zip -UseBasicParsing
+        $ProgressPreference = 'SilentlyContinue'
+        Write-Log "Update: downloading $latest while the current server keeps running."
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $stagingZip -UseBasicParsing
+        $downloadedMB = [math]::Round((Get-Item -LiteralPath $stagingZip).Length / 1MB)
+        Write-Log "Update: download complete (${downloadedMB} MB)."
 
-    Expand-Archive -LiteralPath $Zip -DestinationPath $Root -Force
+        Expand-Archive -LiteralPath $stagingZip -DestinationPath $stagingExtract -Force
+        Write-Log "Update: release staged; stopping server for the file swap."
+
+        Stop-Process -Name OtherGodsServer -Force -ErrorAction SilentlyContinue
+        Stop-Process -Name OtherGodsServer_console -Force -ErrorAction SilentlyContinue
+        Stop-Process -Name ClaudeOtherGodsServer -Force -ErrorAction SilentlyContinue
+        Stop-Process -Name ClaudeOtherGodsServer_console -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+
+        $copyAttempts = 3
+        for ($attempt = 1; $attempt -le $copyAttempts; $attempt++) {
+            try {
+                Copy-Item -Path (Join-Path $stagingExtract '*') -Destination $Root -Recurse -Force
+                break
+            } catch {
+                if ($attempt -eq $copyAttempts) { throw }
+                Write-Log "Update: staged files still locked, retrying in 2s (attempt $attempt of $copyAttempts)."
+                Start-Sleep -Seconds 2
+            }
+        }
+    } finally {
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
     if ((Test-Path -LiteralPath $LegacyExe) -and -not (Test-Path -LiteralPath $PreferredExe)) {
         Move-Item -LiteralPath $LegacyExe -Destination $PreferredExe -Force
     }
@@ -189,8 +218,12 @@ try {
     if ((Test-Path -LiteralPath $LegacyPck) -and (Test-Path -LiteralPath (Join-Path $Root "OtherGodsServer.pck"))) {
         Remove-Item -LiteralPath $LegacyPck -Force -ErrorAction SilentlyContinue
     }
-    Ensure-ServerRunning
+    # Record the installed version before waiting on the restart: a slow or
+    # failed server start must not make the next updater run re-download the
+    # whole release archive. The startup watchdog keeps retrying the restart.
     Set-Content -LiteralPath $VersionFile -Value $latest -NoNewline
+    Write-Log "Update: installed $latest; restarting."
+    Ensure-ServerRunning
     Write-Log "Updated to $latest and restarted."
 } catch {
     Write-Log "ERROR: $($_.Exception.Message)"

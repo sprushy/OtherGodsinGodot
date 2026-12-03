@@ -58,7 +58,7 @@ func _boot_lobby_runtime(launch_args: Dictionary) -> void:
 	lobby_server.use_dedicated_match_processes = true
 	lobby_server.allow_in_process_match_fallback = false
 	lobby_server.server_bot_self_play_limit = lobby_server_script.get_dedicated_bot_self_play_limit(launch_args)
-	var public_lobby := not configured_default_host.is_empty() and launch_args.get("lobby_host", "") == configured_default_host
+	var public_lobby: bool = not configured_default_host.is_empty() and str(launch_args.get("lobby_host", "")) == configured_default_host
 	lobby_server.start_ranked_season_two = OS.has_feature("dedicated_server") \
 		and (launch_args.get("ranked_season", "") == "2" or public_lobby)
 	lobby_server.use_default_multiplayer = true

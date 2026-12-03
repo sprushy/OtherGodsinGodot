@@ -1393,7 +1393,7 @@ func _populate_cost_text_row(
 			row.add_child(_make_field_cost_icon(MANA_ORB_TEXTURE, icon_size))
 		elif part.ends_with("S") and part.trim_suffix("S").is_valid_int():
 			row.add_child(_make_field_badge_label(part.trim_suffix("S"), font_size, font_color))
-			row.add_child(_make_field_cost_icon(BaseCard.SACRIFICE_COST_ICON_TEXTURE, icon_size))
+			row.add_child(_make_field_cost_icon(BaseCard.get_sacrifice_cost_icon_texture(), icon_size))
 		else:
 			row.add_child(_make_field_badge_label(part, font_size, font_color))
 

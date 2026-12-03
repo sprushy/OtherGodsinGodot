@@ -174,6 +174,14 @@ try {
     Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $releaseRoot 'network.json'))) 'Release defaults must not overwrite installed network.json during extraction.'
     Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $releaseRoot 'Caddyfile'))) 'Release defaults must not overwrite an installed Caddyfile during extraction.'
 
+    $updaterContent = Get-Content -LiteralPath (Join-Path $runtimeSource 'update_server.ps1') -Raw
+    $stagingDownloadIndex = $updaterContent.IndexOf('Invoke-WebRequest -Uri $asset.browser_download_url')
+    $stopServerIndex = $updaterContent.IndexOf('Stop-Process -Name OtherGodsServer')
+    Assert-Condition ($stagingDownloadIndex -ge 0 -and $stopServerIndex -ge 0 -and $stagingDownloadIndex -lt $stopServerIndex) 'The updater must finish staging the release download before it stops the running server.'
+    $versionWriteIndex = $updaterContent.IndexOf('Set-Content -LiteralPath $VersionFile')
+    $restartWaitIndex = $updaterContent.LastIndexOf('Ensure-ServerRunning')
+    Assert-Condition ($versionWriteIndex -ge 0 -and $restartWaitIndex -ge 0 -and $versionWriteIndex -lt $restartWaitIndex) 'The updater must record the installed version before waiting on the server restart, so a slow start cannot trigger a full re-download.'
+
     $archivePath = Join-Path $testRoot 'OtherGodsServer-windows.zip'
     Compress-Archive -Path (Join-Path $releaseRoot '*') -DestinationPath $archivePath
     # This is the extraction behavior used by the already-deployed updater.

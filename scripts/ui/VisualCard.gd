@@ -354,7 +354,7 @@ func _make_cost_node(cost_text: String, display_mana_cost: int) -> Control:
 	for part in card_data.get_cost_shorthand_parts(0):
 		if part.ends_with("S"):
 			cost_row.add_child(_make_cost_number_label(part.trim_suffix("S")))
-			cost_row.add_child(_make_cost_icon(BaseCard.SACRIFICE_COST_ICON_TEXTURE, _COST_ICON_SIZE))
+			cost_row.add_child(_make_cost_icon(BaseCard.get_sacrifice_cost_icon_texture(), _COST_ICON_SIZE))
 		else:
 			cost_row.add_child(_make_cost_number_label(part))
 	if cost_row.get_child_count() == 0:

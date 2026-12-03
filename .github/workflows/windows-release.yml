@@ -78,6 +78,11 @@ jobs:
           use-dotnet: false
           include-templates: true
 
+      - name: Test project scripts parse
+        run: |
+          godot --headless --path . --editor --import
+          godot --headless --path . --script scripts/tests/script_parse_sweep_test.gd
+
       - name: Export Windows build
         run: |
           mkdir -p .exports/windows .exports/server dist
@@ -129,6 +134,7 @@ jobs:
 
       - name: Package release zips
         run: |
+          set -euo pipefail
           cd .exports/windows
           zip -9 -r ../../dist/OtherGods-windows.zip *
           cd ../server
@@ -136,6 +142,15 @@ jobs:
           cd ../..
           sha256sum dist/OtherGods-windows.zip > dist/OtherGods-windows.zip.sha256
           sha256sum dist/OtherGodsServer-windows.zip > dist/OtherGodsServer-windows.zip.sha256
+          # The dedicated-server export excludes presentation assets; if this
+          # zip grows past the budget, client art/FX/audio leaked back into
+          # the "Windows Dedicated Server" preset's export filters.
+          server_zip_bytes=$(stat -c %s dist/OtherGodsServer-windows.zip)
+          server_zip_budget_bytes=419430400
+          if [ "$server_zip_bytes" -gt "$server_zip_budget_bytes" ]; then
+            echo "::error::OtherGodsServer-windows.zip is ${server_zip_bytes} bytes (budget ${server_zip_budget_bytes}). Check the exclude_filter on the Windows Dedicated Server preset in export_presets.cfg."
+            exit 1
+          fi
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4

@@ -1837,7 +1837,7 @@ func _make_collection_cost_badge(card: Card) -> PanelContainer:
 	for part in cost_parts:
 		if part.ends_with("S"):
 			row.add_child(_make_collection_cost_label(part.trim_suffix("S")))
-			row.add_child(_make_collection_cost_icon(BaseCard.SACRIFICE_COST_ICON_TEXTURE, 14.0))
+			row.add_child(_make_collection_cost_icon(BaseCard.get_sacrifice_cost_icon_texture(), 14.0))
 		else:
 			row.add_child(_make_collection_cost_label(part))
 	return badge

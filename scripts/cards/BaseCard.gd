@@ -3,7 +3,17 @@ extends Card
 class_name BaseCard
 
 const SACRIFICE_COST_ICON_PATH := "res://images/ui/cursors/BloodySacrificeCursor.png"
-const SACRIFICE_COST_ICON_TEXTURE := preload(SACRIFICE_COST_ICON_PATH)
+
+# The dedicated-server export excludes UI textures, and gameplay scripts must
+# not force them into the pack with a compile-time preload. The texture is
+# loaded on first use by the client UI only; the server never renders it.
+static var _sacrifice_cost_icon_texture: Texture2D = null
+
+
+static func get_sacrifice_cost_icon_texture() -> Texture2D:
+	if _sacrifice_cost_icon_texture == null:
+		_sacrifice_cost_icon_texture = load(SACRIFICE_COST_ICON_PATH) as Texture2D
+	return _sacrifice_cost_icon_texture
 
 var uid: String = ""
 
