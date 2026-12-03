@@ -47,6 +47,10 @@ const ECON_MANA_VALUE := 1000
 # Stats dictionaries can carry projected combat guards as well as stat deltas.
 # The key is internal to bot forecasting and never reaches the engine.
 const PROJECTED_DESTRUCTION_GUARDS_KEY := "_projected_destruction_guards"
+const BOARD_WIPE_SPELL_KEYS := [
+	"FiresOfJudgment", "Earthquake", "Famine", "OccultSingularity",
+	"FalloftheMighty", "BaneOfTheSvartalfar",
+]
 # Wipes the bot casts in its own main phase, so Mummu can shelve every own
 # doomed card worth more banked than destroyed before the sweep resolves
 # (Bane of the Svartalfar petrifies instead of destroying and is excluded).
@@ -597,7 +601,8 @@ func _choose_upkeep_option(zone: Zone) -> Dictionary:
 	# The upkeep draw is playable this turn, so digging credits the deck's
 	# remaining answers priced against the current board — not just average
 	# card quality.
-	var dig_gain := _expected_deck_dig_gain(draw_budget, _forecast_incoming_follower_loss())
+	var danger := _forecast_incoming_follower_loss()
+	var dig_gain := _expected_deck_dig_gain(draw_budget, danger)
 	var mana_option := mana_score + CardStrategy.mana_gain_value(self, mana_gain)
 	var draw_option := draw_score + int(float(draw_card_value) * draw_need) + dig_gain
 	var draw_combat := {}
@@ -635,10 +640,12 @@ func _choose_upkeep_option(zone: Zone) -> Dictionary:
 		# The bonus mana unlocks the only hand summon; a random draw cannot
 		# fund it, so the income wins without a card comparison.
 		return {"choice": "mana"}
-	# Aphrodite's upkeep income only matters for the Violent Delights line: when
-	# the enslave line already fits the draw budget, keep drawing; when a real
-	# line needs the bonus mana, weigh it against the draw option; when no line
-	# exists, her unusable activation must not inflate the mana preference.
+	# A wipe can justify the extra mana even when it is the only card in hand.
+	if _upkeep_mana_enables_board_wipe(draw_budget, mana_budget, danger):
+		return {"choice": "mana"}
+	# Draw when Violent Delights already fits the draw budget. If it needs
+	# bonus mana, compare the enslavement line with drawing. An unavailable
+	# activation should add no value to the mana choice.
 	var aphrodite_overrides_economy := false
 	if _find_player_god() is AphroditeAreia and mana_budget > draw_budget:
 		if bool(mana_combat.get("violent_delights", false)):
@@ -667,6 +674,27 @@ func _choose_upkeep_option(zone: Zone) -> Dictionary:
 					if (not card.targets or target != null) and CardStrategy.effect_score(self, card, target) > ECON_CARD_VALUE:
 						return {"choice": "mana"}
 	return {"choice": "draw"}
+
+func _upkeep_mana_enables_board_wipe(draw_budget: int, mana_budget: int, danger: int) -> bool:
+	if mana_budget <= draw_budget or game_manager.spells_must_be_prepared():
+		return false
+	for card in bot_player.hand_zone.cards:
+		if not card is SpellCard or CardStrategy.key(card) not in BOARD_WIPE_SPELL_KEYS \
+				or card.discard_cost > 0 or card.sacrifice_cost > 0:
+			continue
+		var cost := _get_play_cost(card, false)
+		if cost <= draw_budget or cost > mana_budget \
+				or not game_manager.get_turn_destruction_ward_activation_block_reason(card).is_empty():
+			continue
+		var removed := CardStrategy.removal_targets(self, card)
+		var mana_left := mana_budget - cost
+		if removed.is_empty() or (card is Famine and not _should_cast_famine(removed, danger, mana_left)):
+			continue
+		var score := CardStrategy.effect_score(self, card)
+		score += _follower_safety_gain(danger, {"removed": removed}, mana_left)
+		if score > ECON_CARD_VALUE:
+			return true
+	return false
 
 func _plan_skoll_upkeep(zone: Zone) -> Dictionary:
 	if zone == null:
@@ -12955,10 +12983,8 @@ func _opponent_has_known_board_wipe(projected_card: Card = null, projected_zone:
 		return false
 	for zone in opponent.frontline_zones + opponent.reserve_zones:
 		for card in zone.cards:
-			if not CardStrategy.visible(self, card) or not card.is_prepared or CardStrategy.key(card) not in [
-				"FiresOfJudgment", "Earthquake", "Famine",
-				"OccultSingularity", "FalloftheMighty", "BaneOfTheSvartalfar",
-			]:
+			if not CardStrategy.visible(self, card) or not card.is_prepared \
+					or CardStrategy.key(card) not in BOARD_WIPE_SPELL_KEYS:
 				continue
 			if opponent.mana >= game_manager.get_prepared_card_activation_mana_cost(opponent, card):
 				for target in CardStrategy.wipe_cards(self, card):
@@ -12967,10 +12993,7 @@ func _opponent_has_known_board_wipe(projected_card: Card = null, projected_zone:
 				if _known_wipe_hits_projected_card(card, projected_card, projected_zone):
 					return true
 	for card in opponent.hand_zone.cards:
-		if not CardStrategy.visible(self, card) or CardStrategy.key(card) not in [
-			"FiresOfJudgment", "Earthquake", "Famine", "OccultSingularity",
-			"FalloftheMighty", "BaneOfTheSvartalfar",
-		]:
+		if not CardStrategy.visible(self, card) or CardStrategy.key(card) not in BOARD_WIPE_SPELL_KEYS:
 			continue
 		if opponent.mana < game_manager.get_card_play_mana_cost(opponent, card, false):
 			continue
