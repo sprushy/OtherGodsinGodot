@@ -226,10 +226,10 @@ func _configure_ranked_season() -> void:
 		var cutover := Time.get_unix_time_from_system()
 		_refresh_ranked_bot_deck_pool()
 		season = RankedSeasonRolloverScript.build(_bot_pool(1), _bot_pool(3), cutover)
-		if season.is_empty() or not JsonStoreScript.save_json(path, season, "RankedSeasonRollover", true):
+		if season.is_empty() or not RankedSeasonRolloverScript.save(path, season):
 			push_error("LobbyServer: Season 2 could not be committed. Season 1 standings remain active.")
 			return
-	var rosters: Dictionary = season.get("rosters", {})
+	var rosters := RankedSeasonRolloverScript.load_rosters(path, season)
 	var cutover := float(season.get("cutover_unix", 0))
 	if cutover <= 0.0 or not rosters.has("1") or not rosters.has("3"):
 		if not season.is_empty() or FileAccess.file_exists(path) or FileAccess.file_exists(path + ".bak"):
@@ -5860,6 +5860,7 @@ func _do_broadcast_room_lists() -> void:
 		_send_to_peer(int(peer_id), LobbyProtocolScript.ROOM_LIST, {
 			"rooms": _build_room_list(session_id),
 			"server_version": _get_server_version(),
+			"ranked_season": 2 if _ranked_season_cutover_unix > 0.0 else 1,
 			"punch_reflector_port": _punch_reflector_port,
 		})
 	room_list_updated.emit(_build_room_list(local_session_id))
@@ -5869,6 +5870,7 @@ func _send_room_list_to_peer(peer_id: int) -> void:
 	_send_to_peer(peer_id, LobbyProtocolScript.ROOM_LIST, {
 		"rooms": _build_room_list(session_id),
 		"server_version": _get_server_version(),
+		"ranked_season": 2 if _ranked_season_cutover_unix > 0.0 else 1,
 		"punch_reflector_port": _punch_reflector_port,
 	})
 

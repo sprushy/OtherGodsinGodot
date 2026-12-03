@@ -2,7 +2,9 @@ extends RefCounted
 
 const Progression = preload("res://scripts/server/RankedProgression.gd")
 const BotPool = preload("res://scripts/server/RankedBotDeckPool.gd")
+const JsonStore = preload("res://scripts/server/JsonStore.gd")
 const STORE_FILE := "ranked_season_2.json"
+const ROSTER_DIRECTORY := "ranked_season_2_rosters"
 const TOP_PER_GOD := 4
 const RATIO_MIN_GAMES := 20
 const RATIO_QUALIFIER := 0
@@ -49,9 +51,6 @@ static func build(bo1: BotPool, bo3: BotPool, cutover_unix: float) -> Dictionary
 		var key: String = best["key"]
 		selected[key] = maxi(int(selected.get(key, RATIO_QUALIFIER)), BEST_RATIO_QUALIFIER)
 
-	var names := _assign_names(selected, decks)
-	if names.size() != selected.size():
-		return {}
 	var ordered_keys := selected.keys()
 	ordered_keys.sort_custom(func(a: String, b: String) -> bool:
 		if selected[a] != selected[b]:
@@ -60,11 +59,47 @@ static func build(bo1: BotPool, bo3: BotPool, cutover_unix: float) -> Dictionary
 			return _higher_rank(best_ranks[a], best_ranks[b])
 		return best_ranks.has(a) if best_ranks.has(a) != best_ranks.has(b) else a < b
 	)
+	var names := _assign_names(ordered_keys, decks)
 	var rosters := {}
 	for format in FORMATS:
 		rosters[format] = _make_roster(
-			bo3 if format == "3" else bo1, candidates[format], decks, ordered_keys, names)
+			bo3 if format == "3" else bo1, candidates[format], decks, ordered_keys, selected, names)
 	return {"cutover_unix": cutover_unix, "rosters": rosters}
+
+static func save(path: String, season: Dictionary) -> bool:
+	var index := {}
+	for format in FORMATS:
+		var roster: Dictionary = season["rosters"][format]
+		index[format] = roster.keys()
+		for god: String in roster:
+			if not JsonStore.save_json(_roster_path(path, format, god), roster[god], "RankedSeasonRollover", true):
+				return false
+	# Commit only after every roster is on disk. A failed write leaves the
+	# previous season running and the next startup can retry these shards.
+	return JsonStore.save_json(path, {
+		"cutover_unix": season["cutover_unix"], "roster_index": index,
+	}, "RankedSeasonRollover", true)
+
+static func load_rosters(path: String, season: Dictionary) -> Dictionary:
+	if season.has("rosters"):
+		return season["rosters"]
+	var index: Dictionary = season.get("roster_index", {})
+	var rosters := {}
+	for format in FORMATS:
+		if not index.has(format):
+			return {}
+		var roster := {}
+		for god: String in index[format]:
+			var data := JsonStore.load_dictionary(_roster_path(path, format, god), {}, "RankedSeasonRollover")
+			if data.is_empty():
+				return {}
+			roster[god] = data
+		rosters[format] = roster
+	return rosters
+
+static func _roster_path(path: String, format: String, god: String) -> String:
+	var directory := path.get_base_dir().path_join(ROSTER_DIRECTORY).path_join(format)
+	return directory.path_join(god.sha256_text() + ".json")
 
 static func _index_candidates(pool: BotPool) -> Dictionary:
 	var indexed := {}
@@ -107,20 +142,24 @@ static func _better_ratio(a: Dictionary, b: Dictionary) -> bool:
 	var difference := _ratio_difference(a["deck"], b["deck"])
 	return difference > 0 if difference != 0 else _higher_rank(a, b)
 
-static func _assign_names(selected: Dictionary, decks: Dictionary) -> Dictionary:
+static func _assign_names(keys: Array, decks: Dictionary) -> Dictionary:
 	var names := {}
 	var used := {}
-	var keys := selected.keys()
-	keys.sort()
+	var reserved_by_god := {}
+	var named_system_keys: Array[String] = []
 	for key: String in keys:
 		var deck: Dictionary = decks[key]
-		var claim := str(deck["deck_name"])
 		if key.begins_with("community|"):
+			var claim := str(deck["deck_name"])
 			names[key] = claim
 			used[claim.to_lower()] = true
-	for key: String in keys:
-		if names.has(key):
 			continue
+		var god := BotPool.display_god_name(deck["god_name"])
+		var count := int(reserved_by_god.get(god, 0))
+		if count < (BotPool.NAME_POOLS.get(god, []) as Array).size():
+			named_system_keys.append(key)
+			reserved_by_god[god] = count + 1
+	for key in named_system_keys:
 		var deck: Dictionary = decks[key]
 		var god := BotPool.display_god_name(deck["god_name"])
 		var claim := str(deck["deck_name"])
@@ -130,7 +169,7 @@ static func _assign_names(selected: Dictionary, decks: Dictionary) -> Dictionary
 				names[key] = canonical
 				used[canonical.to_lower()] = true
 				break
-	for key: String in keys:
+	for key in named_system_keys:
 		if names.has(key):
 			continue
 		var god := BotPool.display_god_name(decks[key]["god_name"])
@@ -140,12 +179,11 @@ static func _assign_names(selected: Dictionary, decks: Dictionary) -> Dictionary
 				names[key] = canonical
 				used[canonical.to_lower()] = true
 				break
-		if not names.has(key):
-			push_error("RankedSeasonRollover: %s has more qualifying decks than available bot names." % god)
-			return {}
 	return names
 
-static func _make_roster(pool: BotPool, candidates: Dictionary, decks: Dictionary, ordered_keys: Array, names: Dictionary) -> Dictionary:
+static func _make_roster(
+	pool: BotPool, candidates: Dictionary, decks: Dictionary, ordered_keys: Array, selected: Dictionary, names: Dictionary
+) -> Dictionary:
 	var roster := {}
 	var holds := {}
 	var used_ids := {}
@@ -159,7 +197,7 @@ static func _make_roster(pool: BotPool, candidates: Dictionary, decks: Dictionar
 			god_pool["quarantined_lists"].append(holds[list_id])
 	var keys := ordered_keys.duplicate()
 	for key: String in candidates:
-		if not names.has(key):
+		if not selected.has(key):
 			keys.append(key)
 	var regular_count_by_god := {}
 	for key: String in keys:
@@ -173,12 +211,13 @@ static func _make_roster(pool: BotPool, candidates: Dictionary, decks: Dictionar
 			deck["list_id"] = list_id
 		used_ids[list_id] = true
 		var held: Dictionary = holds.get(list_id, {})
-		if names.has(key):
+		if selected.has(key):
 			if not held.is_empty():
-				held["season_qualified"] = true
-				held["deck_name"] = names[key]
+				if names.has(key):
+					held["season_qualified"] = true
+					held["deck_name"] = names[key]
 			else:
-				deck["deck_name"] = names[key]
+				deck["deck_name"] = names.get(key, deck["deck_name"])
 				var god_name: String = deck["god_name"]
 				var regular_count := int(regular_count_by_god.get(god_name, 0))
 				if key.begins_with("community|"):

@@ -1231,7 +1231,7 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 	var rollover = preload("res://scripts/server/RankedSeasonRollover.gd")
 	var bo1 := RankedBotDeckPoolScript.new()
 	var bo3 := RankedBotDeckPoolScript.new()
-	for index in range(14):
+	for index in range(25):
 		var id := "test_%d" % index
 		var fixture := _bot_pool_result(id, id, {"Thor": 1, "Variant": index}, "win")
 		fixture["deck_name"] = "Thor: Old name %d" % index
@@ -1253,7 +1253,7 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 			elif index == 9:
 				deck.merge({"wins": 13, "losses": 7, "stars": 1}, true)
 			elif index >= 10:
-				deck.merge({"wins": 5, "losses": 2, "stars": 14 - index}, true)
+				deck.merge({"wins": 5, "losses": 2, "stars": maxi(0, 14 - index)}, true)
 			god_pool["quarantined_lists" if index == 8 else "lists"].append(deck)
 	var community_id := "community_test"
 	var submission := _bot_pool_result(community_id, community_id, {"Thor": 1}, "win")
@@ -1270,6 +1270,16 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 	if plan.is_empty():
 		failures.append("Ranked season did not build a rollover for both formats")
 		return
+	var store_dir := ServerPathsScript.get_server_data_file_path("preflight_season_%d" % OS.get_process_id())
+	var marker_path := store_dir.path_join(rollover.STORE_FILE)
+	if not rollover.save(marker_path, plan):
+		failures.append("Ranked season could not commit its roster snapshot")
+		return
+	var marker := JsonStoreScript.load_dictionary(marker_path)
+	var saved_rosters: Dictionary = rollover.load_rosters(marker_path, marker)
+	if saved_rosters.is_empty():
+		failures.append("Ranked season could not reopen both committed rosters")
+		return
 	var allowed_names: Array = RankedBotDeckPoolScript.NAME_POOLS["Thor"]
 	# Top four in Bo1 are 0–3, top four in Bo3 are 2–5. Add the best
 	# ratio with 21 games, then fill by the 2.5:1 rule. Two qualifiers
@@ -1278,7 +1288,7 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 		"test_10", "test_11", community_id, "unplayed_community"]
 	for format in [1, 3]:
 		var pool := bo1 if format == 1 else bo3
-		pool.start_ranked_season(plan["rosters"][str(format)])
+		pool.start_ranked_season(saved_rosters[str(format)])
 		pool.sync_community_bots(submissions)
 		var god_summary: Dictionary = pool.get_ladder_summary()["gods"][0]
 		var rows: Array = god_summary["lists"]
@@ -1310,9 +1320,24 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 		pool.refresh([])
 		if pool.get_deck_details("test_0") != qualified:
 			failures.append("Bot season replay did not restore its saved starting rank and archived record")
-		pool.refresh([_bot_pool_result("season_2_trial", "test_12", {}, "loss", true)])
+		var more_trials: Array[Dictionary] = [_bot_pool_result("season_2_trial", "test_12", {}, "loss", true)]
+		pool.refresh(more_trials)
 		if pool.get_ladder_summary()["gods"][0]["challenger"].get("list_id") != "test_13":
 			failures.append("The next qualified bot did not take the challenger slot after a trial")
+		var remaining_trials: int = pool._by_god["Thor"]["pending"].size() + 1
+		for trial_index in range(remaining_trials):
+			var challenger: Dictionary = pool.get_ladder_summary()["gods"][0]["challenger"]
+			if challenger.is_empty() or challenger["name"].trim_prefix("Thor: ") not in allowed_names:
+				failures.append("A qualified bot lost its challenger turn or could not reuse an available canonical name")
+				break
+			more_trials.append(_bot_pool_result("season_trial_%d" % trial_index, challenger["list_id"], {}, "loss", true))
+			pool.refresh(more_trials)
+		var shard_dir := store_dir.path_join(rollover.ROSTER_DIRECTORY).path_join(str(format))
+		DirAccess.remove_absolute(shard_dir.path_join("Thor".sha256_text() + ".json"))
+		DirAccess.remove_absolute(shard_dir)
+	DirAccess.remove_absolute(store_dir.path_join(rollover.ROSTER_DIRECTORY))
+	DirAccess.remove_absolute(marker_path)
+	DirAccess.remove_absolute(store_dir)
 
 func _check_rank_badges(failures: PackedStringArray) -> void:
 	var ranks := ["Iron III", "Bronze V", "Silver V", "Gold V", "Diamond V", "Ascendant V", "Divine"]

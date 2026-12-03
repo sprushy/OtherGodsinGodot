@@ -206,6 +206,9 @@ func start_ranked_season(roster: Dictionary) -> void:
 	_fixed_season_roster = true
 	_by_god = roster.duplicate(true)
 	for pool: Dictionary in _by_god.values():
+		for list: Dictionary in pool["lists"]:
+			if not bool(list.get("is_community_bot", false)):
+				_ensure_season_name(pool, list)
 		_start_next_season_trial(pool)
 	_season_start = _by_god.duplicate(true)
 	_replayed_match_count = 0
@@ -277,6 +280,26 @@ func _apply_season_result(result: Dictionary, list_id: String) -> void:
 func _start_next_season_trial(pool: Dictionary) -> void:
 	if pool["challenger"].is_empty() and not pool["pending"].is_empty():
 		_start_trial(pool, pool["pending"].pop_front())
+
+func _ensure_season_name(pool: Dictionary, deck: Dictionary) -> void:
+	var god := display_god_name(deck["god_name"])
+	var used := {}
+	for other: Dictionary in pool["lists"]:
+		if other["list_id"] != deck["list_id"]:
+			used[str(other["deck_name"]).to_lower()] = true
+	for held: Dictionary in pool["quarantined_lists"]:
+		if bool(held.get("season_qualified", false)):
+			used[str(held["deck_name"]).to_lower()] = true
+	var available: Array[String] = []
+	for epithet: String in NAME_POOLS.get(god, []):
+		var canonical := "%s: %s" % [god, epithet]
+		if used.has(canonical.to_lower()):
+			continue
+		if deck["deck_name"] == canonical:
+			return
+		available.append(canonical)
+	if not available.is_empty():
+		deck["deck_name"] = available.front()
 
 func _ensure_unique_deck_names() -> void:
 	var decks: Array[Dictionary] = []
@@ -1530,7 +1553,9 @@ func _apply_result(result: Dictionary) -> void:
 
 func _start_trial(pool: Dictionary, challenger: Dictionary) -> void:
 	var lists: Array = pool["lists"]
-	if not _fixed_season_roster:
+	if _fixed_season_roster:
+		_ensure_season_name(pool, challenger)
+	else:
 		_name_list(challenger, lists)
 	var weakest: Dictionary = {}
 	# Challenge the lowest-ranked incumbent of this god.

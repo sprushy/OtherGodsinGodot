@@ -2490,6 +2490,7 @@ func _connect_open_multiplayer_screen() -> void:
 		var completion := _pending_background_lobby_auth_completion
 		_pending_background_lobby_auth_completion = Callable()
 		completion.call()
+	_maybe_show_ranked_season_welcome()
 	_request_recent_match_activity()
 	if is_instance_valid(_recent_activity_timer):
 		_recent_activity_timer.start()
@@ -2498,11 +2499,12 @@ func _connect_open_multiplayer_screen() -> void:
 		_background_lobby_auth_error = ""
 		_show_auth_recovery_prompt(auth_message)
 		return
+	if _has_active_lobby_connection():
+		_maybe_request_profile_summary()
 	if not _current_room_snapshot.is_empty():
 		_apply_room_snapshot(_current_room_snapshot)
 		return
 	if _has_active_lobby_connection():
-		_maybe_request_profile_summary()
 		_queue_room_list_refresh()
 		return
 	_connect_from_lobby_screen("Connecting to lobby...")
