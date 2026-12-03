@@ -97,6 +97,16 @@ func is_registration_open() -> bool:
 			and int(Time.get_unix_time_from_system()) < registration_closes_unix
 
 
+func is_publicly_active() -> bool:
+	if status in [STATUS_REGISTRATION, STATUS_LIVE, STATUS_PAUSED]:
+		return true
+	# A seeded bracket can also be an unpublished draft. Keep a tournament
+	# visible between public registration and the start of the bracket.
+	return status == STATUS_SEEDED and admin_log.any(func(entry: Dictionary) -> bool:
+		return entry.get("action") == "open_registration"
+	)
+
+
 func can_accept_entrants() -> bool:
 	return can_edit_roster() and entrants.size() < size
 

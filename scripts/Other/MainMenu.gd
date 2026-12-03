@@ -199,7 +199,7 @@ var _quarantined_bots_button: Button
 var _host_bot_match_button: Button
 var _host_tournament_bot_match_button: Button
 var _tournament_bot_hosting_status: Label
-var _host_bo3_bot_matches_button: Button
+var _host_bo1_bot_matches_button: Button
 var _host_top_50_bot_matches_button: Button
 var _host_below_top_50_bot_matches_button: Button
 var _host_another_bot_match_button: Button
@@ -230,9 +230,9 @@ var _bot_match_hosting_enabled := false
 var _tournament_bot_hosting := false
 var _top_50_bot_hosting := false
 var _below_top_50_bot_hosting := false
-# True while volunteer bot-match hosting runs best-of-three series with bot
-# sidedecking instead of single games.
-var _bo3_bot_hosting := false
+# True while volunteer bot-match hosting runs best-of-one single games instead
+# of the default best-of-three series with bot sidedecking.
+var _bo1_bot_hosting := false
 # True while debug god-specific hosting continuously runs matches featuring
 # _god_bot_hosting_name.
 var _god_bot_hosting := false
@@ -2358,6 +2358,8 @@ func _fit_tournament_screen() -> void:
 	tournament_container.size = size
 
 func _on_tournaments_pressed() -> void:
+	if not tournaments_button.visible:
+		return
 	_hide_multiplayer_deck_popup()
 	multiplayer_container.hide()
 	tournament_container.show()
@@ -2377,7 +2379,14 @@ func _on_tournament_back_pressed() -> void:
 	_fit_main_menu_container_to_contents()
 	_refresh_server_version_overlay_visibility()
 	_refresh_audio_mute_buttons()
-	tournaments_button.grab_focus()
+	if tournaments_button.visible:
+		tournaments_button.grab_focus()
+	else:
+		arena_deck_builder_button.grab_focus()
+
+func _update_tournaments_button() -> void:
+	tournaments_button.visible = _has_active_lobby_connection() \
+		and (lobby_client.can_run_tournaments or lobby_client.has_active_tournament)
 
 func _refresh_tournament_screen() -> void:
 	if _has_active_lobby_connection():
@@ -3416,10 +3425,10 @@ func _build_seek_tabs() -> void:
 	_host_bot_match_button.text = "Host Bot Matches"
 	_host_bot_match_button.pressed.connect(_on_host_bot_match_pressed)
 	seek_row_top.add_child(_host_bot_match_button)
-	_host_bo3_bot_matches_button = Button.new()
-	_host_bo3_bot_matches_button.text = "Host Bo3 Bot Matches"
-	_host_bo3_bot_matches_button.pressed.connect(_on_host_bo3_bot_matches_pressed)
-	seek_row_top.add_child(_host_bo3_bot_matches_button)
+	_host_bo1_bot_matches_button = Button.new()
+	_host_bo1_bot_matches_button.text = "Host Bo1 Bot Matches"
+	_host_bo1_bot_matches_button.pressed.connect(_on_host_bo1_bot_matches_pressed)
+	seek_row_top.add_child(_host_bo1_bot_matches_button)
 	_host_top_50_bot_matches_button = Button.new()
 	_host_top_50_bot_matches_button.text = "Host Top 50 Bot Matches"
 	_host_top_50_bot_matches_button.pressed.connect(_on_host_bot_match_pressed.bind(true))
@@ -3673,7 +3682,7 @@ func _configure_bot_match_hosting(top_50: bool, tournament_only: bool, single_sl
 	_tournament_bot_hosting = tournament_only
 	_top_50_bot_hosting = top_50
 	_below_top_50_bot_hosting = false
-	_bo3_bot_hosting = false
+	_bo1_bot_hosting = false
 	_god_bot_hosting = false
 	_new_bot_batch_hosting = false
 
@@ -3688,7 +3697,7 @@ func _on_host_below_top_50_bot_matches_pressed() -> void:
 	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = true
-	_bo3_bot_hosting = false
+	_bo1_bot_hosting = false
 	_god_bot_hosting = false
 	_new_bot_batch_hosting = false
 	_request_continuous_bot_match()
@@ -3704,14 +3713,14 @@ func _on_host_new_bot_batch_pressed() -> void:
 	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
-	_bo3_bot_hosting = false
+	_bo1_bot_hosting = false
 	_god_bot_hosting = false
 	_new_bot_batch_hosting = true
 	status_label.text = "Hosting matches for new rubric bots..."
 	_request_continuous_bot_match()
 
-func _on_host_bo3_bot_matches_pressed() -> void:
-	if _bot_match_hosting_enabled and _bo3_bot_hosting:
+func _on_host_bo1_bot_matches_pressed() -> void:
+	if _bot_match_hosting_enabled and _bo1_bot_hosting:
 		_on_stop_hosting_bot_matches_pressed()
 		return
 	_bot_match_hosting_enabled = true
@@ -3719,7 +3728,7 @@ func _on_host_bo3_bot_matches_pressed() -> void:
 	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
-	_bo3_bot_hosting = true
+	_bo1_bot_hosting = true
 	_god_bot_hosting = false
 	_new_bot_batch_hosting = false
 	_request_continuous_bot_match()
@@ -3811,7 +3820,7 @@ func _request_local_bot_match(continuous: bool, bot_id: String = "", god_name: S
 		lobby_client.bot_work_assignment_received.connect(_on_local_bot_work_assigned)
 	if not lobby_client.bot_work_result_received.is_connected(_on_local_bot_work_result):
 		lobby_client.bot_work_result_received.connect(_on_local_bot_work_result)
-	var best_of := 3 if _bo3_bot_hosting else 1
+	var best_of := 1 if _bo1_bot_hosting else 3
 	_pending_local_bot_match_requests.append({"continuous": continuous, "best_of": best_of, "bot_id": bot_id})
 	_update_host_bot_match_button()
 	if god_name.is_empty():
@@ -3971,7 +3980,7 @@ func _start_selected_god_bot_match() -> void:
 	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
-	_bo3_bot_hosting = false
+	_bo1_bot_hosting = false
 	_god_bot_hosting = true
 	_new_bot_batch_hosting = false
 	_request_continuous_bot_match()
@@ -3979,11 +3988,11 @@ func _start_selected_god_bot_match() -> void:
 func _update_host_bot_match_button() -> void:
 	var signed_in := lobby_client != null and lobby_client.is_authenticated()
 	var regular_hosting := _bot_match_hosting_enabled and not _default_bot_hosting \
-		and not _top_50_bot_hosting and not _below_top_50_bot_hosting and not _bo3_bot_hosting \
+		and not _top_50_bot_hosting and not _below_top_50_bot_hosting and not _bo1_bot_hosting \
 		and not _god_bot_hosting and not _new_bot_batch_hosting and not _tournament_bot_hosting
 	var top_50_hosting := _bot_match_hosting_enabled and _top_50_bot_hosting
 	var below_top_50_hosting := _bot_match_hosting_enabled and _below_top_50_bot_hosting
-	var bo3_hosting := _bot_match_hosting_enabled and _bo3_bot_hosting
+	var bo1_hosting := _bot_match_hosting_enabled and _bo1_bot_hosting
 	var capacity := _get_local_bot_match_capacity()
 	var local_match_count := _get_local_bot_match_count() + _pending_local_bot_match_requests.size()
 	var has_capacity := local_match_count < capacity
@@ -4008,9 +4017,9 @@ func _update_host_bot_match_button() -> void:
 			_tournament_bot_hosting_status.text = "Waiting for a free hosting slot."
 		else:
 			_tournament_bot_hosting_status.text = "Waiting for queued tournament matches."
-	if is_instance_valid(_host_bo3_bot_matches_button):
-		_host_bo3_bot_matches_button.text = "Stop Bo3 Bot Hosting" if bo3_hosting else "Host Bo3 Bot Matches"
-		_host_bo3_bot_matches_button.disabled = not bo3_hosting and capacity <= 0
+	if is_instance_valid(_host_bo1_bot_matches_button):
+		_host_bo1_bot_matches_button.text = "Stop Bo1 Bot Hosting" if bo1_hosting else "Host Bo1 Bot Matches"
+		_host_bo1_bot_matches_button.disabled = not bo1_hosting and capacity <= 0
 	if is_instance_valid(_host_top_50_bot_matches_button):
 		_host_top_50_bot_matches_button.visible = signed_in and lobby_client.can_host_top_50_bot_matches
 		_host_top_50_bot_matches_button.text = "Stop Top 50 Hosting" if top_50_hosting else "Host Top 50 Bot Matches"
@@ -4496,7 +4505,7 @@ func _stop_local_bot_match_worker() -> void:
 	if is_instance_valid(_local_bot_match_lease_timer):
 		_local_bot_match_lease_timer.stop()
 	_pending_local_bot_match_requests.clear()
-	_bo3_bot_hosting = false
+	_bo1_bot_hosting = false
 	for match_id in _local_bot_match_submitting.keys():
 		if lobby_client != null:
 			lobby_client.cancel_bot_work(str(match_id))
@@ -4531,6 +4540,7 @@ func _maybe_start_default_bot_hosting() -> void:
 	_default_bot_hosting = true
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
+	_bo1_bot_hosting = false
 	_god_bot_hosting = false
 	_new_bot_batch_hosting = false
 	_bot_match_hosting_enabled = true
@@ -10122,6 +10132,8 @@ func _bind_lobby_client_signals() -> void:
 		lobby_client.login_succeeded.connect(_on_lobby_login_succeeded)
 	if not lobby_client.reconnect_succeeded.is_connected(_on_lobby_reconnect_succeeded):
 		lobby_client.reconnect_succeeded.connect(_on_lobby_reconnect_succeeded)
+	if not lobby_client.tournament_availability_changed.is_connected(_update_tournaments_button):
+		lobby_client.tournament_availability_changed.connect(_update_tournaments_button)
 	if not lobby_client.room_list_updated.is_connected(_on_lobby_room_list_updated):
 		lobby_client.room_list_updated.connect(_on_lobby_room_list_updated)
 	if not lobby_client.room_snapshot_updated.is_connected(_on_lobby_room_snapshot_updated):
@@ -10271,6 +10283,7 @@ func _release_player_host_port_mapping() -> void:
 	HostReachabilityProbeScript.remove_mapping(port_to_release)
 
 func _on_lobby_login_succeeded(session_id: String, reconnect_token: String, player_name: String) -> void:
+	_update_tournaments_button()
 	_update_quarantined_bots_button()
 	if _startup_autologin_in_progress and not _is_multiplayer_screen_active() and _smoke_config.is_empty():
 		_cancel_lobby_sign_in_watchdog()
@@ -10383,6 +10396,7 @@ func _on_lobby_reconnect_succeeded(
 	room: Dictionary,
 	active_match_info: Dictionary
 ) -> void:
+	_update_tournaments_button()
 	_update_quarantined_bots_button()
 	if _startup_autologin_in_progress and not _is_multiplayer_screen_active() and _smoke_config.is_empty():
 		_cancel_lobby_sign_in_watchdog()
@@ -12095,6 +12109,7 @@ func _on_lobby_connection_failed(message: String) -> void:
 	_fail_smoke_if_enabled("CONNECTION_FAILED:%s" % message)
 
 func _on_lobby_disconnected() -> void:
+	_update_tournaments_button()
 	_update_quarantined_bots_button()
 	_stop_local_bot_match_worker()
 	_observe_room_in_flight = ""
@@ -12138,6 +12153,7 @@ func _is_lobby_auto_reconnecting() -> bool:
 		and lobby_client.is_auto_reconnecting()
 
 func _on_lobby_auto_reconnect_started(attempt: int, max_attempts: int) -> void:
+	_update_tournaments_button()
 	_update_quarantined_bots_button()
 	_write_smoke_trace("lobby_auto_reconnect_started %d/%d" % [attempt, max_attempts])
 	_refresh_ranked_ladder()
@@ -12477,6 +12493,7 @@ func _cleanup_lobby_client() -> void:
 		return
 	var existing_client: LobbyClient = lobby_client
 	lobby_client = null
+	_update_tournaments_button()
 	existing_client.disconnect_from_server()
 	if existing_client.get_parent() != null:
 		existing_client.get_parent().remove_child(existing_client)
@@ -14325,19 +14342,19 @@ func _build_seek_format_controls() -> void:
 	seek_sections.add_child(divider)
 	var unrated_section := _make_seek_section(seek_sections, "Unrated", Color("c4d3e6"))
 
-	var bo1_field := _make_rated_seek_field(1, rated_section)
-	create_seek_button = _create_rated_seek_button(1, bo1_field, _on_create_seek_pressed)
 	var bo3_field := _make_rated_seek_field(3, rated_section)
 	_create_bo3_ranked_seek_button = _create_rated_seek_button(3, bo3_field, _on_create_bo3_ranked_seek_pressed)
+	var bo1_field := _make_rated_seek_field(1, rated_section)
+	create_seek_button = _create_rated_seek_button(1, bo1_field, _on_create_seek_pressed)
 	if is_instance_valid(legacy_bo1_button):
 		legacy_bo1_button.visible = false
 		legacy_bo1_button.queue_free()
 
-	_create_unranked_seek_button = _create_unrated_seek_button(1, unrated_section, _on_create_unranked_seek_pressed)
 	_create_bo3_unranked_seek_button = _create_unrated_seek_button(3, unrated_section, _on_create_bo3_unranked_seek_pressed)
+	_create_unranked_seek_button = _create_unrated_seek_button(1, unrated_section, _on_create_unranked_seek_pressed)
 
-	_add_rank_badge_button(1, bo1_field)
 	_add_rank_badge_button(3, bo3_field)
+	_add_rank_badge_button(1, bo1_field)
 	multiplayer_container.visibility_changed.connect(_on_rank_badge_lobby_visibility_changed)
 
 func _make_seek_section(sections: HBoxContainer, title: String, title_color: Color) -> VBoxContainer:

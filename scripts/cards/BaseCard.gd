@@ -123,6 +123,9 @@ func declares_impact_trigger() -> bool:
 	var plain := ability_text.replace("[b]", "").replace("[/b]", "").to_lower()
 	return "(impact)" in plain or "(universal impact)" in plain
 
+func declares_reveal_trigger() -> bool:
+	return "(reveal)" in ability_text.replace("[b]", "").replace("[/b]", "").to_lower()
+
 static func apply_action_cost_symbols(text: String, card = null) -> String:
 	if text.strip_edges() == "":
 		return text

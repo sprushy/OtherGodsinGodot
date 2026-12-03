@@ -19,6 +19,7 @@ const CAPACITY_LOG_COOLDOWN_SECONDS := 60
 var lobby = null
 var store = null
 var tournaments: Dictionary = {}
+var has_active_tournament := false
 var viewer_peer_ids_by_tournament: Dictionary = {}
 var pending_assignments: Array[String] = []
 var pending_advances: Dictionary = {}
@@ -59,6 +60,7 @@ func restore_from_disk() -> void:
 			_recreate_bot_sessions(tournament)
 			_void_stale_matches(tournament)
 			store.save_tournament(tournament)
+	_refresh_tournament_availability()
 
 
 func is_bot_session_in_use(session_id: String) -> bool:
@@ -252,9 +254,11 @@ func handle_status(peer_id: int, session: Dictionary, payload: Dictionary) -> vo
 	if not message.is_empty():
 		_send_action_result(peer_id, false, message, tournament.id, action)
 		return
-	_store(tournament)
+	_store(tournament, action == "cancel")
 	var success_message := "Tournament %s." % action.replace("_", " ")
-	if action in ["retry_void_matches", "retry_void_bot_matches"]:
+	if action == "cancel":
+		success_message = "Tournament cancelled."
+	elif action in ["retry_void_matches", "retry_void_bot_matches"]:
 		success_message = "Eligible void matches requeued."
 	_send_action_result(peer_id, true, success_message, tournament.id, action)
 	broadcast_snapshot(tournament)
@@ -1495,9 +1499,20 @@ func _duplicate_dictionary(value) -> Dictionary:
 
 # --- Persistence and messaging ----------------------------------------------
 
-func _store(tournament: Tournament) -> void:
+func _store(tournament: Tournament, refresh_rooms: bool = false) -> void:
 	tournaments[tournament.id] = tournament
 	store.save_tournament(tournament)
+	var availability_changed := _refresh_tournament_availability()
+	if lobby != null and (availability_changed or refresh_rooms):
+		lobby._broadcast_room_lists()
+
+
+func _refresh_tournament_availability() -> bool:
+	var was_active := has_active_tournament
+	has_active_tournament = tournaments.values().any(func(tournament: Tournament) -> bool:
+		return tournament.is_publicly_active()
+	)
+	return has_active_tournament != was_active
 
 
 func _close_match_room(tournament: Tournament, bracket_match: Dictionary) -> void:
@@ -1583,6 +1598,7 @@ func _send_tournament_list(peer_id: int, account_id: String) -> void:
 			"tournament_id": tournament.id,
 			"name": tournament.name,
 			"status": tournament.status,
+			"is_active": tournament.is_publicly_active(),
 			"size": tournament.size,
 			"best_of": tournament.best_of,
 			"round": tournament.round,

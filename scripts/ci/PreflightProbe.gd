@@ -126,6 +126,8 @@ func run() -> bool:
 	_check_bot_turn_line_projection(failures)
 	_check_bot_askelladen_combat_lookahead(failures)
 	_check_bot_grindylow_combat_lookahead(failures)
+	_check_bot_manannan_rearms_grindylow(failures)
+	_check_bot_banked_reveal_planning(failures)
 	_check_bot_opponent_turn_lookahead(failures)
 	_check_bot_counterattack_lookahead(failures)
 	_check_bot_equipment_forecast(failures)
@@ -134,6 +136,7 @@ func run() -> bool:
 	_check_bot_tablet_of_life_payoff(failures)
 	_check_bot_conjure_eidolon(failures)
 	_check_bot_removal_opens_attacks(failures)
+	_check_bot_clears_hidden_combat_tricks(failures)
 	_check_bot_paired_removals(failures)
 	_check_bot_summon_and_removal_order(failures)
 	_check_bot_removal_threat_priority(failures)
@@ -3894,6 +3897,110 @@ func _check_bot_grindylow_combat_lookahead(failures: PackedStringArray) -> void:
 	bot.detach()
 
 
+func _check_bot_manannan_rearms_grindylow(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 25
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = 11
+	var god := ManannanMacLir.new()
+	god.card_owner = player
+	player.god_zone.add_card(god)
+	var grindylow := Grindylow.new()
+	grindylow.card_owner = player
+	grindylow.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[0].add_card(grindylow)
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+
+	if bot._plan_auxiliary_god_ability().is_empty():
+		failures.append("Bot ruled out Mists with Grindylow's attack still available")
+	grindylow.spend_attack_creature_action()
+	game.has_resolved_attack_this_turn = true
+	if bot._take_main_phase_action():
+		for _step in range(8):
+			manager.advance_priority()
+	if not grindylow.is_face_down or not grindylow.is_stealth or player.mana != 9:
+		failures.append("Bot did not spend 2 of its 11 mana to bank Drown Below with Mists after Grindylow attacked")
+	bot.detach()
+
+
+func _check_bot_banked_reveal_planning(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 1
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = 11
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+
+	var byggvir := Byggvir.new()
+	var afanc := Afanc.new()
+	var lailoken := Lailoken.new()
+	for card: Card in [byggvir, afanc, lailoken]:
+		card.card_owner = player
+		if bot._estimate_banked_reveal_value(card) != 0:
+			failures.append("Bot valued %s's future Reveal with no available support" % card.card_name)
+
+	var mead := MeadOfPoetry.new()
+	mead.card_owner = player
+	player.deck_zone.add_card(mead)
+	var enemy_draw := BrownBear.new()
+	enemy_draw.card_owner = opponent
+	opponent.deck_zone.add_card(enemy_draw)
+	for card: Card in [byggvir, afanc, lailoken, Grindylow.new(), MasmassuPriest.new(), PictishBeast.new(), SulakTheUnclean.new()]:
+		card.card_owner = player
+		if bot._estimate_banked_reveal_value(card) <= 0:
+			failures.append("Bot missed %s's future Reveal payoff" % card.card_name)
+	var future_magic_drain := bot._estimate_banked_reveal_value(lailoken)
+	opponent.move_card(enemy_draw, opponent.abyss_zone)
+	var enemy_spell := FairyBlast.new()
+	enemy_spell.card_owner = opponent
+	opponent.deck_zone.add_card(enemy_spell)
+	if bot._estimate_banked_reveal_value(lailoken) != future_magic_drain:
+		failures.append("Bot used the identity of an unknown draw to price Magic Drain")
+	var beast := PictishBeast.new()
+	beast.card_owner = player
+	var second_beast := PictishBeast.new()
+	second_beast.card_owner = player
+	player.hand_zone.add_card(second_beast)
+	if bot._estimate_banked_reveal_value(beast) <= bot._estimate_reveal_trigger_value(beast):
+		failures.append("Bot overlooked that waiting for a second Pictish Beast can improve Mana Boon")
+	player.move_card(second_beast, player.abyss_zone)
+
+	player.hand_zone.add_card(byggvir)
+	var summon: Dictionary = bot._plan_creature_summon(0).get("command", {})
+	if summon.get("card_uid") != byggvir.uid or not bool(summon.get("stealth", false)):
+		failures.append("Bot did not summon Byggvir in Stealth with a future Brewing option")
+
+	var god := ManannanMacLir.new()
+	god.card_owner = player
+	player.god_zone.add_card(god)
+	player.frontline_zones[0].add_card(lailoken)
+	if bot._estimate_reveal_trigger_value(lailoken) != 0 or bot._plan_auxiliary_god_ability().is_empty():
+		failures.append("Bot did not plan Mists to save Magic Drain for a future target")
+	var shroud := ShroudOfTheAncients.new()
+	shroud.card_owner = player
+	if BotCardStrategyScript.shroud_gain(bot, shroud) <= 0:
+		failures.append("Bot gave Shroud no credit for hiding its own Lailoken")
+	var enemy_lailoken := Lailoken.new()
+	enemy_lailoken.card_owner = opponent
+	opponent.frontline_zones[0].add_card(enemy_lailoken)
+	if BotCardStrategyScript.shroud_gain(bot, shroud) != 0:
+		failures.append("Bot gave Shroud asymmetric credit for equivalent Magic Drain payoffs")
+	bot.detach()
+
+
 func _check_bot_crowded_board_planning(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
@@ -4566,6 +4673,78 @@ func _check_bot_removal_opens_attacks(failures: PackedStringArray) -> void:
 				manager.advance_priority()
 		if opponent.followers > 0:
 			failures.append("Bot did not use all three attackers after %s cleared the blocker" % removal.card_name)
+		bot.detach()
+
+func _check_bot_clears_hidden_combat_tricks(failures: PackedStringArray) -> void:
+	for use_sweep in [true, false]:
+		var game := _new_fixture_game()
+		var player := _new_fixture_player()
+		var opponent := _new_fixture_player()
+		game.players.assign([player, opponent])
+		game.current_player = player
+		game.other_player = opponent
+		game.turn_number = 5
+		game._upkeep_resolved_turn = game.turn_number
+		player.mana = 1
+		opponent.followers = 12
+		var manager := _new_fixture_match(game)
+		var bot := _new_fixture_bot()
+		bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+		var attacker := CreatureCard.new()
+		attacker.card_owner = player
+		attacker.strength = 21
+		attacker.speed = 3
+		attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+		player.frontline_zones[0].add_card(attacker)
+		@warning_ignore("incompatible_ternary")
+		var trick: Card = Smite.new() if use_sweep else DivineLightning.new()
+		trick.card_owner = opponent
+		trick.is_prepared = true
+		trick.is_face_down = true
+		opponent.reserve_zones[0].add_card(trick)
+		var prepared := game.prepared_hexes if use_sweep else game.prepared_charms
+		prepared[trick] = game.turn_number - 1
+		var unready := HeroicStand.new()
+		unready.card_owner = opponent
+		unready.is_prepared = true
+		unready.is_face_down = true
+		opponent.reserve_zones[1].add_card(unready)
+		game.prepared_charms[unready] = game.turn_number
+		@warning_ignore("incompatible_ternary")
+		var removal: Card = OccultSingularity.new() if use_sweep else DivineLightning.new()
+		removal.card_owner = player
+		player.hand_zone.add_card(removal)
+		var attacks := bot._get_combat_candidates()
+		var exposed := bot._plan_combat(attacks)
+		var cleared := bot._plan_combat(attacks, [trick])
+		var original_speed := trick.speed
+		trick.speed = 7
+		if not exposed.get("risky_lethal", false) or cleared.get("risky_lethal", false) \
+				or int(cleared.get("score", 0)) <= int(exposed.get("score", 0)) \
+				or bot._plan_combat(bot._get_combat_candidates(), [trick]) != cleared \
+				or bot._plan_combat(attacks, [unready]) != exposed:
+			failures.append("Bot mispriced the public risk removed by %s" % removal.card_name)
+		trick.speed = original_speed
+		opponent.followers = 100
+		attacks = bot._get_combat_candidates()
+		if bot._plan_combat(attacks, [trick]).get("score") != bot._plan_combat(attacks).get("score"):
+			failures.append("Bot awarded kill safety credit for a nonlethal attack without casualties")
+		var defender := CreatureCard.new()
+		defender.card_owner = opponent
+		defender.creature_mode = Card.CreatureMode.DEFENSIVE
+		defender.resilience = 5
+		opponent.frontline_zones[0].add_card(defender)
+		var kill_attacks := bot._get_combat_candidates().filter(func(attack: Dictionary) -> bool: return attack["target"] == defender)
+		if int(bot._plan_combat(kill_attacks, [trick]).get("score", 0)) <= int(bot._plan_combat(kill_attacks).get("score", 0)):
+			failures.append("Bot gave no credit for protecting a creature kill from a hidden trick")
+		opponent.move_card(defender, opponent.graveyard_zone)
+		opponent.followers = 12
+		if not bot._take_main_phase_action():
+			failures.append("Bot did not take the lethal setup with %s" % removal.card_name)
+		for _step in range(8):
+			manager.advance_priority()
+		if trick.current_zone.is_board_zone() or game.has_resolved_attack_this_turn:
+			failures.append("Bot did not use %s before the risky lethal attack" % removal.card_name)
 		bot.detach()
 
 func _check_bot_paired_removals(failures: PackedStringArray) -> void:
@@ -5774,7 +5953,7 @@ func _check_bot_equipment_forecast(failures: PackedStringArray) -> void:
 	game.prepared_hexes[shield] = game.turn_number - 1
 	player.mana = 4
 	var summon_lane := bot._get_first_open_summon_zone(player)
-	var hidden_hexes := bot._count_unidentified_attack_hexes()
+	var hidden_hexes := bot._get_unidentified_combat_tricks().size()
 	var unfunded := bot._upkeep_equipment_plan(4, summon_lane, gawain, hidden_hexes)
 	var funded := bot._upkeep_equipment_plan(8, summon_lane, gawain, hidden_hexes)
 	if hidden_hexes != 1 or not unfunded.is_empty() or funded.get("command", {}).get("card_uid") != boots.uid:

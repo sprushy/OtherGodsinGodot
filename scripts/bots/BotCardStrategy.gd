@@ -1357,6 +1357,9 @@ static func wipe_cards(bot, card: Card) -> Array:
 		if not visible(bot, target):
 			if id == "TheInferno" and target.current_zone in bot.opponent.frontline_zones:
 				result.append(target)
+			elif id == "OccultSingularity" and target.is_prepared:
+				# Preparation is public, and only magical cards can be prepared.
+				result.append(target)
 			elif id == "GorgonsGaze" and _is_hidden_gorgons_gaze_victim(bot, target):
 				result.append(target)
 			continue
@@ -1365,7 +1368,7 @@ static func wipe_cards(bot, card: Card) -> Array:
 			"TheInferno": doomed = target.current_zone in bot.opponent.frontline_zones
 			"TheDeluge": doomed = target.current_zone != null and target.current_zone.is_board_zone() and target.is_physical_card()
 			"Earthquake": doomed = card._is_doomed_card(target)
-			"OccultSingularity": doomed = card._is_doomed_card(target, bot.game_manager)
+			"OccultSingularity": doomed = target != card and card._is_doomed_card(target, bot.game_manager)
 			"FiresOfJudgment": doomed = card._is_doomed_card(target, bot.opponent)
 			"Famine": doomed = card._should_destroy(target)
 			"BaneOfTheSvartalfar": doomed = card._should_petrify(target)
@@ -1865,8 +1868,9 @@ static func shroud_gain(bot, source: Card, action: CardAction = null) -> int:
 		var own: bool = creature.get_controller() == bot.bot_player
 		if creature.creature_mode == Card.CreatureMode.AGGRESSIVE:
 			gain += 1200 if own and creature.current_zone in bot.bot_player.reserve_zones else 0
-		# A concealed creature loses access to its face-up abilities until revealed.
-		if not creature.ability_text.is_empty() and not creature.abilities_suppressed():
+		if creature is BaseCard and creature.declares_reveal_trigger():
+			gain += bot._estimate_restealth_reveal_value(creature) if own else -bot._estimate_banked_reveal_value(creature)
+		elif not creature.ability_text.is_empty() and not creature.abilities_suppressed():
 			gain += -1800 if own else 1800
 	return gain
 

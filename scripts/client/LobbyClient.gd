@@ -73,6 +73,7 @@ signal league_round_robin_result_received(result: Dictionary)
 signal clear_league_bots_result_received(result: Dictionary)
 signal rebuild_league_records_result_received(result: Dictionary)
 signal dump_bot_deck_results_result_received(result: Dictionary)
+signal tournament_availability_changed()
 signal tournament_list_received(tournaments: Array)
 signal tournament_snapshot_received(snapshot: Dictionary)
 signal tournament_result_received(success: bool, message: String, tournament_id: String, action: String)
@@ -101,6 +102,7 @@ var can_host_below_top_50_bot_matches: bool = false
 var can_view_quarantined_bots: bool = false
 var can_run_tournaments: bool = false
 var supports_tournament_expansion: bool = false
+var has_active_tournament: bool = false
 var current_tournament_list: Array = []
 var current_tournament_snapshot: Dictionary = {}
 var current_allow_friend_observers_to_see_cards: bool = true
@@ -181,6 +183,7 @@ func connect_to_server(
 	current_allow_friend_observers_to_see_cards = true
 	current_room_snapshot = {}
 	current_active_match_info = {}
+	_set_tournament_availability(false)
 	current_tournament_list = []
 	current_tournament_snapshot = {}
 	current_preferred_account_deck_id = ""
@@ -361,6 +364,7 @@ func disconnect_from_server() -> void:
 	_cancel_auto_reconnect()
 	_transport_connected_signal_received = false
 	_is_authenticated = false
+	_set_tournament_availability(false)
 	_account_deck_save_requests.clear()
 	current_session_id = ""
 	current_reconnect_token = ""
@@ -432,6 +436,14 @@ func list_rooms() -> void:
 func list_tournaments() -> void:
 	if is_authenticated():
 		_send_request(LobbyProtocolScript.LIST_TOURNAMENTS)
+
+static func _is_active_tournament_summary(summary: Dictionary) -> bool:
+	return bool(summary.get("is_active", summary.get("status") in ["registration", "live", "paused"]))
+
+func _set_tournament_availability(active: bool) -> void:
+	if has_active_tournament != active:
+		has_active_tournament = active
+		tournament_availability_changed.emit()
 
 func request_tournament(tournament_id: String) -> void:
 	var resolved_id := tournament_id.strip_edges()
@@ -995,6 +1007,8 @@ func lobby_event(message: Dictionary) -> void:
 		LobbyProtocolScript.ROOM_LIST:
 			_set_current_server_version(str(payload.get("server_version", current_server_version)))
 			current_punch_reflector_port = int(payload.get("punch_reflector_port", 0))
+			if is_authenticated() and payload.has("has_active_tournament"):
+				_set_tournament_availability(bool(payload["has_active_tournament"]))
 			room_list_updated.emit(payload.get("rooms", []))
 		LobbyProtocolScript.ROOM_SNAPSHOT:
 			_set_current_server_version(str(payload.get("server_version", current_server_version)))
@@ -1132,6 +1146,9 @@ func lobby_event(message: Dictionary) -> void:
 			if is_authenticated():
 				var tournaments = payload.get("tournaments", [])
 				current_tournament_list = tournaments.duplicate(true) if tournaments is Array else []
+				_set_tournament_availability(current_tournament_list.any(func(summary: Variant) -> bool:
+					return summary is Dictionary and _is_active_tournament_summary(summary)
+				))
 				tournament_list_received.emit(current_tournament_list)
 		LobbyProtocolScript.TOURNAMENT_SNAPSHOT:
 			if is_authenticated():
@@ -1366,6 +1383,7 @@ func _on_connection_failed() -> void:
 		_trace("ignoring connection_failed after disconnect")
 		return
 	_is_authenticated = false
+	_set_tournament_availability(false)
 	_set_current_server_version("")
 	_trace("connection failed")
 	if _has_more_transport_attempts():
@@ -1383,6 +1401,7 @@ func _on_server_disconnected() -> void:
 		_trace("ignoring server_disconnected after disconnect")
 		return
 	_is_authenticated = false
+	_set_tournament_availability(false)
 	_set_current_server_version("")
 	_trace("server disconnected")
 	if _try_auto_reconnect():

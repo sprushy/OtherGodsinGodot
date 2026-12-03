@@ -5884,19 +5884,14 @@ func _flush_room_list_broadcast() -> void:
 
 func _do_broadcast_room_lists() -> void:
 	for peer_id in session_id_by_peer.keys():
-		var session_id := str(session_id_by_peer.get(peer_id, "")).strip_edges()
-		_send_to_peer(int(peer_id), LobbyProtocolScript.ROOM_LIST, {
-			"rooms": _build_room_list(session_id),
-			"server_version": _get_server_version(),
-			"ranked_season": 2 if _ranked_season_cutover_unix > 0.0 else 1,
-			"punch_reflector_port": _punch_reflector_port,
-		})
+		_send_room_list_to_peer(int(peer_id))
 	room_list_updated.emit(_build_room_list(local_session_id))
 
 func _send_room_list_to_peer(peer_id: int) -> void:
 	var session_id := str(session_id_by_peer.get(peer_id, "")).strip_edges()
 	_send_to_peer(peer_id, LobbyProtocolScript.ROOM_LIST, {
 		"rooms": _build_room_list(session_id),
+		"has_active_tournament": tournament_runner != null and tournament_runner.has_active_tournament,
 		"server_version": _get_server_version(),
 		"ranked_season": 2 if _ranked_season_cutover_unix > 0.0 else 1,
 		"punch_reflector_port": _punch_reflector_port,

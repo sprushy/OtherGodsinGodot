@@ -594,11 +594,11 @@ func _choose_upkeep_option(zone: Zone) -> Dictionary:
 				return {"choice": "mana", "prioritize_mana": true}
 			mana_option += maxi(0, int(mana_combat.get("score", 0)) - int(draw_combat.get("score", 0)))
 	if mana_budget > draw_budget and _has_paid_combat_equipment():
-		var hidden_hexes := _count_unidentified_attack_hexes()
-		var draw_equipment := _upkeep_equipment_plan(draw_budget, zone, best_now, hidden_hexes)
-		var mana_equipment := _upkeep_equipment_plan(mana_budget, zone, best_with_bonus, hidden_hexes)
+		var hidden_tricks := _get_unidentified_combat_tricks().size()
+		var draw_equipment := _upkeep_equipment_plan(draw_budget, zone, best_now, hidden_tricks)
+		var mana_equipment := _upkeep_equipment_plan(mana_budget, zone, best_with_bonus, hidden_tricks)
 		if best_now != null and best_now != best_with_bonus:
-			var alternate := _plan_combat_equipment(mana_budget, hidden_hexes, best_now, zone)
+			var alternate := _plan_combat_equipment(mana_budget, hidden_tricks, best_now, zone)
 			if _is_better_strategy_plan(alternate, mana_equipment):
 				mana_equipment = alternate
 		if bool(mana_equipment.get("lethal", false)) and not bool(draw_equipment.get("lethal", false)):
@@ -1013,12 +1013,12 @@ func _choose_main_phase_action() -> bool:
 	var combat := _plan_combat(attacks, [], null, 0, null, mana_budget, [], null, {
 		"danger": danger, "unspent_brew": mana_budget - bot_player.mana, "counterattack_baseline": reply.y,
 	})
-	var hidden_hexes := _count_unidentified_attack_hexes()
-	var risky_lethal := bool(combat.get("lethal", false)) and _combat_opener_risks_hex(combat, attacks, hidden_hexes)
+	var risky_lethal := bool(combat.get("risky_lethal", false))
 	if bool(combat.get("lethal", false)) and not risky_lethal and _submit_attack_line(combat, true, mana_budget):
 		return true
 
-	var equipment := _plan_combat_equipment(mana_budget, hidden_hexes)
+	var hidden_tricks := _get_unidentified_combat_tricks().size()
+	var equipment := _plan_combat_equipment(mana_budget, hidden_tricks)
 	var hermes_plan := _plan_hermes_speed(attacks, combat, mana_budget)
 	if _brew_enables_spend(int(hermes_plan.get("mana_required", 0))):
 		hermes_plan["brew_setup"] = true
@@ -1030,7 +1030,7 @@ func _choose_main_phase_action() -> bool:
 			and not summon_command.get("stealth", false) and summon_command.get("zone_type") == Zone.ZoneType.FRONTLINE:
 		var recruit := game_manager.get_card_by_uid(str(summon_command["card_uid"]))
 		var zone := bot_player.frontline_zones[int(summon_command["zone_index"])]
-		var equipped_summon := _plan_combat_equipment(mana_budget, hidden_hexes, recruit, zone)
+		var equipped_summon := _plan_combat_equipment(mana_budget, hidden_tricks, recruit, zone)
 		if not equipped_summon.is_empty():
 			var equipped_line := summon.duplicate()
 			equipped_line["score"] = int(summon["score"]) + int(equipped_summon["score"])
@@ -1038,6 +1038,7 @@ func _choose_main_phase_action() -> bool:
 			equipped_line["brew_setup"] = bool(summon.get("brew_setup", false)) or bool(equipped_summon["brew_setup"])
 			if bool(equipped_summon.get("lethal", false)) and _get_known_entry_responses(recruit, zone, false).is_empty():
 				equipped_line["lethal"] = true
+				equipped_line["risky_lethal"] = false
 			if _is_better_strategy_plan(equipped_line, attack_setup):
 				attack_setup = equipped_line
 	# Price the reveal against the final summon continuations, including any
@@ -1257,7 +1258,7 @@ func _score_turn_continuation(projection, line: Dictionary, baseline: int, dange
 		line["combat_score"] = int(after_combat.get("score", 0))
 		if mana_budget - bot_player.mana == 0 and after_budget == after.bot_player.mana \
 				and bool(after_combat.get("lethal", false)) \
-				and not after._combat_opener_risks_hex(after_combat, after_attacks, after._count_unidentified_attack_hexes()):
+				and not after_combat.get("risky_lethal", false):
 			line["lethal"] = true
 	var followup := after._get_best_strategy_action(after_attacks, after_combat, after_danger)
 	var position := after._plan_creature_position()
@@ -1275,6 +1276,8 @@ func _is_better_strategy_plan(candidate: Dictionary, current: Dictionary) -> boo
 	var lethal := bool(candidate.get("lethal", false))
 	if lethal != bool(current.get("lethal", false)):
 		return lethal
+	if lethal and bool(candidate.get("risky_lethal", false)) != bool(current.get("risky_lethal", false)):
+		return not candidate.get("risky_lethal", false)
 	return int(candidate.get("score", 0)) > int(current.get("score", 0))
 
 func _submit_strategy_plan(plan: Dictionary) -> bool:
@@ -1345,12 +1348,7 @@ func _plan_auxiliary_god_ability() -> Dictionary:
 		var manannan := god as ManannanMacLir
 		var mist_value := 0
 		for target in manannan.get_valid_targets(game_manager):
-			@warning_ignore("integer_division")
-			mist_value += _estimate_reveal_trigger_value(target) / 2
-			if target.creature_mode == Card.CreatureMode.AGGRESSIVE and _can_attack_followers_safely(target):
-				# Hiding would forfeit this attack.
-				@warning_ignore("integer_division")
-				mist_value -= _score_follower_loss(opponent, _get_direct_follower_damage(target)) / 2
+			mist_value += _estimate_restealth_reveal_value(target)
 		var hidden_enemy_answers := 0
 		for hand_card in opponent.hand_zone.cards:
 			if not CardStrategy.visible(self, hand_card):
@@ -2619,18 +2617,14 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 			@warning_ignore("integer_division")
 			var face_up_block_value := 0 if fenrir != null else _estimate_defensive_summon_value(creature, summon_zone) / 2
 			var reveal_value := _estimate_reveal_trigger_value(creature)
-			# A reveal-removal body with no (or only junk) targets on the board
-			# still banks its trigger: it can reveal later by attacking or by
-			# being attacked, so the hold option is worth a discounted card.
-			var banked_reveal_value := _banked_reveal_removal_value(creature)
-			var hold_reveal_value := maxi(reveal_value, banked_reveal_value)
+			var hold_reveal_value := maxi(reveal_value, _estimate_banked_reveal_value(creature))
 			var search_value := _estimate_summon_search_value(creature, available_mana - summon_cost, danger)
 			if prefer_stealth and creature is HariiJarl:
 				var warband_value := _estimate_harii_jarl_warband_value(creature)
 				score -= warband_value
 				search_value += warband_value
 			# A reveal bank needs a hidden entry, which the Colosseum forbids.
-			var reveal_defender := hold_reveal_value > 0 and not forced_aggressive_summon
+			var reveal_defender := hold_reveal_value > 0 and not forced_aggressive_summon and not _stealth_would_forfeit_value(creature)
 			var stealth_block_value := 0
 			if reveal_defender or prefer_stealth:
 				@warning_ignore("integer_division")
@@ -2755,6 +2749,7 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 							attack_value = combat_score - baseline_score - Hermes.ACTIVATION_COST * _mana_rate()
 					var cleared: Array = line.get("cleared", [])
 					var lethal := bool(line.get("lethal", false))
+					var risky_lethal := bool(line.get("risky_lethal", false))
 					var uses_recruit: bool = creature in line.get("attackers", [])
 					var candidate_combat := combat_score
 					var defensive_value := stealth_block_value if stealth and (reveal_defender or prefer_stealth) else block_after_impact
@@ -2767,10 +2762,9 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 						candidate -= CardStrategy.mana_penalty(self, rage_cost) + 1500
 					if returns_to_hand:
 						candidate -= _score_projected_card(creature)
-					if defensive and stealth and reveal_defender:
-						# The hold keeps the trigger banked: price the option
-						# (banked floor included), not just the best current target.
-						candidate += hold_reveal_value
+					var held_reveal := hold_reveal_value if defensive and stealth and reveal_defender else 0
+					if held_reveal > 0:
+						candidate += held_reveal
 					elif stealth and not projected_defensive and uses_recruit \
 							and not creature.has_veil_of_night():
 						# A hidden body that swings reveals in combat and spends
@@ -2820,7 +2814,7 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 						var reply_score := _score_known_entry_trade(reply, mana_left, removed_on_entry + [creature] + reserved_cards)
 						var reply_change := {"removed": after_entry}
 						if recruit_survives:
-							reply_score += score + prior_payment_penalty
+							reply_score += score + prior_payment_penalty + held_reveal
 							reply_change.merge({"summon": creature, "zone": summon_zone, "stance": creature,
 								"defensive": projected_defensive, "stealth": stealth})
 						else:
@@ -2836,6 +2830,7 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 							candidate = reply_score
 							candidate_combat = reply_combat
 							lethal = reply_lethal
+						risky_lethal = lethal and (risky_lethal or bool(reply_line.get("risky_lethal", false)))
 						uses_recruit = uses_recruit and creature in reply_line.get("attackers", [])
 					# Fresh Blood destroys Red Cap at end of turn if its attack never resolves.
 					if needs_attack and not uses_recruit:
@@ -2858,7 +2853,7 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 							"casualty": casualty_cost,
 							"entry": entry_penalty,
 							"pay": prior_payment_penalty - int(command.get("payment_penalty", 0)),
-							"reveal": hold_reveal_value if defensive and stealth and reveal_defender
+							"reveal": held_reveal if held_reveal > 0
 									else reveal_value if stealth and not projected_defensive and uses_recruit else 0,
 							"search": search_value if not stealth else 0,
 							"lethal": lethal,
@@ -2870,13 +2865,12 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 					var prefers_hidden_tie: bool = candidate > 0 and candidate == best_score and prefer_stealth and stealth \
 						and best_uid == creature.uid and not best_is_stealth
 					var improves_combat := (uses_recruit or impact_opens_combat) and (lethal or (candidate > 0 and candidate_combat > baseline_score))
-					var best_setup_wins := bool(best_attack_setup.get("lethal", false))
-					var preferred_setup := improves_combat and (
-						(lethal and not best_setup_wins)
-						or (lethal == best_setup_wins and candidate > int(best_attack_setup.get("score", 0)))
-					)
+					var preferred_setup := improves_combat and _is_better_strategy_plan({
+						"score": candidate, "lethal": lethal, "risky_lethal": risky_lethal,
+					}, best_attack_setup)
 					if candidate > best_score or prefers_hidden_tie or preferred_setup:
-						var plan := {"command": command.duplicate(), "score": candidate, "combat_score": candidate_combat, "lethal": lethal}
+						var plan := {"command": command.duplicate(), "score": candidate, "combat_score": candidate_combat,
+							"lethal": lethal, "risky_lethal": risky_lethal}
 						plan["command"]["stealth"] = stealth
 						plan["command"].erase("payment_penalty")
 						if summon_source != null:
@@ -3863,7 +3857,7 @@ func _ancient_pyre_conversion_score() -> int:
 func _record_targeted_removal(options: Array[Dictionary], plan: Dictionary, source: Card, target: Card, removed: Array, cost: int, committed: Card = null, reserved: Array = []) -> void:
 	# Only compose immediate, fixed-target effects. A sweep or delayed
 	# destruction has to be evaluated on the board where it actually resolves.
-	if target == null or target.get_controller() != opponent or not CardStrategy.visible(self, target) \
+	if target == null or target.get_controller() != opponent or (not target.is_prepared and not CardStrategy.visible(self, target)) \
 			or removed.size() != 1 or removed[0] != target \
 			or not game_manager.get_turn_destruction_ward_activation_block_reason(source, target).is_empty():
 		return
@@ -3950,6 +3944,7 @@ func _plan_paired_removals(options: Array[Dictionary], attacks: Array[Dictionary
 			+ _follower_safety_gain(danger, {"removed": pair["removed"]}, int(pair["projected_mana"]) - int(pair["mana"]))
 		var plan: Dictionary = pair["plan"].merged({
 			"score": gain, "combat_score": combat_score, "lethal": bool(opened.get("lethal", false)),
+			"risky_lethal": bool(opened.get("risky_lethal", false)),
 			"combined_setup": true,
 		}, true)
 		if _is_better_strategy_plan(plan, best):
@@ -3975,8 +3970,9 @@ func _plan_removal_setup(plan: Dictionary, attacks: Array[Dictionary], baseline:
 	var best := plan.merged({
 		"score": int(plan["score"]) + unlock_value + _follower_safety_gain(danger, {"removed": removed}, projected_mana - net_cost),
 		"combat_score": combat_score, "lethal": bool(opened.get("lethal", false)),
+		"risky_lethal": bool(opened.get("risky_lethal", false)),
 	}, true)
-	if not can_pair or best["lethal"] or game_manager.has_resolved_attack_this_turn \
+	if not can_pair or (best["lethal"] and not best["risky_lethal"]) or game_manager.has_resolved_attack_this_turn \
 			or not removed.any(func(victim: Card) -> bool: return victim.get_controller() == opponent):
 		return best
 	# Most fixed-target actions commute with an ordinary summon. When the
@@ -4001,7 +3997,8 @@ func _plan_removal_setup(plan: Dictionary, attacks: Array[Dictionary], baseline:
 			"command": summon["command"] if summon_first else plan["command"],
 			"brew_setup": plan.get("brew_setup", false) or summon.get("brew_setup", false),
 			"score": int(plan["score"]) + int(summon["score"]), "combat_score": int(summon["combat_score"]),
-			"lethal": bool(summon.get("lethal", false)), "combined_setup": true,
+			"lethal": bool(summon.get("lethal", false)), "risky_lethal": bool(summon.get("risky_lethal", false)),
+			"combined_setup": true,
 		}, true)
 		if summon_first:
 			combined.erase("once_per_turn_uid")
@@ -5077,42 +5074,42 @@ func _combat_equipment_in_hand() -> Array[Card]:
 func _has_paid_combat_equipment() -> bool:
 	return _combat_equipment_in_hand().any(func(card: Card) -> bool: return _get_play_cost(card, false) > 0)
 
-func _upkeep_equipment_plan(mana_budget: int, zone: Zone, recruit: Card, hidden_hexes: int) -> Dictionary:
-	var best := _plan_combat_equipment(mana_budget, hidden_hexes)
+func _upkeep_equipment_plan(mana_budget: int, zone: Zone, recruit: Card, hidden_tricks: int) -> Dictionary:
+	var best := _plan_combat_equipment(mana_budget, hidden_tricks)
 	if recruit != null:
-		var after_summon := _plan_combat_equipment(mana_budget, hidden_hexes, recruit, zone)
+		var after_summon := _plan_combat_equipment(mana_budget, hidden_tricks, recruit, zone)
 		if _is_better_strategy_plan(after_summon, best):
 			best = after_summon
 	return best
 
-func _count_unidentified_attack_hexes() -> int:
-	var count := 0
-	for card: Card in game_manager.prepared_hexes:
-		# Preparation and its timing are public. The identity, speed and
-		# effect of the face-down Hex stay private.
-		if card.get_controller() == opponent and card.is_prepared and not CardStrategy.visible(self, card) \
-				and int(game_manager.prepared_hexes[card]) < game_manager.turn_number:
-			count += 1
-	return count
+func _get_unidentified_combat_tricks() -> Array[Card]:
+	var tricks: Array[Card] = []
+	# Preparation, card kind, and timing are public. Estimate risk without
+	# reading a face-down card's identity, speed, or activation cost.
+	for prepared: Dictionary in [game_manager.prepared_hexes, game_manager.prepared_charms]:
+		for card: Card in prepared:
+			if card.get_controller() == opponent and card.is_prepared \
+					and int(prepared[card]) < game_manager.turn_number and not CardStrategy.visible(self, card):
+				tricks.append(card)
+	return tricks
 
-func _unidentified_hex_risk(candidate: Dictionary, hidden_hexes: int) -> float:
-	# Most attack-triggered Hexes are Speed 3. Some can react at 4 or 5.
-	# A creature target also exposes the attacker to cards like Void Shield.
+func _unidentified_combat_trick_risk(candidate: Dictionary, hidden_tricks: int) -> float:
+	# Many combat tricks react at Speed 3, with fewer answers to faster attacks.
+	# A creature target also exposes the attacker to tricks like Void Shield.
 	var speed := int(candidate["speed"])
-	if hidden_hexes == 0 or speed > 5:
+	if hidden_tricks == 0 or speed > 6:
 		return 0.0
 	var replies: Dictionary = candidate["replies"]
 	var creature_combat := candidate["target"] is CreatureCard or replies.keys().any(
 		func(reply: Card) -> bool: return reply.card_type == Card.CardType.CREATURE
 	)
-	var risk := minf(0.55, hidden_hexes * (0.36 if creature_combat else 0.24))
-	return risk if speed <= 3 else risk * (0.65 if speed == 4 else 0.35)
+	var single_risk := 0.36 if creature_combat else 0.24
+	var risk := 0.55 * (1.0 - pow(1.0 - single_risk / 0.55, hidden_tricks))
+	const SPEED_WEIGHTS := [1.0, 0.65, 0.35, 0.15]
+	return risk * SPEED_WEIGHTS[maxi(0, speed - 3)]
 
-func _combat_opener_risks_hex(line: Dictionary, attacks: Array[Dictionary], hidden_hexes: int) -> bool:
-	return hidden_hexes > 0 and attacks.any(func(candidate: Dictionary) -> bool:
-		return candidate["attacker"] == line.get("attacker") and candidate["target"] == line.get("target") \
-			and _unidentified_hex_risk(candidate, hidden_hexes) > 0.0
-	)
+func _combat_trick_risk_value(risk: float, attack_score: int) -> int:
+	return roundi(risk * (ECON_CARD_VALUE + clampi(attack_score, 0, ECON_CARD_VALUE * 2)))
 
 func _plan_combat_equipment(mana_budget: int, hidden_hexes: int, recruit: Card = null, zone: Zone = null) -> Dictionary:
 	var gear := _combat_equipment_in_hand()
@@ -5211,14 +5208,12 @@ func _best_equipment_attack(attacks: Array[Dictionary], mana: int, hidden_hexes:
 		var result := _project_attack(candidate, [], zone, recruit, mana - cost)
 		if result.is_empty() or bool(result.get("opponent_wins", false)):
 			continue
-		var risk := _unidentified_hex_risk(candidate, hidden_hexes)
+		var risk := _unidentified_combat_trick_risk(candidate, hidden_hexes)
 		var lethal := bool(result.get("bot_wins", false)) and risk == 0.0
 		result = result.duplicate()
 		result["bot_wins"] = lethal
 		var combat_score := _score_attack_economy(result) - cost * _mana_rate()
-		var score := combat_score
-		if risk > 0.0:
-			score -= roundi(risk * (ECON_CARD_VALUE + clampi(combat_score, 0, ECON_CARD_VALUE * 2)))
+		var score := combat_score - _combat_trick_risk_value(risk, combat_score)
 		var line := {"lethal": lethal, "score": score, "combat_score": combat_score}
 		if _is_better_strategy_plan(line, best):
 			best = line
@@ -7864,13 +7859,14 @@ func _asakku_offering_mana(outcome: Dictionary, unavailable: Array) -> int:
 	return 2 * kills * sources
 
 func _pictish_beast_mana(beast: PictishBeast, unavailable: Array) -> int:
-	if not game_manager.can_player_gain_mana_now(bot_player):
+	var controller := beast.get_controller()
+	if not game_manager.can_player_gain_mana_now(controller):
 		return 0
 	var count := 1 # The source is face-up when Mana Boon resolves.
-	for ally in _get_board_creatures(bot_player):
+	for ally in _get_board_creatures(controller):
 		if ally != beast and ally not in unavailable and beast._is_face_up_pictish_beast(ally):
 			count += 1
-	for card: Card in bot_player.graveyard_zone.cards:
+	for card: Card in controller.graveyard_zone.cards:
 		if card != beast and beast._is_pictish_beast(card):
 			count += 1
 	return count * PictishBeast.MANA_PER_BEAST
@@ -7930,7 +7926,7 @@ func _guaranteed_attack_casualties(candidate: Dictionary, removed: Array, outcom
 func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed: Card = null, mana_spent: int = 0, occupied_zone: Zone = null, projected_mana: int = -1, additional_committed: Array = [], recruit: Card = null, forecast: Dictionary = {}) -> Dictionary:
 	var best := {}
 	var best_score := 0
-	var best_is_lethal := false
+	var best_lethal_rank := 0
 	var crowded := _crowded_budget != null
 	var search_width := CROWDED_COMBAT_SEARCH_WIDTH if crowded else COMBAT_ATTACK_SEARCH_WIDTH
 	var available_mana := (bot_player.mana if projected_mana < 0 else projected_mana) - mana_spent
@@ -7961,12 +7957,21 @@ func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed:
 		forecast["hold_safety"] = hold_safety
 	if candidates.is_empty():
 		return {}
+	var hidden_tricks := _get_unidentified_combat_tricks()
+	var trick_risks: Array[Vector2] = []
+	if not hidden_tricks.is_empty():
+		var remaining_tricks := hidden_tricks.filter(func(card: Card) -> bool: return card not in removed).size()
+		for attack in candidates:
+			var remaining_risk := _unidentified_combat_trick_risk(attack, remaining_tricks)
+			var original_risk := remaining_risk if remaining_tricks == hidden_tricks.size() \
+				else _unidentified_combat_trick_risk(attack, hidden_tricks.size())
+			trick_risks.append(Vector2(remaining_risk, original_risk - remaining_risk))
 	var depth := 0
 	while not frontier.is_empty():
 		if crowded and depth >= CROWDED_COMBAT_SEARCH_DEPTH:
 			# Extend only the best surviving position. Charge a full layer before
 			# starting it so candidate order cannot decide where the budget cuts off.
-			if depth >= CROWDED_WORKER_SEARCH_DEPTH or best_is_lethal \
+			if depth >= CROWDED_WORKER_SEARCH_DEPTH or best_lethal_rank == 2 \
 					or candidates.size() > _crowded_budget.extra_attack_trials_left:
 				break
 			_crowded_budget.extra_attack_trials_left -= candidates.size()
@@ -7979,11 +7984,16 @@ func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed:
 		var next := {}
 		var weight := pow(0.75, depth)
 		for line in frontier:
-			for attack in candidates:
+			for index in candidates.size():
+				var attack := candidates[index]
 				var extended := _extend_combat_line(line, attack, occupied_zone, weight, recruit)
 				if extended.is_empty():
 					continue
 				var lethal := bool(extended["lethal"])
+				if not trick_risks.is_empty():
+					_credit_combat_trick_clearance(line, extended, trick_risks[index])
+				var risky := bool(extended.get("risky_attack", false))
+				var lethal_rank := (1 if risky else 2) if lethal else 0
 				var score := int(extended["score"])
 				if forecast_replies and not extended["terminal"]:
 					score += _combat_reply_safety(extended, forecast, reply_cache) - hold_safety
@@ -7998,12 +8008,13 @@ func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed:
 					denial_cache[loss_set] = _opponent_aphrodite_denial_gain(loss_set, standing_enslave_exposure)
 				var denial := int(denial_cache[loss_set])
 				var credit := capture + denial
-				if (lethal and not best_is_lethal) or (lethal == best_is_lethal and score + credit > best_score):
+				if lethal_rank > best_lethal_rank or (lethal_rank == best_lethal_rank and score + credit > best_score):
 					best_score = score + credit
-					best_is_lethal = lethal
+					best_lethal_rank = lethal_rank
 					best = {
 						"attacker": extended["attacker"], "target": extended["target"], "score": best_score,
-						"lethal": lethal, "violent_delights": capture > 0, "attackers": extended["attackers"],
+						"lethal": lethal, "risky_lethal": lethal and risky,
+						"violent_delights": capture > 0, "attackers": extended["attackers"],
 						"cleared": extended["removed"].slice(removed.size()), "mana": extended["mana"],
 						"mana_required": available_mana - int(extended["min_mana"]) + mana_spent,
 						"counterattack_baseline": forecast.get("counterattack_baseline", -1),
@@ -8020,6 +8031,20 @@ func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed:
 			frontier.resize(search_width)
 		depth += 1
 	return best
+
+func _credit_combat_trick_clearance(line: Dictionary, extended: Dictionary, risk: Vector2) -> void:
+	extended["risky_attack"] = bool(line.get("risky_attack", false)) or risk.x > 0.0
+	var previous_credit := int(line.get("combat_trick_clearance", 0))
+	var credit := previous_credit
+	if risk.y > 0.0 and (extended["lethal"] or extended["removed"].slice(line["removed"].size()).any(func(card: Card) -> bool:
+		return card.get_controller() == opponent and card.card_type == Card.CardType.CREATURE
+	)):
+		# The same trap can only be cleared once. Keep the best protected kill
+		# along this line, with the usual discount already in the attack score.
+		var attack_score := int(extended["score"]) - int(line["score"])
+		credit = maxi(previous_credit, _combat_trick_risk_value(risk.y, attack_score))
+	extended["combat_trick_clearance"] = credit
+	extended["score"] += credit - previous_credit
 
 func _combat_reply_mana(line: Dictionary, forecast: Dictionary) -> int:
 	var unspent_brew := int(forecast.get("unspent_brew", 0))
@@ -8218,6 +8243,8 @@ func _apply_pierce_conversions(result: Dictionary, bot_followers: int, opponent_
 func _combat_line_key(line: Dictionary) -> String:
 	var key := [line["mana"], line.get("min_mana", line["mana"]), line["opponent_followers"], line["bot_followers"],
 		line["opponent_guard"], line["bot_guard"], line["uncontested"], line["scavenged"], line.get("heroic_stand_reward", 0)]
+	if line.has("risky_attack"):
+		key.append_array([line["risky_attack"], line["combat_trick_clearance"]])
 	for field in ["attackers", "blocked", "removed", "spent_hexes", "projected_losses", "sleeping"]:
 		var cards: Array = line[field]
 		var ids := cards.map(func(card: Card) -> int: return card.get_instance_id() if card != null else 0)
@@ -10965,9 +10992,8 @@ func _estimate_projected_attack_economy(
 				# Reveal trigger fired like any reveal — no concealment credit.
 				if combatant.abilities_suppressed_by_effects():
 					continue
-				@warning_ignore("integer_division")
 				result["reveal_bonus"] = int(result.get("reveal_bonus", 0)) \
-					+ _estimate_reveal_trigger_value(combatant) - _banked_reveal_removal_value(combatant)
+					+ _estimate_reveal_trigger_value(combatant) - _estimate_banked_reveal_value(combatant)
 				continue
 			if combatant.has_veil_of_night():
 				if combatant not in result["casualties"] \
@@ -10987,12 +11013,8 @@ func _estimate_projected_attack_economy(
 					var beasts: Array = result.get_or_add("mana_boon_sources", [])
 					beasts.append(combatant)
 				result["reveal_bonus"] = int(result.get("reveal_bonus", 0)) + _estimate_reveal_trigger_value(combatant)
-				# Swinging with a hidden reveal-removal body spends the banked
-				# trigger even when no target exists yet. Charge the forgone
-				# bank so a followers poke cannot cash a Dalkhu Break trap for
-				# nothing; an attacking reveal with a real target still nets
-				# its value minus the discounted banked floor.
-				result["reveal_bonus"] = int(result.get("reveal_bonus", 0)) - _banked_reveal_removal_value(combatant)
+				# Combat spends the trigger, even if its useful target only appears later.
+				result["reveal_bonus"] = int(result.get("reveal_bonus", 0)) - _estimate_banked_reveal_value(combatant)
 		_add_expiring_combat_tokens(action, defender, result)
 		_add_subjugation_outcome(action, defender, result)
 		_add_mummu_entropy_combat_value(action, defender, result)
@@ -11281,34 +11303,90 @@ func _reveal_removal_mana_value(source: Card, target: Card) -> int:
 		return CardStrategy.mana_gain_value(self, MasmassuPriest.DEMON_SPIRIT_MANA_GAIN)
 	return 0
 
-# A reveal-removal body (Dalkhu Break / Drown Below) whose trigger has no
-# worthwhile target yet is a banked removal, not a dead trigger: the body can
-# reveal later by attacking or by being attacked, and the controller picks
-# that timing. Price the held option at a discounted card so hiding and
-# holding competes with spending the body on an early poke. Callers must
-# still max this against the spend-now value from _estimate_reveal_trigger_value;
-# a target worth a full card makes holding worth exactly that card.
-func _banked_reveal_removal_value(card: Card) -> int:
-	if card == null or card.abilities_suppressed_by_effects() \
-			or not (card is MasmassuPriest or card is Grindylow):
+# Value the option to reveal later. The spend-now estimate is separate so
+# waiting for a target never gets counted on top of taking the current payoff.
+@warning_ignore("integer_division")
+func _estimate_banked_reveal_value(card: Card) -> int:
+	if card == null or card.abilities_suppressed_by_effects():
 		return 0
-	# Under Veil of Night the body's own combat no longer reveals it, so the
-	# free cash-outs are gone; it still fires on a deliberate change-stance
-	# reveal, an opponent reveal, or once the veil drops, so keep half the
-	# bank instead of zeroing it.
-	if card.has_veil_of_night():
-		@warning_ignore("integer_division")
-		return ECON_CARD_VALUE * 3 / 8
-	@warning_ignore("integer_division")
-	return ECON_CARD_VALUE * 3 / 4
+	var controller := card.get_controller()
+	if controller == null:
+		return 0
+	var value := 0
+	if card is MasmassuPriest or card is Grindylow:
+		value = ECON_CARD_VALUE * 3 / 4
+	elif card is Afanc:
+		var enemy := game_manager.get_opponent(controller)
+		var poison_targets := _get_board_creatures(enemy).any(func(target: Card) -> bool:
+			return not CardStrategy.visible(self, target) or card._can_poison_target(target, game_manager)
+		)
+		if poison_targets or _may_have_future_reveal_target(enemy, func(target: Card) -> bool:
+			return target.is_creature_card() and not target.is_immune_to_poison()
+		):
+			value = ECON_CARD_VALUE / 4
+	elif card is Lailoken:
+		var enemy := game_manager.get_opponent(controller)
+		var prepared_targets = card.get_valid_targets(game_manager).any(func(target: Card) -> bool:
+			return target.get_controller() == enemy
+		)
+		if prepared_targets or _may_have_future_reveal_target(enemy, func(target: Card) -> bool:
+			return target.is_magical_card()
+		):
+			value = ECON_CARD_VALUE / 2
+	elif card is PictishBeast:
+		var mana_gain := _pictish_beast_mana(card, [])
+		# Waiting can let another Beast enter play and count toward Mana Boon.
+		if mana_gain > 0 and controller.hand_zone.cards.any(func(candidate: Card) -> bool:
+			return candidate != card and CardStrategy.visible(self, candidate) and candidate is PictishBeast
+		):
+			mana_gain += PictishBeast.MANA_PER_BEAST
+		value = CardStrategy.mana_gain_value(self, mana_gain, controller.mana) * 3 / 4
+	elif card is Byggvir:
+		if _has_future_brewing_option(controller):
+			value = ECON_CARD_VALUE / 2
+	elif card is SulakTheUnclean:
+		# Surprise changes combat thresholds. Its current combat payoff is
+		# already forecast in the attack outcome, so price only the held boost.
+		value = CardStrategy._strength_reach_points(card.strength * 2) \
+			- CardStrategy._strength_reach_points(card.strength)
+	elif card is BaseCard and card.declares_reveal_trigger():
+		value = ECON_CARD_VALUE / 5
+	# Veil of Night takes combat off the list of ordinary Reveal windows.
+	return value / 2 if card.has_veil_of_night() else value
 
-# The value a stealth reveal-removal body loses when it is sacrificed while
-# still hidden. Use the spend-now trigger value when a target exists, and the
-# banked-removal floor when the body is only holding the option.
+func _estimate_restealth_reveal_value(card: Card) -> int:
+	@warning_ignore("integer_division")
+	return maxi(_estimate_reveal_trigger_value(card) / 2, _estimate_banked_reveal_value(card))
+
+func _may_have_future_reveal_target(player: Player, matches_target: Callable) -> bool:
+	if player == null:
+		return false
+	for card in player.deck_zone.cards:
+		if (player != bot_player and not CardStrategy.visible(self, card)) or matches_target.call(card):
+			return true
+	for card in player.hand_zone.cards:
+		if not CardStrategy.visible(self, card) or matches_target.call(card):
+			return true
+	return false
+
+func _has_future_brewing_option(controller: Player) -> bool:
+	for zone in controller.power_zones:
+		for power in zone.cards:
+			if CardStrategy.visible(self, power) and power.has_type("Mead") and not power.is_silenced():
+				return true
+	var mead_candidates := controller.graveyard_zone.cards + controller.hand_zone.cards
+	for card: Card in mead_candidates:
+		if CardStrategy.visible(self, card) and card.has_type("Mead"):
+			return true
+	return controller == bot_player and controller.deck_zone.cards.any(func(card: Card) -> bool:
+		return card.has_type("Mead")
+	)
+
+# Sacrificing a hidden creature loses its chance to reveal later.
 func _stealth_reveal_sacrifice_charge(card: Card) -> int:
-	if card == null or not card.is_stealth or card.abilities_suppressed_by_effects():
+	if card == null or not card.is_stealth:
 		return 0
-	return maxi(_estimate_reveal_trigger_value(card), _banked_reveal_removal_value(card))
+	return maxi(_estimate_reveal_trigger_value(card), _estimate_banked_reveal_value(card))
 
 func _estimate_reveal_trigger_value(card: Card) -> int:
 	if card.abilities_suppressed_by_effects():

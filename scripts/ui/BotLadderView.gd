@@ -119,7 +119,7 @@ func _ready() -> void:
 	_format = OptionButton.new()
 	_format.add_item("Bo1", 1)
 	_format.add_item("Bo3", 3)
-	_format.select(0)
+	_format.select(1)
 	_format.hide()
 	_format.item_selected.connect(func(_index: int) -> void:
 		_current_page = 0

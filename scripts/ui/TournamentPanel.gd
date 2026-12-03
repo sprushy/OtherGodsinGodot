@@ -1221,6 +1221,7 @@ func _refresh_admin_controls() -> void:
 	if _advance_button != null:
 		_advance_button.disabled = status != "live"
 	if _cancel_button != null:
+		_cancel_button.text = "End Tournament" if status in [TournamentScript.STATUS_LIVE, TournamentScript.STATUS_PAUSED] else "Cancel Tournament"
 		_cancel_button.disabled = closed or _snapshot.is_empty()
 	_refresh_expansion_options(bracket_size, pre_start)
 	if _add_bots_button != null:
@@ -1561,7 +1562,27 @@ func _on_retry_void_matches_pressed() -> void:
 
 
 func _on_cancel_pressed() -> void:
-	_admin_status_action("cancel")
+	if _cancel_button.disabled or not _require_client() or not _lobby_client.can_run_tournaments or not _require_tournament():
+		return
+	var client := _lobby_client
+	var tournament_id := _selected_tournament_id
+	var action_label := _cancel_button.text
+	var dialog := ConfirmationDialog.new()
+	dialog.title = action_label
+	dialog.dialog_text = "This will close %s and cancel any unfinished matches." % _snapshot.get("name", "this tournament")
+	dialog.get_ok_button().text = action_label
+	dialog.get_cancel_button().text = "Go Back"
+	dialog.exclusive = true
+	dialog.confirmed.connect(func() -> void:
+		if is_instance_valid(client) and client == _lobby_client:
+			client.admin_set_tournament_status(tournament_id, "cancel")
+	)
+	dialog.visibility_changed.connect(func() -> void:
+		if not dialog.visible:
+			dialog.queue_free()
+	)
+	add_child(dialog)
+	dialog.popup_centered()
 
 
 func _admin_status_action(action: String) -> void:
