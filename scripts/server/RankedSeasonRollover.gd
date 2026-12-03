@@ -1,0 +1,202 @@
+extends RefCounted
+
+const Progression = preload("res://scripts/server/RankedProgression.gd")
+const BotPool = preload("res://scripts/server/RankedBotDeckPool.gd")
+const STORE_FILE := "ranked_season_2.json"
+const TOP_PER_GOD := 4
+const RATIO_MIN_GAMES := 20
+const RATIO_QUALIFIER := 0
+const BEST_RATIO_QUALIFIER := 1
+const TOP_FOUR_QUALIFIER := 2
+const FORMATS := ["1", "3"]
+const LOCATIONS := ["lists", "challenger", "quarantined_lists", "pending", "inactive_lists"]
+
+static func build(bo1: BotPool, bo3: BotPool, cutover_unix: float) -> Dictionary:
+	var candidates := {"1": _index_candidates(bo1), "3": _index_candidates(bo3)}
+	var selected := {}
+	var best_ratios := {}
+	var best_ranks := {}
+	var decks := {}
+	var ranked_by_god := {}
+	for format in FORMATS:
+		ranked_by_god.clear()
+		for key: String in candidates[format]:
+			var candidate: Dictionary = candidates[format][key]
+			var deck: Dictionary = candidate["deck"]
+			decks.get_or_add(key, deck)
+			var god := str(deck["god_name"])
+			if key.begins_with("community|"):
+				selected[key] = RATIO_QUALIFIER
+				continue
+			var best_rank: Dictionary = best_ranks.get(key, {})
+			if best_rank.is_empty() or _higher_rank(candidate, best_rank):
+				best_ranks[key] = candidate
+			if candidate.get("ranked", false):
+				(ranked_by_god.get_or_add(god, []) as Array).append(candidate)
+			var wins := int(deck["wins"])
+			var losses := int(deck["losses"])
+			if wins > 0 and 2 * wins >= 5 * losses:
+				selected.get_or_add(key, RATIO_QUALIFIER)
+			if wins + losses + int(deck["draws"]) > RATIO_MIN_GAMES:
+				var previous: Dictionary = best_ratios.get(god, {})
+				if previous.is_empty() or _better_ratio(candidate, previous):
+					best_ratios[god] = candidate
+		for god_candidates: Array in ranked_by_god.values():
+			god_candidates.sort_custom(_higher_rank)
+			for index in mini(god_candidates.size(), TOP_PER_GOD):
+				selected[god_candidates[index]["key"]] = TOP_FOUR_QUALIFIER
+	for best: Dictionary in best_ratios.values():
+		var key: String = best["key"]
+		selected[key] = maxi(int(selected.get(key, RATIO_QUALIFIER)), BEST_RATIO_QUALIFIER)
+
+	var names := _assign_names(selected, decks)
+	if names.size() != selected.size():
+		return {}
+	var ordered_keys := selected.keys()
+	ordered_keys.sort_custom(func(a: String, b: String) -> bool:
+		if selected[a] != selected[b]:
+			return selected[a] > selected[b]
+		if best_ranks.has(a) and best_ranks.has(b):
+			return _higher_rank(best_ranks[a], best_ranks[b])
+		return best_ranks.has(a) if best_ranks.has(a) != best_ranks.has(b) else a < b
+	)
+	var rosters := {}
+	for format in FORMATS:
+		rosters[format] = _make_roster(
+			bo3 if format == "3" else bo1, candidates[format], decks, ordered_keys, names)
+	return {"cutover_unix": cutover_unix, "rosters": rosters}
+
+static func _index_candidates(pool: BotPool) -> Dictionary:
+	var indexed := {}
+	for candidate in pool.get_season_candidates():
+		var key: String = candidate["key"]
+		var previous: Dictionary = indexed.get(key, {})
+		if previous.is_empty() or LOCATIONS.find(candidate["location"]) < LOCATIONS.find(previous["location"]):
+			indexed[key] = candidate
+		elif candidate["location"] == previous["location"] and _higher_rank(candidate, previous):
+			indexed[key] = candidate
+	return indexed
+
+static func _higher_rank(a: Dictionary, b: Dictionary) -> bool:
+	var first: Dictionary = a["deck"]
+	var second: Dictionary = b["deck"]
+	if int(first["stars"]) != int(second["stars"]):
+		return int(first["stars"]) > int(second["stars"])
+	var difference := _ratio_difference(first, second)
+	if difference != 0:
+		return difference > 0
+	var by_name := str(first["deck_name"]).nocasecmp_to(str(second["deck_name"]))
+	if by_name != 0:
+		return by_name < 0
+	return str(a["key"]) < str(b["key"])
+
+static func _ratio_difference(first: Dictionary, second: Dictionary) -> int:
+	var first_wins := int(first["wins"])
+	var second_wins := int(second["wins"])
+	var first_losses := int(first["losses"])
+	var second_losses := int(second["losses"])
+	# Any positive undefeated record outranks a finite ratio. A record with
+	# only draws has a zero ratio.
+	if first_wins == 0:
+		first_losses = maxi(1, first_losses)
+	if second_wins == 0:
+		second_losses = maxi(1, second_losses)
+	return first_wins * second_losses - second_wins * first_losses
+
+static func _better_ratio(a: Dictionary, b: Dictionary) -> bool:
+	var difference := _ratio_difference(a["deck"], b["deck"])
+	return difference > 0 if difference != 0 else _higher_rank(a, b)
+
+static func _assign_names(selected: Dictionary, decks: Dictionary) -> Dictionary:
+	var names := {}
+	var used := {}
+	var keys := selected.keys()
+	keys.sort()
+	for key: String in keys:
+		var deck: Dictionary = decks[key]
+		var claim := str(deck["deck_name"])
+		if key.begins_with("community|"):
+			names[key] = claim
+			used[claim.to_lower()] = true
+	for key: String in keys:
+		if names.has(key):
+			continue
+		var deck: Dictionary = decks[key]
+		var god := BotPool.display_god_name(deck["god_name"])
+		var claim := str(deck["deck_name"])
+		for epithet: String in BotPool.NAME_POOLS.get(god, []):
+			var canonical := "%s: %s" % [god, epithet]
+			if claim.nocasecmp_to(canonical) == 0 and not used.has(canonical.to_lower()):
+				names[key] = canonical
+				used[canonical.to_lower()] = true
+				break
+	for key: String in keys:
+		if names.has(key):
+			continue
+		var god := BotPool.display_god_name(decks[key]["god_name"])
+		for epithet: String in BotPool.NAME_POOLS.get(god, []):
+			var canonical := "%s: %s" % [god, epithet]
+			if not used.has(canonical.to_lower()):
+				names[key] = canonical
+				used[canonical.to_lower()] = true
+				break
+		if not names.has(key):
+			push_error("RankedSeasonRollover: %s has more qualifying decks than available bot names." % god)
+			return {}
+	return names
+
+static func _make_roster(pool: BotPool, candidates: Dictionary, decks: Dictionary, ordered_keys: Array, names: Dictionary) -> Dictionary:
+	var roster := {}
+	var holds := {}
+	var used_ids := {}
+	for candidate in pool.get_season_candidates():
+		var source: Dictionary = candidate["deck"]
+		var list_id := str(source["list_id"])
+		used_ids[list_id] = true
+		if candidate["location"] == "quarantined_lists" and not str(candidate["key"]).begins_with("community|"):
+			holds[list_id] = _reset_deck(source, source)
+			var god_pool: Dictionary = roster.get_or_add(source["god_name"], pool._new_god_pool())
+			god_pool["quarantined_lists"].append(holds[list_id])
+	var keys := ordered_keys.duplicate()
+	for key: String in candidates:
+		if not names.has(key):
+			keys.append(key)
+	var regular_count_by_god := {}
+	for key: String in keys:
+		var candidate: Dictionary = candidates.get(key, {})
+		var source: Dictionary = candidate.get("deck", decks[key])
+		var deck := _reset_deck(source, candidate.get("deck", {}))
+		var god_pool: Dictionary = roster.get_or_add(deck["god_name"], pool._new_god_pool())
+		var list_id := str(deck["list_id"])
+		if candidate.is_empty() and used_ids.has(list_id):
+			list_id = "season2_" + key.sha256_text().substr(0, 24)
+			deck["list_id"] = list_id
+		used_ids[list_id] = true
+		var held: Dictionary = holds.get(list_id, {})
+		if names.has(key):
+			if not held.is_empty():
+				held["season_qualified"] = true
+				held["deck_name"] = names[key]
+			else:
+				deck["deck_name"] = names[key]
+				var god_name: String = deck["god_name"]
+				var regular_count := int(regular_count_by_god.get(god_name, 0))
+				if key.begins_with("community|"):
+					god_pool["lists"].append(deck)
+				elif regular_count < BotPool.LISTS_PER_GOD:
+					god_pool["lists"].append(deck)
+					regular_count_by_god[god_name] = regular_count + 1
+				else:
+					god_pool["pending"].append(deck)
+		elif held.is_empty():
+			god_pool["inactive_lists"].append(deck)
+	return roster
+
+static func _reset_deck(deck: Dictionary, previous: Dictionary) -> Dictionary:
+	var reset := deck.duplicate(true)
+	var previous_points := int(previous.get("stars", 0))
+	reset["season_1"] = Progression.season_record(previous_points, previous)
+	reset["stars"] = Progression.season_starting_points(previous_points)
+	for field in ["wins", "losses", "draws", "win_streak"]:
+		reset[field] = 0
+	return reset

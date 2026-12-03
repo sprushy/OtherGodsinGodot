@@ -693,6 +693,10 @@ func set_allow_friend_observers_to_see_cards(allowed: bool) -> void:
 func request_profile_summary() -> void:
 	_send_request(LobbyProtocolScript.REQUEST_PROFILE_SUMMARY)
 
+func acknowledge_ranked_season() -> void:
+	if is_authenticated():
+		_send_request(LobbyProtocolScript.ACK_RANKED_SEASON)
+
 func set_rank_badge(best_of: int, league: int, portrait: Dictionary) -> void:
 	_send_request(LobbyProtocolScript.SET_RANK_BADGE, {"best_of": best_of, "league": league, "portrait": portrait})
 

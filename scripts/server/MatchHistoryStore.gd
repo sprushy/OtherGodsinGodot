@@ -31,11 +31,10 @@ var _sorted_history_ids_by_profile_id: Dictionary = {}
 var _dedicated_result_files_loaded: Dictionary = {}
 var _player_ladder_cache: Dictionary = {}
 var _player_ladder_cache_season: int = -1
-# Cached full replay per account and format. Rank is a pure function of ranked
-# history (seasons never reset it), so this only changes when a new ranked
-# result is indexed; _index_result invalidates the entry. summarize() still
-# runs per read so the returned season label stays current.
+# Cached replay per account and format. A result or season configuration
+# change invalidates the relevant entries.
 var _ranked_replay_cache: Dictionary = {}
+var ranked_season_cutover_unix := 0.0
 var _loaded: bool = false
 # Per-account matchmaking state: when true, the next ranked match for an Iron
 # or Bronze player who just lost is served against a quarantined bad bot.
@@ -49,6 +48,19 @@ func _init(storage_file_name: String = DEFAULT_STORAGE_FILE_NAME, uses_dedicated
 
 func get_storage_file_name() -> String:
 	return _storage_file_name
+
+func set_ranked_season_cutover(cutover_unix: float) -> void:
+	ranked_season_cutover_unix = cutover_unix
+	_ranked_replay_cache.clear()
+	_player_ladder_cache.clear()
+
+func _ranked_season_for_time(unix_time: float) -> int:
+	if ranked_season_cutover_unix > 0.0:
+		return RankedProgressionScript.FIRST_SEASON if unix_time < ranked_season_cutover_unix else RankedProgressionScript.SECOND_SEASON
+	return RankedProgressionScript.season_for_time(unix_time)
+
+func _is_current_ranked_match(entry: Dictionary) -> bool:
+	return float(entry.get("played_unix", 0)) >= ranked_season_cutover_unix
 
 func record_completed_match(
 	match_session,
@@ -245,7 +257,7 @@ func get_profile_summary(profile_id: String, recent_limit: int = 5, account_id: 
 			deck_records.append((record as Dictionary).duplicate(true))
 	deck_records.sort_custom(_sort_deck_records)
 
-	var season := RankedProgressionScript.season_for_time(Time.get_unix_time_from_system())
+	var season := _ranked_season_for_time(Time.get_unix_time_from_system())
 	return {
 		"profile_id": resolved_profile_id,
 		"total_wins": total_wins,
@@ -450,7 +462,7 @@ func _activity_player_name(player: Dictionary) -> String:
 func get_human_ladder(usernames: Dictionary, best_of: int) -> Array[Dictionary]:
 	_ensure_loaded()
 	_load_dedicated_results()
-	var season := RankedProgressionScript.season_for_time(Time.get_unix_time_from_system())
+	var season := _ranked_season_for_time(Time.get_unix_time_from_system())
 	if _player_ladder_cache_season != season:
 		_player_ladder_cache.clear()
 		_player_ladder_cache_season = season
@@ -465,11 +477,11 @@ func get_human_ladder(usernames: Dictionary, best_of: int) -> Array[Dictionary]:
 			players.append(entry)
 			continue
 		var progress := _get_ranked_progress(account_id, best_of, season)
-		var record := _get_ranked_stats(account_str, best_of)
+		var record := _get_ranked_stats(account_str, best_of, season if ranked_season_cutover_unix > 0.0 else -1)
 		var player_entry := {"account_id": account_id, "name": usernames[account_id], "points": progress["points"],
 			"rank": progress["rank_name"], "stars": progress["stars"],
 			"wins": int(record["wins"]), "losses": int(record["losses"]), "draws": int(record["draws"]),
-			"main_gods": record["main_gods"],
+			"main_gods": record["main_gods"], "season_1": progress["season_1"],
 			"recent_matches": get_recent_ranked_matches_for_player(account_str, 10, false, best_of)}
 		if not _player_ladder_cache.has(account_str):
 			_player_ladder_cache[account_str] = {}
@@ -480,7 +492,7 @@ func get_human_ladder(usernames: Dictionary, best_of: int) -> Array[Dictionary]:
 func get_ranked_god_records(account_id: String, best_of: int) -> Array[Dictionary]:
 	_ensure_loaded()
 	_load_dedicated_results()
-	var season := RankedProgressionScript.season_for_time(Time.get_unix_time_from_system())
+	var season := _ranked_season_for_time(Time.get_unix_time_from_system())
 	return _get_ranked_stats(account_id, best_of, season)["god_records"]
 
 func _get_ranked_stats(account_id: String, best_of: int, season: int = -1) -> Dictionary:
@@ -491,7 +503,7 @@ func _get_ranked_stats(account_id: String, best_of: int, season: int = -1) -> Di
 	for index in range(match_ids.size() - 1, -1, -1):
 		var entry: Dictionary = _matches_by_id.get(match_ids[index], {})
 		if season >= 0:
-			var match_season := RankedProgressionScript.season_for_time(float(entry.get("played_unix", 0)))
+			var match_season := _ranked_season_for_time(float(entry.get("played_unix", 0)))
 			if match_season < season:
 				break
 			if match_season != season:
@@ -550,6 +562,8 @@ func get_recent_ranked_matches_for_player(account_id: String, limit: int = 10, r
 		if matches.size() >= maxi(1, limit):
 			break
 		var entry: Dictionary = _matches_by_id.get(match_ids[index], {})
+		if not _is_current_ranked_match(entry):
+			break
 		if not bool(entry.get("advances_rank", false)):
 			continue
 		# Keep older results without a format on the original Bo1 ladder.
@@ -583,6 +597,8 @@ func get_ranked_bot_record_page(list_id: String, best_of: int, limit: int, befor
 	for index in range(start, -1, -1):
 		var match_id := match_ids[index]
 		var entry: Dictionary = _matches_by_id.get(match_id, {})
+		if not _is_current_ranked_match(entry):
+			break
 		var bot_result: Dictionary = {}
 		for result: Dictionary in _get_indexable_bot_results(entry):
 			if int(result.get("best_of", entry.get("best_of", 1))) == best_of and _get_bot_record_list_id(entry, result) == list_id:
@@ -643,7 +659,7 @@ func get_current_ranked_progress(account_id: String, best_of: int) -> Dictionary
 	_ensure_loaded()
 	if _uses_dedicated_results:
 		_load_dedicated_results()
-	return _get_ranked_progress(account_id, best_of, RankedProgressionScript.season_for_time(Time.get_unix_time_from_system()))
+	return _get_ranked_progress(account_id, best_of, _ranked_season_for_time(Time.get_unix_time_from_system()))
 
 func _get_ranked_progress(account_id: String, best_of: int, season: int) -> Dictionary:
 	if account_id.is_empty():
@@ -675,7 +691,7 @@ func get_ranked_match_results(entry: Dictionary) -> Dictionary:
 	if not bool(stored_entry.get("advances_rank", false)):
 		return {}
 	var best_of := int(stored_entry.get("best_of", 1))
-	var season := RankedProgressionScript.season_for_time(float(stored_entry["played_unix"]))
+	var season := _ranked_season_for_time(float(stored_entry["played_unix"]))
 	var star_multiplier := RankedProgressionScript.star_multiplier_for_format(best_of)
 	var results := {}
 	for player_entry in stored_entry["players"]:
@@ -704,6 +720,8 @@ func get_ranked_match_results(entry: Dictionary) -> Dictionary:
 
 func _replay_ranked_history(account_id: String, best_of: int, stop_before_match_id: String = "") -> Dictionary:
 	var progress := {}
+	if ranked_season_cutover_unix > 0.0:
+		RankedProgressionScript.advance_to_season(progress, RankedProgressionScript.FIRST_SEASON)
 	var match_ids := _get_sorted_ranked_ids_for_account(account_id)
 	var star_multiplier := RankedProgressionScript.star_multiplier_for_format(best_of)
 	for match_id in match_ids:
@@ -713,7 +731,7 @@ func _replay_ranked_history(account_id: String, best_of: int, stop_before_match_
 		# Keep older results without a format on the original Bo1 ladder.
 		if int(entry.get("best_of", 1)) != best_of:
 			continue
-		var season := RankedProgressionScript.season_for_time(float(entry["played_unix"]))
+		var season := _ranked_season_for_time(float(entry["played_unix"]))
 		for player_entry in entry["players"]:
 			if str(player_entry["account_id"]) == account_id:
 				RankedProgressionScript.apply_result(progress, str(player_entry["result"]), season, star_multiplier)
@@ -978,14 +996,17 @@ func set_serve_quarantined_next(account_id: String, value: bool) -> void:
 		return
 	_ensure_loaded()
 	if value:
-		_serve_quarantined_next[account_id] = true
+		_serve_quarantined_next[account_id] = Time.get_unix_time_from_system()
 	else:
 		_serve_quarantined_next.erase(account_id)
 	_save_serve_quarantined()
 
 func should_serve_quarantined_next(account_id: String) -> bool:
 	_ensure_loaded()
-	return bool(_serve_quarantined_next.get(account_id, false))
+	var served_after: Variant = _serve_quarantined_next.get(account_id, false)
+	if ranked_season_cutover_unix > 0.0:
+		return (served_after is int or served_after is float) and float(served_after) >= ranked_season_cutover_unix
+	return bool(served_after)
 
 func _save() -> bool:
 	var storage_path: String = _get_storage_path()

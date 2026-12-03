@@ -29,6 +29,7 @@ var godot_executable_path: String = ""
 var project_path: String = ""
 var allow_in_process_fallback: bool = true
 var active_matches: Dictionary = {}
+var ranked_season_cutover_unix := 0.0
 var last_create_match_error: String = ""
 var _shared_bot_match_servers: Dictionary = {}
 
@@ -101,6 +102,7 @@ func create_match(
 	)
 	session.spectator_visible_player_indices_by_session = spectator_visible_player_indices_by_session.duplicate(true)
 	session.is_ranked = is_ranked
+	session.ranked_season_cutover_unix = ranked_season_cutover_unix
 	session.tournament_id = str(tournament_context.get("tournament_id", "")).strip_edges()
 	session.tournament_match_key = str(tournament_context.get("tournament_match_key", "")).strip_edges()
 	session.tournament_round_label = str(tournament_context.get("tournament_round_label", "")).strip_edges()

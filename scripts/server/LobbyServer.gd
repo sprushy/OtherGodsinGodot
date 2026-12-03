@@ -19,6 +19,7 @@ const MatchHistoryStoreScript = preload("res://scripts/server/MatchHistoryStore.
 const PracticeAutofillDeckFactoryScript = preload("res://scripts/server/PracticeAutofillDeckFactory.gd")
 const RankedBotDeckPoolScript = preload("res://scripts/server/RankedBotDeckPool.gd")
 const RankedProgressionScript = preload("res://scripts/server/RankedProgression.gd")
+const RankedSeasonRolloverScript = preload("res://scripts/server/RankedSeasonRollover.gd")
 const RankBadgeCatalog = preload("res://scripts/core/RankBadgeCatalog.gd")
 const TournamentRunnerScript = preload("res://scripts/server/TournamentRunner.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
@@ -94,6 +95,8 @@ var trace_file_path: String = ""
 var multiplayer_mount_path: NodePath = NodePath("")
 var use_default_multiplayer: bool = false
 var allow_insecure_account_auth: bool = false
+var start_ranked_season_two := false
+var _ranked_season_cutover_unix := 0.0
 
 var sessions_by_id: Dictionary = {}
 var session_id_by_peer: Dictionary = {}
@@ -212,7 +215,37 @@ func _bot_pool(best_of: int) -> RankedBotDeckPoolScript:
 	return _ranked_bot_deck_pool_bo3 if int(best_of) == 3 else _ranked_bot_deck_pool
 
 func _bot_pool_state_path(best_of: int) -> String:
-	return "bot_pool_state_bo3.json" if int(best_of) == 3 else "bot_pool_state.json"
+	var name := "bot_pool_state_bo3" if best_of == 3 else "bot_pool_state"
+	return name + ("_season_2.json" if _ranked_season_cutover_unix > 0.0 else ".json")
+
+func _configure_ranked_season() -> void:
+	var path := ServerPathsScript.get_server_data_file_path(RankedSeasonRolloverScript.STORE_FILE)
+	var season := JsonStoreScript.load_dictionary(path, {}, "RankedSeasonRollover")
+	if season.is_empty() and start_ranked_season_two and not FileAccess.file_exists(path) \
+			and not FileAccess.file_exists(path + ".bak"):
+		var cutover := Time.get_unix_time_from_system()
+		_refresh_ranked_bot_deck_pool()
+		season = RankedSeasonRolloverScript.build(_bot_pool(1), _bot_pool(3), cutover)
+		if season.is_empty() or not JsonStoreScript.save_json(path, season, "RankedSeasonRollover", true):
+			push_error("LobbyServer: Season 2 could not be committed. Season 1 standings remain active.")
+			return
+	var rosters: Dictionary = season.get("rosters", {})
+	var cutover := float(season.get("cutover_unix", 0))
+	if cutover <= 0.0 or not rosters.has("1") or not rosters.has("3"):
+		if not season.is_empty() or FileAccess.file_exists(path) or FileAccess.file_exists(path + ".bak"):
+			push_error("LobbyServer: Season 2 rollover file is invalid.")
+		return
+	_ranked_season_cutover_unix = cutover
+	match_history_store.set_ranked_season_cutover(cutover)
+	match_supervisor.ranked_season_cutover_unix = cutover
+	for best_of in [1, 3]:
+		_bot_pool(best_of).start_ranked_season(rosters[str(best_of)])
+		(_pool_results_by_format[best_of] as Array[Dictionary]).clear()
+	_pool_results_bucketed_count = 0
+	_pool_results_boundary_id = ""
+	_pool_state_paths.clear()
+	_clear_ladder_caches()
+	print("LobbyServer: ranked Season 2 active (UTC %s)." % Time.get_datetime_string_from_unix_time(int(cutover)))
 
 static func get_dedicated_bot_self_play_limit(launch_args: Dictionary) -> int:
 	var default_limit := MAX_BOT_SELF_PLAY
@@ -297,6 +330,7 @@ func start_server(p_advertised_host: String = "127.0.0.1", port: int = LobbyProt
 			stop_server()
 			return ws_err
 
+	_configure_ranked_season()
 	is_listening = true
 	_start_punch_reflector()
 	_trace("listening on %s:%d" % [advertised_host, lobby_port])
@@ -514,6 +548,8 @@ func _handle_request(peer_id: int, message: Dictionary) -> void:
 			_handle_set_observer_friend_card_visibility(peer_id, payload)
 		LobbyProtocolScript.REQUEST_PROFILE_SUMMARY:
 			_handle_request_profile_summary(peer_id)
+		LobbyProtocolScript.ACK_RANKED_SEASON:
+			_handle_ack_ranked_season(peer_id)
 		LobbyProtocolScript.SET_RANK_BADGE:
 			_handle_set_rank_badge(peer_id, payload)
 		LobbyProtocolScript.REQUEST_BOT_LADDER, LobbyProtocolScript.REQUEST_BOT_DECK, \
@@ -973,6 +1009,7 @@ func _complete_login_for_peer(
 		"allow_friend_observers_to_see_cards": _get_allow_friend_observers_to_see_cards(existing),
 		"server_version": _get_server_version(),
 		"supports_bot_ladder": true,
+		"ranked_season": 2 if _ranked_season_cutover_unix > 0.0 else 1,
 		"supports_ladder_pages": true,
 		"supports_ladder_filter": true,
 		"can_see_players_online": OS.is_debug_build() or Engine.is_editor_hint() or bool(existing.get("is_admin", false)),
@@ -1046,6 +1083,7 @@ func _handle_reconnect_request(peer_id: int, payload: Dictionary) -> void:
 		"allow_friend_observers_to_see_cards": _get_allow_friend_observers_to_see_cards(session),
 		"server_version": _get_server_version(),
 		"supports_bot_ladder": true,
+		"ranked_season": 2 if _ranked_season_cutover_unix > 0.0 else 1,
 		"supports_ladder_pages": true,
 		"supports_ladder_filter": true,
 		"can_see_players_online": OS.is_debug_build() or Engine.is_editor_hint() or bool(session.get("is_admin", false)),
@@ -1265,6 +1303,8 @@ func _handle_request_profile_summary(peer_id: int) -> void:
 	var summary: Dictionary = match_history_store.get_profile_summary(profile_id, 5, account_id)
 	if not account_id.is_empty() and account_store != null:
 		summary["supports_rank_badges"] = true
+		summary["show_season_2_welcome"] = _ranked_season_cutover_unix > 0.0 \
+			and account_store.has_pending_ranked_season_welcome(account_id, _ranked_season_cutover_unix)
 		for key in ["ranked_progress", "ranked_bo3_progress"]:
 			var progress: Dictionary = summary.get(key, {})
 			if not progress.is_empty():
@@ -1274,6 +1314,12 @@ func _handle_request_profile_summary(peer_id: int) -> void:
 					portrait = {"card": _get_most_played_ranked_god(account_id)}
 				progress["portrait"] = portrait
 	_send_to_peer(peer_id, LobbyProtocolScript.PROFILE_SUMMARY, summary)
+
+func _handle_ack_ranked_season(peer_id: int) -> void:
+	var account_id := str(_get_session_for_peer(peer_id).get("account_id", ""))
+	if _ranked_season_cutover_unix > 0.0 and not account_id.is_empty() \
+			and not account_store.mark_ranked_season_welcome_seen(account_id):
+		_send_error_to_peer(peer_id, "Could not save your ranked season acknowledgement.")
 
 func _handle_set_rank_badge(peer_id: int, payload: Dictionary) -> void:
 	var account_id := str(_get_session_for_peer(peer_id).get("account_id", ""))
@@ -2577,6 +2623,7 @@ func _handle_request_bot_ladder(peer_id: int, message_type: String, payload: Dic
 				"losses": int(deck_details.get("losses", 0)),
 				"draws": int(deck_details.get("draws", 0)),
 				"stars": int(deck_details.get("stars", 0)),
+				"season_1": deck_details.get("season_1", {}),
 			}, false)
 			deck_details = completed_deck
 		_send_to_peer(peer_id, LobbyProtocolScript.BOT_DECK, {
@@ -2801,6 +2848,7 @@ func _build_bot_ladder_row(bot: Dictionary, god_name: String) -> Dictionary:
 		"wins": int(bot.get("wins", 0)),
 		"losses": int(bot.get("losses", 0)),
 		"draws": int(bot.get("draws", 0)),
+		"season_1": bot.get("season_1", {}),
 		"main_gods": [god_name],
 	}
 
@@ -3168,7 +3216,12 @@ func _create_server_bot_seek(ranked: bool, best_of: int = 1) -> LobbyRoom:
 	var bot_session_id := _create_server_bot_session()
 	if bot_session_id.is_empty():
 		return null
-	var deck_submission := _build_fresh_bot_deck_submission({}, best_of)
+	var deck_submission: Dictionary
+	if ranked and _ranked_season_cutover_unix > 0.0:
+		_refresh_ranked_bot_deck_pool()
+		deck_submission = _validate_server_bot_deck(_bot_pool(best_of).select_deck({}, _bot_deck_rng, 0))
+	else:
+		deck_submission = _build_fresh_bot_deck_submission({}, best_of)
 	if deck_submission.is_empty():
 		_remove_server_bot_session(bot_session_id)
 		return null
@@ -3234,6 +3287,8 @@ func _match_server_bot_to_player(room: LobbyRoom) -> bool:
 		if not matched.is_empty():
 			_apply_server_bot_deck(room, matched)
 			return true
+	if room.is_ranked and _ranked_season_cutover_unix > 0.0:
+		return false
 	var existing := room.get_deck_submission(room.host_session_id)
 	if str(existing.get("bot_list_id", "")).is_empty():
 		return not existing.is_empty()
@@ -3704,7 +3759,8 @@ func _refresh_ranked_bot_deck_pool() -> void:
 	# means the same decklist on both ladders. Bo3 naming collisions yield to
 	# Bo1 names, missing identities are mirrored with zeroed records, and the
 	# assigned-name maps are unified; records and quarantine stay per-format.
-	_ranked_bot_deck_pool.sync_shared_identities(_ranked_bot_deck_pool_bo3, true)
+	if _ranked_season_cutover_unix <= 0.0:
+		_ranked_bot_deck_pool.sync_shared_identities(_ranked_bot_deck_pool_bo3, true)
 	# Persist only when the replay, community sync, or identity reconciliation
 	# actually changed pool state; a refresh triggered by a human result or
 	# profile change must not rewrite both format's state files.
@@ -3729,6 +3785,8 @@ func _update_pool_results_by_format(results: Array[Dictionary]) -> void:
 		_pool_results_bucketed_count = 0
 	for index in range(_pool_results_bucketed_count, results.size()):
 		var result: Dictionary = results[index]
+		if _ranked_season_cutover_unix > 0.0 and float(result.get("played_unix", 0)) < _ranked_season_cutover_unix:
+			continue
 		var format := 3 if int(result.get("best_of", 1)) == 3 else 1
 		(_pool_results_by_format[format] as Array[Dictionary]).append(result)
 	_pool_results_bucketed_count = results.size()
@@ -3880,6 +3938,9 @@ func _launch_bot_self_play(best_of: int = 1) -> void:
 	_refresh_ranked_bot_deck_pool()
 	var format := 3 if int(best_of) == 3 else 1
 	var pair := _bot_pool(format).select_self_play_pair(_busy_bot_list_ids(), _bot_deck_rng)
+	if pair.is_empty() and _ranked_season_cutover_unix > 0.0:
+		_log_bot_self_play_block("No ranked Season 2 bot pair is available.")
+		return
 	var first := _build_fresh_bot_deck_submission({}, format) if pair.is_empty() else _validate_server_bot_deck(pair[0])
 	var second := _build_fresh_bot_deck_submission({str(first.get("god_name", "")): 1}, format) if pair.is_empty() else _validate_server_bot_deck(pair[1])
 	if first.is_empty() or second.is_empty() or not RankedBotDeckPoolScript.can_self_play_pair(first, second):

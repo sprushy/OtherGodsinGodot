@@ -47,6 +47,7 @@ const DELETE_ACCOUNT_DECK := "delete_account_deck"
 const SET_ACCOUNT_PREFERRED_DECK := "set_account_preferred_deck"
 const SET_OBSERVER_FRIEND_CARD_VISIBILITY := "set_observer_friend_card_visibility"
 const REQUEST_PROFILE_SUMMARY := "request_profile_summary"
+const ACK_RANKED_SEASON := "ack_ranked_season"
 const SET_RANK_BADGE := "set_rank_badge"
 const REQUEST_BOT_LADDER := "request_bot_ladder"
 const REQUEST_BOT_DECK := "request_bot_deck"
@@ -348,7 +349,7 @@ static func validate_request(message: Dictionary) -> String:
 				return "Missing session id."
 			if str(payload.get("reconnect_token", "")).strip_edges().is_empty():
 				return "Missing reconnect token."
-		LIST_ROOMS, LEAVE_ROOM, REQUEST_ACCOUNT_DECKS, REQUEST_PROFILE_SUMMARY, REQUEST_FRIENDS, REQUEST_PLAYERS_ONLINE:
+		LIST_ROOMS, LEAVE_ROOM, REQUEST_ACCOUNT_DECKS, REQUEST_PROFILE_SUMMARY, ACK_RANKED_SEASON, REQUEST_FRIENDS, REQUEST_PLAYERS_ONLINE:
 			pass
 		REQUEST_BOT_LADDER:
 			var quarantined_only = payload.get("quarantined_only", false)

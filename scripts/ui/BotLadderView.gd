@@ -524,7 +524,11 @@ func _render_selected_entry(record: Dictionary = {}) -> void:
 	_deck_contents.add_text("%s\n" % player_name)
 	_deck_contents.pop()
 	_deck_contents.push_color(MUTED)
-	_deck_contents.add_text("Lifetime ranked record: %d wins · %d losses · %d draws\n" % [wins, losses, draws])
+	var previous: Dictionary = _selected_entry.get("season_1", {})
+	var record_label := "Ranked record" if previous.is_empty() else "Season 2 ranked record"
+	_deck_contents.add_text("%s · %d wins · %d losses · %d draws\n" % [record_label, wins, losses, draws])
+	if not previous.is_empty() and not _is_own_profile_selected():
+		_append_season_one_record(previous)
 	var owner_name := str(_selected_entry.get("owner_name", "")).strip_edges()
 	if not owner_name.is_empty():
 		_deck_contents.add_text("Created by: %s\n" % owner_name)
@@ -641,6 +645,9 @@ func _render_own_profile_record() -> void:
 			continue
 		var heading := "Bo%d ranked record" % best_of if _own_profile_summary.has("ranked_bo3_progress") else "Ranked record"
 		_add_record_heading("%s · Season %s" % [heading, progress["season"]])
+		var previous: Dictionary = progress.get("season_1", {})
+		if not previous.is_empty():
+			_append_season_one_record(previous)
 		_deck_contents.add_text("Peak %s (%d★) · Ranked matches %d · Win streak %d\n" % [
 			progress["peak_rank_name"], progress["peak_stars"], progress["matches"], progress["win_streak"],
 		])
@@ -666,6 +673,11 @@ func _render_own_profile_record() -> void:
 			displayed += 1
 			if displayed >= 3:
 				break
+
+func _append_season_one_record(record: Dictionary) -> void:
+	_deck_contents.add_text("Season 1 · %s · %d-%d-%d\n" % [
+		record["rank_name"], record["wins"], record["losses"], record["draws"],
+	])
 
 func _render_record_breakdown(heading: String, records, name_key: String, fallback_name: String, limit: int = 0) -> void:
 	if not records is Array or records.is_empty():

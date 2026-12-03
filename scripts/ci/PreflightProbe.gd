@@ -88,6 +88,7 @@ func run() -> bool:
 	_check_json_store_round_trip(failures)
 	_check_match_supervisor_launch_config(failures)
 	_check_ranked_progression(failures)
+	_check_ranked_season_rollover(failures)
 	_check_rank_badges(failures)
 	_check_dedicated_ranked_history(failures)
 	_check_ranked_bot_pool(failures)
@@ -1226,6 +1227,93 @@ func _check_ranked_progression(failures: PackedStringArray) -> void:
 			or int(summary["matches"]) <= 0:
 		failures.append("Season rollover changed rank, peak, or match totals instead of carrying them")
 
+func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
+	var rollover = preload("res://scripts/server/RankedSeasonRollover.gd")
+	var bo1 := RankedBotDeckPoolScript.new()
+	var bo3 := RankedBotDeckPoolScript.new()
+	for index in range(14):
+		var id := "test_%d" % index
+		var fixture := _bot_pool_result(id, id, {"Thor": 1, "Variant": index}, "win")
+		fixture["deck_name"] = "Thor: Old name %d" % index
+		fixture["wins"] = 10
+		fixture["losses"] = 10
+		fixture["draws"] = 0
+		fixture["win_streak"] = 4
+		for format in [1, 3]:
+			var pool := bo1 if format == 1 else bo3
+			var god_pool: Dictionary = pool._by_god.get_or_add("Thor", pool._new_god_pool())
+			var deck: Dictionary = fixture.duplicate(true)
+			deck["stars"] = 45 - index if format == 1 else 40 + index if index < 6 else 0
+			if index == 6:
+				deck.merge({"wins": 12, "losses": 9, "stars": 14}, true)
+			elif index == 7:
+				deck.merge({"wins": 5, "losses": 2, "stars": 5}, true)
+			elif index == 8:
+				deck.merge({"wins": 0, "losses": 8, "stars": 0}, true)
+			elif index == 9:
+				deck.merge({"wins": 13, "losses": 7, "stars": 1}, true)
+			elif index >= 10:
+				deck.merge({"wins": 5, "losses": 2, "stars": 14 - index}, true)
+			god_pool["quarantined_lists" if index == 8 else "lists"].append(deck)
+	var community_id := "community_test"
+	var submission := _bot_pool_result(community_id, community_id, {"Thor": 1}, "win")
+	submission.merge({"deck_name": "Thor: Community deck", "owner_name": "Tester",
+		"wins": 13, "losses": 12, "draws": 0, "stars": 65, "win_streak": 1})
+	var unplayed := submission.duplicate(true)
+	unplayed["deck_name"] = "Thor: Community entrant"
+	unplayed["cards"] = {"Thor": 1, "Other card": 1}
+	var submissions := {community_id: submission, "unplayed_community": unplayed}
+	bo1._by_god["Thor"]["lists"].append(submission)
+	bo1.sync_community_bots(submissions)
+	bo3.sync_community_bots(submissions)
+	var plan: Dictionary = rollover.build(bo1, bo3, Time.get_unix_time_from_system())
+	if plan.is_empty():
+		failures.append("Ranked season did not build a rollover for both formats")
+		return
+	var allowed_names: Array = RankedBotDeckPoolScript.NAME_POOLS["Thor"]
+	# Top four in Bo1 are 0–3, top four in Bo3 are 2–5. Add the best
+	# ratio with 21 games, then fill by the 2.5:1 rule. Two qualifiers
+	# share the challenger slot in order of their Season 1 rank.
+	var expected := ["test_0", "test_1", "test_2", "test_3", "test_4", "test_5", "test_6", "test_7",
+		"test_10", "test_11", community_id, "unplayed_community"]
+	for format in [1, 3]:
+		var pool := bo1 if format == 1 else bo3
+		pool.start_ranked_season(plan["rosters"][str(format)])
+		pool.sync_community_bots(submissions)
+		var god_summary: Dictionary = pool.get_ladder_summary()["gods"][0]
+		var rows: Array = god_summary["lists"]
+		var actual := []
+		for row: Dictionary in rows:
+			actual.append(row["list_id"])
+			if row["wins"] != 0 or row["losses"] != 0 or row["draws"] != 0:
+				failures.append("A bot kept its Season 1 record on the Season 2 ladder")
+			if row["owner_name"].is_empty() and row["name"].trim_prefix("Thor: ") not in allowed_names:
+				failures.append("A Season 2 bot used a name outside its established pool")
+		actual.sort()
+		expected.sort()
+		if actual != expected:
+			failures.append("Season rollover did not fill ten permanent slots by qualification priority")
+		if god_summary["challenger"].get("list_id") != "test_12" or not pool.get_deck_details("test_13").is_empty():
+			failures.append("Season rollover did not keep excess qualifiers in a single challenger queue")
+		var qualified := pool.get_deck_details("test_0")
+		var held := pool.select_deck({}, RandomNumberGenerator.new(), 0, true)
+		var archived := pool.get_deck_details("test_9", true)
+		if qualified["stars"] != 24 or qualified["season_1"]["wins"] != 10 \
+				or held.get("list_id") != "test_8" or archived.get("list_id") != "test_9":
+			failures.append("Season rollover lost transferred stars, Season 1 records, or quarantine membership")
+		var result := _bot_pool_result("season_2_win", "test_0", {}, "win", true)
+		result["best_of"] = format
+		pool.refresh([result])
+		var replayed := pool.get_deck_details("test_0")
+		if replayed["wins"] != 1 or replayed["stars"] != 24 + RankedProgressionScript.star_multiplier_for_format(format):
+			failures.append("Bot season replay did not start at the transferred rank")
+		pool.refresh([])
+		if pool.get_deck_details("test_0") != qualified:
+			failures.append("Bot season replay did not restore its saved starting rank and archived record")
+		pool.refresh([_bot_pool_result("season_2_trial", "test_12", {}, "loss", true)])
+		if pool.get_ladder_summary()["gods"][0]["challenger"].get("list_id") != "test_13":
+			failures.append("The next qualified bot did not take the challenger slot after a trial")
+
 func _check_rank_badges(failures: PackedStringArray) -> void:
 	var ranks := ["Iron III", "Bronze V", "Silver V", "Gold V", "Diamond V", "Ascendant V", "Divine"]
 	var defaults := ["Wolf Cub", "Minotaur Footsoldier", "Berserker", "En-hedu-anna", "Nergal Lion", "Enki, Lord of Eridu", "Freyja"]
@@ -1387,6 +1475,22 @@ func _check_dedicated_ranked_history(failures: PackedStringArray) -> void:
 		failures.append("Ranked records by god missed results or mixed seasons or formats")
 	if reader.get_human_ladder(usernames, 1)[0]["wins"] != 4:
 		failures.append("The seasonal records by god changed the ladder's lifetime totals")
+	reader.set_ranked_season_cutover(Time.get_unix_time_from_system())
+	for format in [1, 3]:
+		var reset := reader.get_human_ladder(usernames, format)[0]
+		if reset["wins"] != 0 or reset["losses"] != 0 or reset["draws"] != 0 \
+				or reset["rank"] != "Iron III" or not reset["recent_matches"].is_empty() \
+				or reset["season_1"]["wins"] != (4 if format == 1 else 1):
+			failures.append("The player ladder failed to reset its current format record or archive Season 1")
+	var gold := {
+		"season": 1, "points": 39, "peak_points": 39, "matches": 24, "win_streak": 2, "last_delta": 1,
+		"wins": 23, "losses": 1,
+	}
+	var transferred := RankedProgressionScript.summarize(gold, 2)
+	if transferred["rank_name"] != "Silver V" or transferred["stars"] != 0 \
+			or transferred["matches"] != 0 or transferred["win_streak"] != 0 \
+			or transferred["season_1"]["rank_name"] != "Gold V":
+		failures.append("Season rollover did not transfer Gold V to the base of Silver V")
 	DirAccess.remove_absolute(old_result_path + ".bak")
 	DirAccess.remove_absolute(previous_season_path + ".bak")
 	for match_id in ["ranked_a", "ranked_b", "ranked_c", "ranked_d", "guest", "ranked_thor_loss", "ranked_hermes_draw", "ranked_previous_season"]:
@@ -8415,11 +8519,11 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	representation_pool.refresh(representation_results)
 	var preferred_gods := representation_pool.rank_underrepresented_gods(["Thor", "Odin", "Baldr"], rng)
 	var reserved_gods := representation_pool.rank_underrepresented_gods(["Thor", "Odin", "Baldr"], rng, {"Baldr": 3})
-	var nearly_full_gods := representation_pool.rank_underrepresented_gods(["Thor", "Odin", "Baldr"], rng, {"Thor": 6, "Odin": 12, "Baldr": 14})
-	var full_gods := representation_pool.rank_underrepresented_gods(["Thor", "Odin", "Baldr"], rng, {"Thor": 7, "Odin": 12, "Baldr": 14})
+	var nearly_full_gods := representation_pool.rank_underrepresented_gods(["Thor", "Odin", "Baldr"], rng, {"Thor": 2, "Odin": 8, "Baldr": 10})
+	var full_gods := representation_pool.rank_underrepresented_gods(["Thor", "Odin", "Baldr"], rng, {"Thor": 3, "Odin": 8, "Baldr": 10})
 	if preferred_gods != ["Baldr", "Odin", "Thor"] or reserved_gods != ["Odin", "Baldr", "Thor"] \
 			or nearly_full_gods != ["Thor"] or not full_gods.is_empty():
-		failures.append("Fresh bot gods were not prioritized by representation with a shared fourteen-list cap")
+		failures.append("Fresh bot gods were not prioritized by representation with a shared ten-list cap")
 	pool.refresh(stored_results)
 	var first_list := pool.select_deck({}, rng, 1)
 	if first_list.get("deck_name") != "Thor: Bloodaxe" or first_list.get("stars") != 1:

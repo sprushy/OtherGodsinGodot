@@ -70,6 +70,7 @@ function Test-LobbyStartup {
         param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, [switch]$PassThru)
         Assert-Condition ($WorkingDirectory -eq $startupRoot -and $WindowStyle -eq 'Hidden') 'Startup must use the selected install directory and hide its process.'
         Assert-Condition ($ArgumentList -contains "ws_port=$Port") 'Startup must explicitly enable the configured WebSocket port.'
+        Assert-Condition ($ArgumentList -contains 'ranked_season=2') 'The public lobby update must request the one-time Season 2 rollover.'
         if ($WithConfig) {
             Assert-Condition ($env:OTHERGODS_PUBLIC_WEBSOCKET_URL -eq 'wss://startup.example.com') 'Startup must pass the configured public endpoint to Godot.'
         }

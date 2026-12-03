@@ -301,6 +301,8 @@ var _dedicated_lobby_connect_attempts_remaining: int = 0
 ## the card catalog and bot pools before it signals readiness.
 var _dedicated_lobby_ready_wait_started_msec: int = 0
 var _local_profile_store = null
+var _season_welcome_dialog: AcceptDialog
+var _season_welcome_seen_accounts: Dictionary = {}
 # Background startup preload (see prepare_startup_background): the profile
 # store parses a multi-megabyte JSON file and editor builds shell out to git for
 # the version label, so Main3D starts both on a Thread while the intro is the
@@ -2500,6 +2502,7 @@ func _connect_open_multiplayer_screen() -> void:
 		_apply_room_snapshot(_current_room_snapshot)
 		return
 	if _has_active_lobby_connection():
+		_maybe_request_profile_summary()
 		_queue_room_list_refresh()
 		return
 	_connect_from_lobby_screen("Connecting to lobby...")
@@ -13017,7 +13020,49 @@ func _on_profile_summary_received(summary) -> void:
 		return
 	_current_profile_summary = (summary as Dictionary).duplicate(true)
 	_refresh_profile_summary_label()
+	_maybe_show_ranked_season_welcome()
 	_request_recent_match_activity()
+
+func _maybe_show_ranked_season_welcome() -> void:
+	if not _is_multiplayer_screen_active() or not multiplayer_container.is_visible_in_tree() \
+			or not _has_active_lobby_connection() or is_instance_valid(_season_welcome_dialog):
+		return
+	var account_id := lobby_client.current_account_id
+	if account_id.is_empty() or _season_welcome_seen_accounts.has(account_id) \
+			or _current_profile_summary.get("profile_id") != lobby_client.current_profile_id \
+			or not bool(_current_profile_summary.get("show_season_2_welcome", false)):
+		return
+	var lines := PackedStringArray()
+	for best_of in [1, 3]:
+		var key := "ranked_bo3_progress" if best_of == 3 else "ranked_progress"
+		var previous: Dictionary = _current_profile_summary.get(key, {}).get("season_1", {})
+		if previous.is_empty():
+			continue
+		var old_rank := str(previous["rank_name"])
+		var starting_points := RankedProgressionScript.season_starting_points(int(previous["points"]))
+		var new_rank := str(RankedProgressionScript.summarize_bot_stars(starting_points)["name"])
+		var rank_line := "Bo%d · Season 1 finished at %s" % [best_of, old_rank]
+		if int(previous["league"]) > 0:
+			rank_line = "Congratulations on reaching %s in Season 1 Bo%d!" % [old_rank, best_of]
+		lines.append("%s\n%d stars transferred · Season 2 starts at %s" % [rank_line, starting_points, new_rank])
+	if lines.is_empty():
+		return
+	var dialog := AcceptDialog.new()
+	_season_welcome_dialog = dialog
+	dialog.title = "Welcome to Ranked Season 2"
+	dialog.dialog_text = "\n\n".join(lines)
+	dialog.ok_button_text = "Enter Arena"
+	dialog.confirmed.connect(_dismiss_ranked_season_welcome.bind(account_id))
+	dialog.canceled.connect(_dismiss_ranked_season_welcome.bind(account_id))
+	add_child(dialog)
+	dialog.popup_centered()
+
+func _dismiss_ranked_season_welcome(account_id: String) -> void:
+	_season_welcome_seen_accounts[account_id] = true
+	if is_instance_valid(lobby_client) and lobby_client.current_account_id == account_id:
+		lobby_client.acknowledge_ranked_season()
+	_season_welcome_dialog.queue_free()
+	_season_welcome_dialog = null
 
 func _on_account_settings_updated(account: Dictionary) -> void:
 	var account_email := str(account.get("email", "")).strip_edges().to_lower()

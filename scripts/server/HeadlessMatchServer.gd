@@ -173,6 +173,7 @@ func start_from_config(config: Dictionary) -> Error:
 		return ERR_INVALID_PARAMETER
 
 	match_session = MatchSessionScript.from_launch_config(config)
+	_match_history_store.set_ranked_season_cutover(match_session.ranked_season_cutover_unix)
 	if match_session == null:
 		startup_failed.emit("Failed to rebuild match session from launch config.")
 		return ERR_INVALID_DATA

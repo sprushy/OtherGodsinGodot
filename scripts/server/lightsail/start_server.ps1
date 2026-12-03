@@ -214,6 +214,8 @@ try {
             $godotLogPath
             "--"
             "server_mode=lobby"
+            # The lobby records the cutover once and reuses it on later starts.
+            "ranked_season=2"
             "lobby_host=$LobbyHost"
             "lobby_port=$LobbyPort"
             "match_port=$MatchPort"

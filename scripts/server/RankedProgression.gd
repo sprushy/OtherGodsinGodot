@@ -9,14 +9,24 @@ const FIRST_LEAGUE_WITHOUT_STREAK_BONUS := 4
 const WIN_STREAK_BONUS_THRESHOLD := 3
 const BO3_STAR_MULTIPLIER := 2
 const DIVINE := 6
+const FIRST_SEASON := 1
+const SECOND_SEASON := 2
 
 static func season_for_time(unix_time: float) -> int:
 	var date := Time.get_datetime_dict_from_unix_time(int(unix_time))
 	return int(date["year"]) * 12 + int(date["month"]) - 1
 
-# Seasons are a display label only. Points, peak, streak, and match totals
-# carry across month boundaries, so a season rollover never costs rank.
-# Empty progress is initialized here so callers can start from {}.
+static func season_starting_points(previous_points: int) -> int:
+	return _league_start(2) if previous_points >= _league_start(3) else 0
+
+static func season_record(points: int, record: Dictionary) -> Dictionary:
+	var rank := _rank_at(points)
+	return {
+		"rank_name": rank["name"], "league": rank["league"], "points": points,
+		"wins": int(record.get("wins", 0)), "losses": int(record.get("losses", 0)),
+		"draws": int(record.get("draws", 0)),
+	}
+
 static func advance_to_season(progress: Dictionary, season: int) -> void:
 	if progress.is_empty():
 		progress.merge({
@@ -28,6 +38,14 @@ static func advance_to_season(progress: Dictionary, season: int) -> void:
 			"last_delta": 0,
 		}, true)
 		return
+	if int(progress["season"]) == FIRST_SEASON and season == SECOND_SEASON:
+		var points := int(progress["points"])
+		var previous := season_record(points, progress)
+		var starting_points := season_starting_points(points)
+		progress.merge({
+			"season_1": previous, "points": starting_points, "peak_points": starting_points,
+			"wins": 0, "losses": 0, "draws": 0, "win_streak": 0, "matches": 0, "last_delta": 0,
+		}, true)
 	progress["season"] = season
 
 static func apply_result(progress: Dictionary, result: String, season: int, star_multiplier: int = 1) -> void:
@@ -39,12 +57,15 @@ static func apply_result(progress: Dictionary, result: String, season: int, star
 	var multiplier := maxi(1, star_multiplier)
 	match result:
 		"win":
+			progress["wins"] = int(progress.get("wins", 0)) + 1
 			streak += 1
 			points += win_bonus_stars(streak, previous_points) * multiplier
 		"loss":
+			progress["losses"] = int(progress.get("losses", 0)) + 1
 			streak = 0
 			points = maxi(points - multiplier, int(current_rank["floor_points"]))
 		"draw":
+			progress["draws"] = int(progress.get("draws", 0)) + 1
 			streak = 0
 		_:
 			return
@@ -98,7 +119,8 @@ static func summarize(progress: Dictionary, season: int) -> Dictionary:
 	@warning_ignore("integer_division")
 	var year := active_season / 12
 	return {
-		"season": "%04d-%02d" % [year, active_season % 12 + 1],
+		"season": str(active_season) if active_season in [FIRST_SEASON, SECOND_SEASON] else "%04d-%02d" % [year, active_season % 12 + 1],
+		"season_1": progress.get("season_1", {}).duplicate(),
 		"rank_name": rank["name"],
 		"points": points,
 		"stars": rank["stars"],

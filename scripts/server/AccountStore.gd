@@ -510,6 +510,25 @@ func get_account_count() -> int:
 	_ensure_loaded()
 	return _accounts_by_id.size()
 
+func has_pending_ranked_season_welcome(account_id: String, cutover_unix: float) -> bool:
+	_ensure_loaded()
+	var account: Dictionary = _accounts_by_id.get(account_id, {})
+	return not account.is_empty() and float(account.get("created_unix", 0)) < cutover_unix \
+		and not bool(account.get("season_2_welcome_seen", false))
+
+func mark_ranked_season_welcome_seen(account_id: String) -> bool:
+	_ensure_loaded()
+	var account: Dictionary = _accounts_by_id.get(account_id, {})
+	if account.is_empty():
+		return false
+	if bool(account.get("season_2_welcome_seen", false)):
+		return true
+	account["season_2_welcome_seen"] = true
+	if _save():
+		return true
+	account.erase("season_2_welcome_seen")
+	return false
+
 func _ensure_loaded() -> void:
 	if _loaded:
 		return

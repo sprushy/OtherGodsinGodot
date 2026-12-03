@@ -50,6 +50,7 @@ var spectator_match_tokens_by_session: Dictionary = {}
 var volunteer_spectate_reflector_ip: String = ""
 var volunteer_spectate_reflector_port: int = 0
 var series_best_of: int = 1
+var ranked_season_cutover_unix := 0.0
 var games_to_win: int = 1
 var series_game_number: int = 1
 var series_wins_by_session: Dictionary = {}
@@ -500,6 +501,7 @@ func to_launch_config() -> Dictionary:
 		"player_decks_by_session": player_decks_by_session.duplicate(true),
 		"player_identity_by_session": player_identity_by_session.duplicate(true),
 		"series_best_of": series_best_of,
+		"ranked_season_cutover_unix": ranked_season_cutover_unix,
 		"games_to_win": games_to_win,
 		"series_game_number": series_game_number,
 		"series_wins_by_session": series_wins_by_session.duplicate(true),
@@ -546,6 +548,7 @@ static func from_launch_config(config: Dictionary) -> MatchSession:
 	session.reconnect_window_seconds = int(config.get("reconnect_window_seconds", 90))
 	session.created_unix = int(config.get("created_unix", session.created_unix))
 	session.configure_series_format(int(config.get("series_best_of", 1)))
+	session.ranked_season_cutover_unix = float(config.get("ranked_season_cutover_unix", 0.0))
 	session.series_game_number = int(config.get("series_game_number", 1))
 	session.series_wins_by_session = _to_dictionary(config.get("series_wins_by_session", {}))
 	session.registered_player_decks_by_session = _to_dictionary(

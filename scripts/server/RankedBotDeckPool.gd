@@ -3,7 +3,7 @@ extends RefCounted
 const RankedProgressionScript = preload("res://scripts/server/RankedProgression.gd")
 const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
-const LISTS_PER_GOD := 14
+const LISTS_PER_GOD := 10
 const EARLY_RETIREMENT_GAMES := 60
 # During the first 20 games, quarantine as soon as a bot's actual win rate
 # (draws count as games but not wins) falls below 55%.
@@ -165,6 +165,8 @@ var _league_mode: bool = false
 var _league_list_ids: Array = []
 var _assigned_names_by_deck: Dictionary = {}
 var _community_bots_by_id: Dictionary = {}
+var _season_start: Dictionary = {}
+var _fixed_season_roster := false
 # Older matches may keep the submission ID after losing the community flag.
 var _community_bot_id_pattern := RegEx.create_from_string("^[0-9a-f]{12}_[A-HJ-NP-Z2-9]{12}$")
 
@@ -174,18 +176,22 @@ func set_deck_auditor(auditor: Callable) -> void:
 func refresh(results: Array[Dictionary]) -> void:
 	var last_result_id := str(results.back()["match_id"]) if not results.is_empty() else ""
 	if _replayed_match_count == results.size() and _last_replayed_id == last_result_id:
-		_ensure_unique_deck_names()
+		if not _fixed_season_roster:
+			_ensure_unique_deck_names()
 		return
 	var start := _replayed_match_count
 	if start <= 0 or start > results.size() or str(results[start - 1]["match_id"]) != _last_replayed_id:
 		# Out-of-order worker results need a full replay in finish order.
 		start = 0
-		_by_god.clear()
+		_by_god = _season_start.duplicate(true)
 		_eliminated_bot_match_ids.clear()
+		if _fixed_season_roster:
+			sync_community_bots(_community_bots_by_id)
 	_state_changed = true
 	for index in range(start, results.size()):
 		_apply_result(results[index])
-	_ensure_unique_deck_names()
+	if not _fixed_season_roster:
+		_ensure_unique_deck_names()
 	_replayed_match_count = results.size()
 	_last_replayed_id = last_result_id
 
@@ -195,6 +201,82 @@ func needs_save() -> bool:
 
 func get_eliminated_bot_match_ids() -> Dictionary:
 	return _eliminated_bot_match_ids.duplicate()
+
+func start_ranked_season(roster: Dictionary) -> void:
+	_fixed_season_roster = true
+	_by_god = roster.duplicate(true)
+	for pool: Dictionary in _by_god.values():
+		_start_next_season_trial(pool)
+	_season_start = _by_god.duplicate(true)
+	_replayed_match_count = 0
+	_last_replayed_id = ""
+	_state_changed = true
+
+func get_season_candidates() -> Array[Dictionary]:
+	var candidates: Array[Dictionary] = []
+	var recorded_community_ids := {}
+	for side: Dictionary in _collect_identity_sides(self):
+		var entry: Dictionary = side["entry"]
+		var list_id := str(entry["list_id"])
+		var location := str(side["location"])
+		var pool: Dictionary = _by_god[side["god_name"]]
+		if bool(entry.get("is_community_bot", false)) or _community_bots_by_id.has(list_id):
+			candidates.append({"key": "community|" + list_id, "deck": entry, "location": location})
+			recorded_community_ids[list_id] = true
+			continue
+		candidates.append({
+			"key": "%s|%s" % [side["god_name"], side["fingerprint"]],
+			"deck": entry, "location": location,
+			"ranked": location in ["lists", "challenger"] and not _is_quarantined_list(pool, list_id),
+		})
+	for list_id: String in _community_bots_by_id:
+		if not recorded_community_ids.has(list_id):
+			var list := _new_community_list(list_id, _community_bots_by_id[list_id])
+			if not str(list["god_name"]).is_empty():
+				candidates.append({"key": "community|" + list_id, "deck": list, "location": "lists"})
+	return candidates
+
+func _new_community_list(list_id: String, submission: Dictionary) -> Dictionary:
+	return {
+		"list_id": list_id, "god_name": str(submission.get("god_name", "")),
+		"deck_name": str(submission["deck_name"]),
+		"owner_name": str(submission.get("owner_name", submission.get("account_id", ""))).strip_edges(),
+		"is_community_bot": true, "excluded_from_matchmaking": bool(submission.get("quarantined", false)),
+		"cards": submission.get("cards", {}).duplicate(true),
+		"reinforcements": submission.get("reinforcements", {}).duplicate(true),
+		"special_setup": submission.get("special_setup", {}).duplicate(true),
+		"wins": 0, "losses": 0, "draws": 0, "stars": 0, "win_streak": 0,
+	}
+
+func _add_season_community_bots() -> void:
+	for list_id: String in _community_bots_by_id:
+		var submission: Dictionary = _community_bots_by_id[list_id]
+		var god_name := str(submission.get("god_name", ""))
+		if god_name.is_empty():
+			continue
+		var pool: Dictionary = _by_god.get_or_add(god_name, _new_god_pool())
+		if not _find_list_by_id(pool, list_id).is_empty():
+			continue
+		pool["lists"].append(_new_community_list(list_id, submission))
+		_state_changed = true
+
+func _apply_season_result(result: Dictionary, list_id: String) -> void:
+	var pool: Dictionary = _by_god.get(result["god_name"], {})
+	var challenger: Dictionary = pool.get("challenger", {})
+	if challenger.get("list_id", "") == list_id and not challenger.is_empty():
+		_update_record(challenger, result["result"], int(result.get("best_of", 1)))
+		if _get_played_match_count(challenger) >= int(challenger["trial_target_games"]):
+			_resolve_trial(pool)
+		return
+	for location in ["lists", "quarantined_lists", "inactive_lists"]:
+		for list: Dictionary in pool.get(location, []):
+			if list["list_id"] == list_id:
+				_update_record(list, result["result"], int(result.get("best_of", 1)))
+				return
+
+func _start_next_season_trial(pool: Dictionary) -> void:
+	if pool["challenger"].is_empty() and not pool["pending"].is_empty():
+		_start_trial(pool, pool["pending"].pop_front())
 
 func _ensure_unique_deck_names() -> void:
 	var decks: Array[Dictionary] = []
@@ -343,6 +425,9 @@ func get_ladder_summary() -> Dictionary:
 			var summary := _summarize_list(list)
 			summary["quarantined"] = _is_quarantined_list(pool, list["list_id"])
 			lists.append(summary)
+		for list: Dictionary in pool.get("quarantined_lists", []):
+			if bool(list.get("season_qualified", false)):
+				lists.append(_summarize_list(list))
 		if lists.is_empty():
 			continue
 		var challenger: Dictionary = pool["challenger"]
@@ -370,6 +455,12 @@ func get_quarantined_ladder_summary() -> Array[Dictionary]:
 			entry["god_name"] = god_name
 			entry["quarantine_status"] = "Matchmaking pool" if held_by_id.has(list_id) else "Challenger trial"
 			entries.append(entry)
+		if _fixed_season_roster:
+			for list: Dictionary in pool.get("inactive_lists", []):
+				var entry := _summarize_list(list)
+				entry["god_name"] = god_name
+				entry["quarantine_status"] = "Season quarantine"
+				entries.append(entry)
 	return entries
 
 func set_league_mode(enabled: bool) -> void:
@@ -462,6 +553,8 @@ func sync_community_bots(community_bots_by_id: Dictionary) -> void:
 	# persist those changes instead of only saving on result-driven replays.
 	if not removed_ids.is_empty():
 		_state_changed = true
+	if _fixed_season_roster:
+		_add_season_community_bots()
 
 func _is_inactive_community_bot(deck: Dictionary, list_id: String) -> bool:
 	return not _community_bots_by_id.has(list_id) and (
@@ -772,6 +865,7 @@ func _summarize_list(list: Dictionary) -> Dictionary:
 		"losses": list["losses"],
 		"draws": list["draws"],
 		"matchmaking_excluded": bool(list.get("excluded_from_matchmaking", false)),
+		"season_1": list.get("season_1", {}).duplicate(),
 	}
 
 func get_deck_details(list_id: String, quarantined_only: bool = false) -> Dictionary:
@@ -784,8 +878,11 @@ func get_deck_details(list_id: String, quarantined_only: bool = false) -> Dictio
 		for list: Dictionary in pool["lists"]:
 			if list["list_id"] == list_id and (not quarantined_only or _is_quarantined_list(pool, list_id)):
 				return _deck_details(list)
-		if quarantined_only:
-			for list: Dictionary in pool.get("quarantined_lists", []):
+		for list: Dictionary in pool.get("quarantined_lists", []):
+			if list["list_id"] == list_id and (quarantined_only or bool(list.get("season_qualified", false))):
+				return _deck_details(list)
+		if quarantined_only and _fixed_season_roster:
+			for list: Dictionary in pool.get("inactive_lists", []):
 				if list["list_id"] == list_id:
 					return _deck_details(list)
 	return {}
@@ -802,6 +899,7 @@ func _deck_details(list: Dictionary) -> Dictionary:
 		"draws": int(list.get("draws", 0)),
 		"stars": int(list.get("stars", 0)),
 		"win_streak": int(list.get("win_streak", 0)),
+		"season_1": list.get("season_1", {}).duplicate(),
 		"cards": list["cards"].duplicate(),
 		"reinforcements": list["reinforcements"].duplicate(),
 		"special_setup": list["special_setup"].duplicate(true),
@@ -1090,6 +1188,8 @@ func load_state(path: String) -> bool:
 	# The loaded state matches the file on disk; only genuine repairs below
 	# (or later refreshes/syncs) should mark state as needing a save.
 	_state_changed = false
+	if _fixed_season_roster:
+		return true
 	if int(loaded.get("star_rules_version", 1)) < STAR_RULES_VERSION:
 		# Records saved under older star math are replayed from the full
 		# result history so the new rule applies retroactively.
@@ -1238,6 +1338,9 @@ func _apply_result(result: Dictionary) -> void:
 	# trials. Records are rebuilt by replaying history, so this applies
 	# retroactively on the next full replay.
 	if outcome == "loss" and not bool(result.get("is_self_play", false)):
+		return
+	if _fixed_season_roster:
+		_apply_season_result(result, list_id)
 		return
 	var pool: Dictionary = _by_god.get_or_add(god_name, _new_god_pool())
 	var lists: Array = pool["lists"]
@@ -1427,14 +1530,19 @@ func _apply_result(result: Dictionary) -> void:
 
 func _start_trial(pool: Dictionary, challenger: Dictionary) -> void:
 	var lists: Array = pool["lists"]
-	_name_list(challenger, lists)
+	if not _fixed_season_roster:
+		_name_list(challenger, lists)
 	var weakest: Dictionary = {}
 	# Challenge the lowest-ranked incumbent of this god.
 	for list: Dictionary in lists:
+		if _fixed_season_roster and bool(list.get("is_community_bot", false)):
+			continue
 		if weakest.is_empty() or _is_higher_ranked(weakest, list):
 			weakest = list
 	pool["quarantined_id"] = weakest["list_id"]
 	challenger["trial_target_games"] = _get_played_match_count(weakest)
+	if _fixed_season_roster:
+		challenger["trial_target_games"] = maxi(1, int(challenger["trial_target_games"]))
 	pool["challenger"] = challenger
 	if _get_played_match_count(challenger) >= int(challenger["trial_target_games"]):
 		_resolve_trial(pool)
@@ -1524,6 +1632,19 @@ func _resolve_trial(pool: Dictionary) -> void:
 			incumbent_index = i
 			break
 	var incumbent: Dictionary = lists[incumbent_index]
+	if _fixed_season_roster:
+		var challenger_wins := _has_stronger_record(challenger, incumbent)
+		if _get_played_match_count(incumbent) == 0:
+			challenger_wins = int(challenger["wins"]) > int(challenger["losses"])
+		if challenger_wins:
+			lists[incumbent_index] = challenger
+			_archive_list(pool, incumbent)
+		else:
+			_archive_list(pool, challenger)
+		pool["quarantined_id"] = ""
+		pool["challenger"] = {}
+		_start_next_season_trial(pool)
+		return
 	if _has_stronger_record(challenger, incumbent):
 		_archive_list(pool, incumbent)
 		_remove_ladder_list(pool, incumbent)
