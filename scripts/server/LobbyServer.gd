@@ -97,6 +97,7 @@ var use_default_multiplayer: bool = false
 var allow_insecure_account_auth: bool = false
 var start_ranked_season_two := false
 var _ranked_season_cutover_unix := 0.0
+var _ranked_season_roster_version := 0
 
 var sessions_by_id: Dictionary = {}
 var session_id_by_peer: Dictionary = {}
@@ -216,7 +217,11 @@ func _bot_pool(best_of: int) -> RankedBotDeckPoolScript:
 
 func _bot_pool_state_path(best_of: int) -> String:
 	var name := "bot_pool_state_bo3" if best_of == 3 else "bot_pool_state"
-	return name + ("_season_2_open_roster.json" if _ranked_season_cutover_unix > 0.0 else ".json")
+	if _ranked_season_cutover_unix <= 0.0:
+		return name + ".json"
+	if _ranked_season_roster_version >= RankedSeasonRolloverScript.ROSTER_VERSION:
+		return name + "_season_2_roster_v%d.json" % _ranked_season_roster_version
+	return name + "_season_2_open_roster.json"
 
 func _configure_ranked_season() -> void:
 	var path := ServerPathsScript.get_server_data_file_path(RankedSeasonRolloverScript.STORE_FILE)
@@ -235,7 +240,14 @@ func _configure_ranked_season() -> void:
 		if not season.is_empty() or FileAccess.file_exists(path) or FileAccess.file_exists(path + ".bak"):
 			push_error("LobbyServer: Season 2 rollover file is invalid.")
 		return
+	var roster_version := int(season.get("roster_version", 1))
+	if roster_version < RankedSeasonRolloverScript.ROSTER_VERSION:
+		var corrected := _requalify_ranked_season(path, rosters, cutover)
+		if not corrected.is_empty():
+			rosters = corrected["rosters"]
+			roster_version = int(corrected["roster_version"])
 	_ranked_season_cutover_unix = cutover
+	_ranked_season_roster_version = roster_version
 	match_history_store.set_ranked_season_cutover(cutover)
 	match_supervisor.ranked_season_cutover_unix = cutover
 	for best_of in [1, 3]:
@@ -246,6 +258,26 @@ func _configure_ranked_season() -> void:
 	_pool_state_paths.clear()
 	_clear_ladder_caches()
 	print("LobbyServer: ranked Season 2 active (UTC %s)." % Time.get_datetime_string_from_unix_time(int(cutover)))
+
+func _requalify_ranked_season(path: String, rosters: Dictionary, cutover: float) -> Dictionary:
+	# The original rollover saved the Season 1 pools before switching paths.
+	# Their standings retain the per-format top-four and ratio evidence.
+	var bo1 := RankedBotDeckPoolScript.new()
+	var bo3 := RankedBotDeckPoolScript.new()
+	if not bo1.load_state(ServerPathsScript.get_server_data_file_path("bot_pool_state.json")) \
+			or not bo3.load_state(ServerPathsScript.get_server_data_file_path("bot_pool_state_bo3.json")):
+		push_warning("LobbyServer: Season 2 roster correction requires both saved Season 1 bot pools.")
+		return {}
+	var corrected := RankedSeasonRolloverScript.requalify(rosters, bo1, bo3, cutover)
+	if corrected.is_empty():
+		push_warning("LobbyServer: the saved Season 1 bot pools did not cover the full Season 2 opening roster.")
+		return {}
+	if not RankedSeasonRolloverScript.save(path, corrected):
+		push_warning("LobbyServer: could not commit the corrected Season 2 roster.")
+		return {}
+	# The versioned pool cache will replay Season 2 results from the corrected
+	# opening roster, preserving each existing deck's ID and match history.
+	return corrected
 
 static func get_dedicated_bot_self_play_limit(launch_args: Dictionary) -> int:
 	var default_limit := MAX_BOT_SELF_PLAY
@@ -274,6 +306,8 @@ func _process(delta: float) -> void:
 		_seek_timeout_check_elapsed = 0.0
 		return
 	_lobby_frame_seconds = lerpf(_lobby_frame_seconds, delta, 0.08)
+	if _bot_history_broadcast_pending:
+		_broadcast_bot_match_history()
 	_seek_timeout_check_elapsed += delta
 	if _seek_timeout_check_elapsed < SEEK_TIMEOUT_CHECK_INTERVAL_SECONDS:
 		return
@@ -408,6 +442,8 @@ func stop_server() -> void:
 	ws_port = 0
 	_seek_timeout_check_elapsed = 0.0
 	_lobby_frame_seconds = 0.0
+	_bot_history_broadcast_pending = false
+	_bot_history_broadcast_last_msec = 0
 	_next_bot_self_play_msec = 0
 	sessions_by_id.clear()
 	session_id_by_peer.clear()
@@ -2271,18 +2307,11 @@ func _compare_live_bot_match_rank(a: Dictionary, b: Dictionary) -> bool:
 
 func _broadcast_bot_match_history() -> void:
 	var now_msec := Time.get_ticks_msec()
-	if now_msec - _bot_history_broadcast_last_msec >= _BOT_HISTORY_BROADCAST_MIN_INTERVAL_MSEC:
-		_bot_history_broadcast_last_msec = now_msec
-		_do_broadcast_bot_match_history()
-	else:
+	if now_msec - _bot_history_broadcast_last_msec < _BOT_HISTORY_BROADCAST_MIN_INTERVAL_MSEC:
 		_bot_history_broadcast_pending = true
-		call_deferred("_flush_pending_bot_history_broadcast")
-
-func _flush_pending_bot_history_broadcast() -> void:
-	if not _bot_history_broadcast_pending:
 		return
 	_bot_history_broadcast_pending = false
-	_bot_history_broadcast_last_msec = Time.get_ticks_msec()
+	_bot_history_broadcast_last_msec = now_msec
 	_do_broadcast_bot_match_history()
 
 func _do_broadcast_bot_match_history() -> void:
@@ -2344,7 +2373,7 @@ func _get_recent_match_activity_notifications() -> Array[Dictionary]:
 		var place_lookup: Dictionary = place_lookup_bo1
 		if best_of == 3:
 			if ladder_bo3.is_empty():
-				ladder_bo3 = _build_full_ladder_for_best_of(3)
+				ladder_bo3 = _get_cached_ladder(3)
 				place_lookup_bo3 = _build_ladder_place_lookup(ladder_bo3)
 			ladder = ladder_bo3
 			place_lookup = place_lookup_bo3
@@ -2708,20 +2737,12 @@ func _build_ladder_page(request: Dictionary, current_username: String = "") -> D
 	if quarantined_only:
 		ladder = _build_quarantined_bot_ladder(best_of)
 	elif best_of == 1 or best_of == 3:
-		# Deep-duplicate so per-request mutations (can_delete, filtering) don't
-		# corrupt the cache for other callers.
-		ladder = []
-		for row in _get_cached_ladder(best_of):
-			ladder.append(row.duplicate(true))
+		# Filtering can resize the array. Copy the row data only for the page
+		# sent to the client.
+		ladder = _get_cached_ladder(best_of).duplicate()
 	else:
 		ladder = _build_full_ladder_for_best_of(best_of)
-	# Annotate can_delete per request (depends on who is asking).
-	var trimmed_username := current_username.strip_edges()
-	for row in ladder:
-		var bot_owner := str(row.get("owner_name", "")).strip_edges()
-		var owns_bot := not bot_owner.is_empty() and bot_owner == trimmed_username
-		row["can_delete"] = not quarantined_only and owns_bot
-		row["can_quarantine"] = not quarantined_only and owns_bot
+	var bot_owner_username := "" if quarantined_only else current_username.strip_edges()
 	var player_type := LobbyProtocolScript.LADDER_FILTER_BOTS if quarantined_only \
 		else str(request.get("player_type", LobbyProtocolScript.LADDER_FILTER_EVERYONE))
 	if player_type == LobbyProtocolScript.LADDER_FILTER_PLAYERS or player_type == LobbyProtocolScript.LADDER_FILTER_BOTS:
@@ -2744,12 +2765,14 @@ func _build_ladder_page(request: Dictionary, current_username: String = "") -> D
 	if search_query.is_empty() and player_type == LobbyProtocolScript.LADDER_FILTER_EVERYONE and ladder.size() > 100:
 		ladder.resize(100)
 	if not is_paged:
-		return {"ladder": _public_ladder_rows(ladder, best_of), "supports_bot_records": true, "supports_ranked_god_records": true}
+		return {"ladder": _public_ladder_rows(ladder, best_of, bot_owner_username), "supports_bot_records": true, "supports_ranked_god_records": true}
 	var last_page := maxi(0, ceili(float(ladder.size()) / LobbyProtocolScript.LADDER_PAGE_SIZE) - 1)
 	var page := mini(int(request.get("page", 0)), last_page)
 	var start := page * LobbyProtocolScript.LADDER_PAGE_SIZE
 	return {
-		"ladder": _public_ladder_rows(ladder.slice(start, start + LobbyProtocolScript.LADDER_PAGE_SIZE), best_of),
+		"ladder": _public_ladder_rows(
+			ladder.slice(start, start + LobbyProtocolScript.LADDER_PAGE_SIZE), best_of, bot_owner_username
+		),
 		"supports_bot_records": true,
 		"supports_ranked_god_records": true,
 		"request_id": request.get("request_id", 0),
@@ -2885,14 +2908,17 @@ func _decorate_ladder_rows(rows: Array[Dictionary], best_of: int = 1) -> void:
 			if not row.has("recent_matches"):
 				row["recent_matches"] = match_history_store.get_recent_ranked_bot_matches_for_list(list_id, 10, false, best_of)
 
-func _public_ladder_rows(rows: Array[Dictionary], best_of: int = 1) -> Array[Dictionary]:
+func _public_ladder_rows(rows: Array[Dictionary], best_of: int, bot_owner_username: String) -> Array[Dictionary]:
 	_decorate_ladder_rows(rows, best_of)
 	# Rows are references into the cached ladder array, so strip private fields
 	# from per-request copies. Mutating the cached rows themselves would erase
 	# account ids that activity notifications still need.
 	var public_rows: Array[Dictionary] = []
 	for row in rows:
-		var public_row: Dictionary = row.duplicate()
+		var public_row: Dictionary = row.duplicate(true)
+		var can_manage_bot := not bot_owner_username.is_empty() and str(row.get("owner_name", "")).strip_edges() == bot_owner_username
+		public_row["can_delete"] = can_manage_bot
+		public_row["can_quarantine"] = can_manage_bot
 		var account_id := str(public_row.get("account_id", ""))
 		public_row.erase("account_id")
 		if not account_id.is_empty():

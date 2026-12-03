@@ -1255,6 +1255,19 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 			elif index >= 10:
 				deck.merge({"wins": 5, "losses": 2, "stars": maxi(0, 14 - index)}, true)
 			god_pool["quarantined_lists" if index == 8 else "lists"].append(deck)
+	for format in [1, 3]:
+		var pool := bo1 if format == 1 else bo3
+		var god_pool: Dictionary = pool._by_god["Thor"]
+		for record in [
+			["short_one", 6, 5] if format == 1 else ["short_one", 1, 0],
+			["short_two", 2, 0],
+			["undefeated", 3, 0] if format == 1 else ["undefeated", 6, 5],
+		]:
+			var id: String = record[0]
+			var deck := _bot_pool_result(id, id, {"Thor": 1, id: 1}, "win")
+			deck.merge({"deck_name": "Thor: " + id, "wins": record[1], "losses": record[2],
+				"draws": 0, "stars": int(record[1]), "win_streak": 0}, true)
+			god_pool["inactive_lists"].append(deck)
 	var community_id := "community_test"
 	var submission := _bot_pool_result(community_id, community_id, {"Thor": 1}, "win")
 	submission.merge({"deck_name": "Thor: Community deck", "owner_name": "Tester",
@@ -1270,6 +1283,29 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 	if plan.is_empty():
 		failures.append("Ranked season did not build a rollover for both formats")
 		return
+	var legacy_rosters: Dictionary = plan["rosters"].duplicate(true)
+	for format in ["1", "3"]:
+		var god_pool: Dictionary = legacy_rosters[format]["Thor"]
+		for deck: Dictionary in god_pool["inactive_lists"].duplicate():
+			if deck["list_id"] == "short_one":
+				god_pool["inactive_lists"].erase(deck)
+				god_pool["lists"].append(deck)
+			elif deck["list_id"] == "short_two":
+				god_pool["inactive_lists"].erase(deck)
+				deck["season_qualified"] = true
+				god_pool["quarantined_lists"].append(deck)
+	var corrected: Dictionary = rollover.requalify(legacy_rosters, bo1, bo3, plan["cutover_unix"])
+	if corrected["cutover_unix"] != plan["cutover_unix"]:
+		failures.append("Season requalification changed the original cutover")
+	for format in ["1", "3"]:
+		var repaired := RankedBotDeckPoolScript.new()
+		repaired.start_ranked_season(corrected["rosters"][format])
+		if not repaired.get_deck_details("short_one").is_empty() \
+				or not repaired.get_deck_details("short_two").is_empty() \
+				or repaired.get_deck_details("short_one", true).is_empty() \
+				or repaired.get_deck_details("short_two", true).is_empty() \
+				or repaired.get_deck_details("undefeated").is_empty():
+			failures.append("Season requalification did not preserve eligible bot IDs or archive ineligible bots")
 	var store_dir := ServerPathsScript.get_server_data_file_path("preflight_season_%d" % OS.get_process_id())
 	var marker_path := store_dir.path_join(rollover.STORE_FILE)
 	if not rollover.save(marker_path, plan):
@@ -1284,7 +1320,7 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 	# Top four in Bo1 are 0–3, top four in Bo3 are 2–5. Add the best
 	# ratio with 21 games and all qualifiers under the 2.5:1 rule.
 	var expected := ["test_0", "test_1", "test_2", "test_3", "test_4", "test_5", "test_6", "test_7",
-		community_id, "unplayed_community"]
+		community_id, "unplayed_community", "undefeated"]
 	for index in range(10, 25):
 		expected.append("test_%d" % index)
 	for format in [1, 3]:
@@ -1303,7 +1339,7 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 		actual.sort()
 		expected.sort()
 		if actual != expected:
-			failures.append("Season rollover excluded qualifying starters")
+			failures.append("Season rollover did not include exactly the qualifying starters")
 		if not god_summary["challenger"].is_empty():
 			failures.append("Season rollover put qualifying starters into the challenger slot")
 		var qualified := pool.get_deck_details("test_0")

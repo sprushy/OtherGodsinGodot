@@ -10511,8 +10511,6 @@ func _on_lobby_room_list_updated(rooms: Array) -> void:
 		_clear_current_seek_state()
 		retried_seek_switch = _retry_pending_seek_switch_after_room_clear()
 	_refresh_seek_list()
-	if lobby_client != null and lobby_client.is_authenticated():
-		lobby_client.request_bot_match_history()
 	if _current_room_snapshot.is_empty() and not retried_seek_switch:
 		if _open_seek_rooms.is_empty():
 			status_label.text = "No open seeks or live matches right now. Create one to start a match."
@@ -13350,7 +13348,7 @@ func _request_bot_ladder(page: int = -1) -> void:
 	)
 	await get_tree().create_timer(10.0).timeout
 	if is_instance_valid(_bot_ladder_view) and request_serial == _bot_ladder_request_serial:
-		_bot_ladder_view.set_status("The lobby did not respond. Try refreshing.", true)
+		_bot_ladder_view.set_status("Still waiting for the lobby…", true)
 
 func _on_bot_ladder_search_requested(_query: String) -> void:
 	if not is_instance_valid(_bot_ladder_view):
