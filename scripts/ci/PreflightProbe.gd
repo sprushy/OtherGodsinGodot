@@ -183,6 +183,7 @@ func run() -> bool:
 	_check_request_next(failures)
 	_check_tournament_void_retry(failures)
 	_check_gugalanna_celestial_charge(failures)
+	_check_garm_watchbeast_vs_stone_monkey(failures)
 	_release_fixtures()
 
 	if not failures.is_empty():
@@ -2832,6 +2833,35 @@ func _check_card_interception_exceptions(failures: PackedStringArray) -> void:
 	if not manager._can_intercept(drudge, swift, opponent):
 		failures.append("A muted Hermes still blocked a face-up Defensive interceptor")
 
+	# Incorporeal restricts engagement to Spirits or Mages, so a Mage is a legal
+	# interceptor; Gleipnir and paralysis must still lock it out of interception.
+	var lock_game := _new_fixture_game()
+	var mage_player := _new_fixture_player()
+	var ghost_player := _new_fixture_player()
+	lock_game.players.assign([mage_player, ghost_player])
+	var lock_manager := _new_fixture_match(lock_game)
+	var ghost := Edimmu.new()
+	ghost.card_owner = ghost_player
+	ghost_player.frontline_zones[0].add_card(ghost)
+	var bound_mage := HariiShaman.new()
+	bound_mage.card_owner = mage_player
+	bound_mage.creature_mode = Card.CreatureMode.DEFENSIVE
+	mage_player.reserve_zones[0].add_card(bound_mage)
+	if not lock_manager._can_intercept(bound_mage, ghost, mage_player):
+		failures.append("A Mage could not intercept an Incorporeal attacker")
+	var binding := Gleipnir.new()
+	binding.card_owner = mage_player
+	binding.attached_target = bound_mage
+	binding.on_attached(lock_game, bound_mage)
+	if lock_manager._can_intercept(bound_mage, ghost, mage_player):
+		failures.append("A Gleipnir-bound creature could still intercept an Incorporeal attacker")
+	binding.on_removed(lock_game)
+	if not lock_manager._can_intercept(bound_mage, ghost, mage_player):
+		failures.append("Removing Gleipnir did not restore interception eligibility")
+	bound_mage.apply_paralyze(ghost)
+	if lock_manager._can_intercept(bound_mage, ghost, mage_player):
+		failures.append("A Paralyzed creature could still intercept")
+
 func _check_bot_summon_and_intercept(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
@@ -4442,7 +4472,7 @@ func _check_bot_main_phase_combat_order(failures: PackedStringArray) -> void:
 	opponent.followers = 100
 	if not bot._take_main_phase_action() or recruit.current_zone not in player.frontline_zones \
 			or recruit.creature_mode != Card.CreatureMode.AGGRESSIVE or game.has_resolved_attack_this_turn:
-		failures.append("Bot attacked before summoning a third creature that could hit followers after the blocker fell")
+		failures.append("Bot missed the summon that lets a third creature attack after the blocker falls")
 	else:
 		for _step in range(8):
 			manager.advance_priority()
@@ -9566,3 +9596,62 @@ func _check_bot_gugalanna_celestial_charge(failures: PackedStringArray) -> void:
 		if lesser_target.current_zone != opponent.frontline_zones[0]:
 			failures.append("Bot's Celestial Charge chose the weaker target over Active Thor")
 	bot.detach()
+
+func _check_garm_watchbeast_vs_stone_monkey(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 3
+	opponent.followers = 100
+	var garm := GarmWatchdogOfHel.new()
+	garm.card_owner = player
+	garm.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[0].add_card(garm)
+	var monkey := StoneMonkey.new()
+	monkey.card_owner = opponent
+	monkey.creature_mode = Card.CreatureMode.DEFENSIVE
+	var monkey_zone := opponent.frontline_zones[0]
+	monkey_zone.add_card(monkey)
+
+	# Defensive Stone Monkey vs Garm: Stone Skin keeps it on board with 0 Follower loss.
+	game.resolve_combat_with_continuation(garm, monkey)
+	if monkey.current_zone != monkey_zone or opponent.followers != 100 \
+			or monkey in game.died_this_turn or monkey in game.destroyed_this_turn:
+		failures.append("Garm Watchbeast wrongly bypassed Stone Skin on a Defensive Stone Monkey")
+
+	# Aggressive Stone Monkey vs Garm: 6 Follower damage is dealt, but Stone Skin keeps it on board.
+	monkey.creature_mode = Card.CreatureMode.AGGRESSIVE
+	game.resolve_combat_with_continuation(garm, monkey)
+	if monkey.current_zone != monkey_zone or opponent.followers != 94 \
+			or monkey in game.died_this_turn or monkey in game.destroyed_this_turn:
+		failures.append("Garm Watchbeast wrongly bypassed Stone Skin on an Aggressive Stone Monkey")
+
+	# Bot forecast agrees Stone Monkey survives combat destruction by Garm.
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 1), 1)
+	if not bot._survives_combat_destruction_by(garm, monkey):
+		failures.append("Bot forecast wrongly assumed Garm kills Stone Monkey through Watchbeast")
+	bot.detach()
+
+	# Watchbeast still blocks effects affecting cards already in the Graveyard.
+	var dead_ally := Berserker.new()
+	dead_ally.card_owner = opponent
+	opponent.graveyard_zone.add_card(dead_ally)
+	var gala_tura := GalaTura.new()
+	gala_tura.card_owner = opponent
+	opponent.reserve_zones[0].add_card(gala_tura)
+	if not gala_tura.get_destroyed_trigger_targets(game).is_empty():
+		failures.append("Gala-Tura Destroyed trigger targeted a Graveyard creature through Watchbeast")
+
+	# Class Rend still sends Stone Monkey to the Abyss as intended.
+	var asag := AsagTheDestroyer.new()
+	asag.card_owner = player
+	asag.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[1].add_card(asag)
+	game.resolve_combat_with_continuation(asag, monkey)
+	if monkey.current_zone != opponent.abyss_zone:
+		failures.append("Asag Class Rend did not send Stone Monkey to the Abyss")

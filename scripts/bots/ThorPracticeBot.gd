@@ -1109,6 +1109,10 @@ func _execute_best_main_phase_line(
 		if not action.is_empty() and action.has("command"):
 			var line := action.duplicate()
 			line["line_score"] = baseline + int(action.get("score", 0))
+			# A recruit that joins this turn's combat must be summoned before the
+			# opener. Favor that expiring opportunity in close decisions, up to
+			# one mana of the projected combat gain.
+			line["line_score"] += mini(ECON_MANA_VALUE, int(action.get("summon_attack_gain", 0)))
 			if action["command"].get("type") == "request_attack":
 				line["line_score"] -= baseline
 			candidates.append(line)
@@ -1834,7 +1838,7 @@ func _survives_combat_destruction_by(attacker: Card, creature: Card, projected_c
 		return false
 	var replacement: Zone = field_creature.get_self_graveyard_replacement_zone(game_manager, true, true, false)
 	return replacement != null and replacement == field_creature.current_zone and not creature.abilities_suppressed_by_effects() \
-		and not game_manager._should_class_rend(attacker, field_creature) and not game_manager._is_watchbeast_active()
+		and not game_manager._should_class_rend(attacker, field_creature)
 
 # A creature the visible enemy cannot remove from combat but can beat in an
 # aggressive fight is a repeatable follower farm while it stays aggressive:
@@ -2871,6 +2875,8 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 					if candidate > best_score or prefers_hidden_tie or preferred_setup:
 						var plan := {"command": command.duplicate(), "score": candidate, "combat_score": candidate_combat,
 							"lethal": lethal, "risky_lethal": risky_lethal}
+						if uses_recruit and candidate_combat > baseline_score:
+							plan["summon_attack_gain"] = candidate_combat - baseline_score
 						plan["command"]["stealth"] = stealth
 						plan["command"].erase("payment_penalty")
 						if summon_source != null:
@@ -12639,8 +12645,7 @@ func _forecast_fenrir_devour(fenrir: Fenrir, danger: int, change: Dictionary, of
 			continue
 		var gain := Vector3i.ZERO
 		# Trollskap can remove the target from combat without awarding Devour stats.
-		var returns_to_hand := visible and target is DraugRevenant and not target.abilities_suppressed() \
-			and not game_manager._is_watchbeast_active()
+		var returns_to_hand := visible and target is DraugRevenant and not target.abilities_suppressed()
 		if visible and not returns_to_hand:
 			gain = Vector3i(target.get_effective_strength(), target.get_effective_resilience(), 0)
 		var value := CardStrategy.value(self, target)

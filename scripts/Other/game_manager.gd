@@ -2530,6 +2530,11 @@ func can_intercept_attack(
 ) -> bool:
 	if attacker.prevents_interception() or not can_interceptor_engage_attacker(defender, attacker):
 		return false
+	# Interception eligibility is shared by the manual/networked prompt path,
+	# bot planning, and the automatic follower check, so status locks must be
+	# enforced here rather than only in _can_intercept_followers.
+	if defender.is_paralyzed() or not defender.get_status_effect("cannot_intercept").is_empty():
+		return false
 	var minimum_distance := 2 if mode == Card.CreatureMode.AGGRESSIVE else 1
 	if row_distance < minimum_distance and not defender.has_reach(protected_target):
 		return false
@@ -4446,9 +4451,11 @@ func _send_to_graveyard_with_hook_resolved(
 	# Capture flight before leave hooks and zone movement clear combat effects.
 	var was_aerial := card.has_type("Aerial")
 	var replacement_zone: Zone = null
+	# Watchbeast only protects cards already in the Graveyard; pre-graveyard
+	# replacement effects (Stone Skin, Divine Resilience, Trollskap) prevent
+	# the card from reaching the Graveyard at all.
 	if class_rend_source == null and not (ignore_self_combat_replacement and combat_death) \
-			and card.has_method("get_self_graveyard_replacement_zone") and not card.abilities_suppressed_by_effects() \
-			and not _is_watchbeast_active():
+			and card.has_method("get_self_graveyard_replacement_zone") and not card.abilities_suppressed_by_effects():
 		replacement_zone = card.get_self_graveyard_replacement_zone(self, combat_death, destruction, send_to_abyss)
 
 	# Stone Skin and Divine Resilience replace the Graveyard with the card's own
@@ -4476,8 +4483,7 @@ func _send_to_graveyard_with_hook_resolved(
 			continue_callback.call()
 		return true
 	if class_rend_source == null and not (ignore_self_combat_replacement and combat_death) \
-			and card.has_method("request_self_graveyard_replacement_choice") and not card.abilities_suppressed_by_effects() \
-			and not _is_watchbeast_active():
+			and card.has_method("request_self_graveyard_replacement_choice") and not card.abilities_suppressed_by_effects():
 		if card.request_self_graveyard_replacement_choice(
 			self,
 			combat_death,
@@ -5380,8 +5386,6 @@ func _get_graveyard_replacement_sources(card: Card) -> Array[StructureCard]:
 	if card == null or card.card_type != Card.CardType.CREATURE:
 		return structures
 	if card.current_zone == null or not card.current_zone.is_board_zone():
-		return structures
-	if _is_watchbeast_active():
 		return structures
 	for structure in _get_active_structures():
 		if structure.replaces_graveyard_send(card, self):

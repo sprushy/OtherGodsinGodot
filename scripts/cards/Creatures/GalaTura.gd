@@ -60,13 +60,16 @@ func get_self_graveyard_replacement_zone(
 	call_deferred("_begin_destroy_trigger", game_manager, combat_death)
 	return null
 
-func get_destroyed_trigger_targets(_game_manager: GameManager) -> Array[Card]:
+func get_destroyed_trigger_targets(game_manager: GameManager) -> Array[Card]:
 	var valid_targets: Array[Card] = []
 	if card_owner == null or card_owner.graveyard_zone == null:
 		return valid_targets
 	for card in card_owner.graveyard_zone.cards:
-		if _is_valid_destroyed_trigger_target(card):
-			valid_targets.append(card)
+		if not _is_valid_destroyed_trigger_target(card):
+			continue
+		if game_manager != null and game_manager.is_immune_to_source(card, self, false):
+			continue
+		valid_targets.append(card)
 	return valid_targets
 
 func resolve_destroyed_trigger(game_manager: GameManager, chosen_targets: Array[Card]) -> String:
