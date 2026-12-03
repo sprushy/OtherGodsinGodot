@@ -314,11 +314,7 @@ func close_match(
 		return
 	var session = active_matches[match_id]
 	if session.is_bot_self_play():
-		var last_status := _load_status_file(session)
-		if last_status.get("status") == MatchSessionScript.STATUS_FINISHED:
-			final_status = MatchSessionScript.STATUS_FINISHED
-			reason = ""
-		_record_bot_match_close(session, final_status, reason, last_status)
+		final_status = _record_bot_match_close(session, final_status, reason)
 	_apply_final_status(session, final_status)
 	_shutdown_match_runtime(session, terminate_process)
 	active_matches.erase(match_id)
@@ -619,9 +615,16 @@ func _refresh_match(match_id: String, now_unix: int) -> void:
 	if session.has_spawned_process() and not OS.is_process_running(int(session.process_id)):
 		close_match(match_id, MatchSessionScript.STATUS_ABANDONED, false, "Worker process exited before recording a result.")
 
-func _record_bot_match_close(session, final_status: String, reason: String, status: Dictionary) -> void:
-	var path := ServerPathsScript.get_bot_review_path(str(session.match_id))
-	var review := JsonStoreScript.load_dictionary(path, {}, "BotSelfPlay")
+func _record_bot_match_close(session, final_status: String, reason: String) -> String:
+	var status := _load_status_file(session)
+	var review_path := ServerPathsScript.get_bot_review_path(str(session.match_id))
+	var review := JsonStoreScript.load_dictionary(review_path, {}, "BotSelfPlay")
+	# The worker can remove its status files before this poll. The final bot
+	# review persists through shutdown and still carries the result.
+	if status.get("status") == MatchSessionScript.STATUS_FINISHED \
+			or review.get("status") == MatchSessionScript.STATUS_FINISHED:
+		final_status = MatchSessionScript.STATUS_FINISHED
+		reason = ""
 	review["match_id"] = session.match_id
 	review["status"] = final_status
 	review["closed_unix"] = Time.get_unix_time_from_system()
@@ -642,7 +645,8 @@ func _record_bot_match_close(session, final_status: String, reason: String, stat
 	elif final_status == MatchSessionScript.STATUS_ABANDONED:
 		review["close_reason"] = str(status.get("reason", "Worker heartbeat or startup timed out."))
 	review["last_status"] = status
-	JsonStoreScript.save_json(path, review, "BotSelfPlay")
+	JsonStoreScript.save_json(review_path, review, "BotSelfPlay")
+	return final_status
 
 func _apply_final_status(session, final_status: String) -> void:
 	match final_status:

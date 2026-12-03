@@ -95,6 +95,7 @@ func run() -> bool:
 	_check_humbaba_augury_privacy(failures)
 	_check_json_store_round_trip(failures)
 	_check_match_supervisor_launch_config(failures)
+	_check_bot_worker_shutdown_result(failures)
 	_check_ranked_progression(failures)
 	_check_ranked_season_rollover(failures)
 	_check_rank_badges(failures)
@@ -1214,6 +1215,36 @@ func _check_match_supervisor_launch_config(failures: PackedStringArray) -> void:
 	other_supervisor._cleanup_launch_config(other_session)
 	other_supervisor.clear()
 	other_supervisor.free()
+
+func _check_bot_worker_shutdown_result(failures: PackedStringArray) -> void:
+	var supervisor := MatchSupervisorScript.new()
+	var closed_statuses: Array[String] = []
+	supervisor.match_closed.connect(func(_match_id: String, _room_id: String, status: String) -> void:
+		closed_statuses.append(status)
+	)
+	for expected_status in [MatchSessionScript.STATUS_FINISHED, MatchSessionScript.STATUS_ABANDONED]:
+		var match_id := "preflight_bot_shutdown_%s_%d" % [expected_status, OS.get_process_id()]
+		var session := MatchSessionScript.new(match_id, match_id, "127.0.0.1", 12345, ["BOT_A", "BOT_B"])
+		session.server_mode = MatchSessionScript.SERVER_MODE_DEDICATED_HEADLESS
+		session.status_file_path = supervisor._get_status_file_path_for_match(match_id)
+		var review_path := ServerPathsScript.get_bot_review_path(match_id)
+		var winner_index := 1 if expected_status == MatchSessionScript.STATUS_FINISHED else -1
+		if not JsonStoreScript.save_json(review_path, {
+			"match_id": match_id, "status": expected_status, "winner_index": winner_index, "turns": 14,
+		}, "preflight_probe"):
+			failures.append("Could not write the bot worker's final review")
+			continue
+		supervisor.active_matches[match_id] = session
+		# The worker removed its heartbeat file before the supervisor polled again.
+		var after_startup_grace := session.created_unix + MatchSupervisorScript.MATCH_STATUS_FILE_STARTUP_GRACE_SECONDS
+		supervisor._refresh_match(match_id, after_startup_grace)
+		var review := JsonStoreScript.load_dictionary(review_path, {}, "preflight_probe")
+		if closed_statuses.is_empty() or closed_statuses.pop_front() != expected_status \
+				or review.get("status") != expected_status or int(review.get("winner_index", -2)) != winner_index:
+			failures.append("MatchSupervisor did not preserve the bot worker's %s result after shutdown" % expected_status)
+		DirAccess.remove_absolute(review_path)
+		DirAccess.remove_absolute(review_path + ".bak")
+	supervisor.free()
 
 func _check_ranked_progression(failures: PackedStringArray) -> void:
 	var progress := {}
@@ -3191,6 +3222,10 @@ func _check_bot_prepare_and_reflect(failures: PackedStringArray) -> void:
 	attacker.strength = 4
 	if bot._choose_priority_response() == mirror:
 		failures.append("Bot spent Obsidian Reflection on a small Follower swing")
+	player.followers = 25
+	if bot._choose_priority_response() != mirror:
+		failures.append("Bot held Obsidian Reflection on a small swing with a nearly empty follower pool")
+	player.followers = 100
 	attacker.strength = 20
 	if bot._choose_priority_response() != mirror:
 		failures.append("Bot missed Obsidian Reflection on a direct follower attack")

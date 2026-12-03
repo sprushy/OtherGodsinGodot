@@ -979,8 +979,18 @@ func _score_obsidian_reflection(card: ObsidianReflection, action: CardAction, ta
 		return CardStrategy.BAD
 	var normal := _estimate_projected_attack_economy(action, {})
 	var reversed := _estimate_projected_attack_economy(action, {}, true, -1, false, true)
-	return _score_attack_economy(reversed) - _score_attack_economy(normal) - ECON_CARD_VALUE \
+	return _score_attack_economy(reversed) - _score_attack_economy(normal) - _obsidian_reflection_hold_value() \
 		- CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card))
+
+# The reversal is only worth a full card while the follower pool is healthy:
+# the opponent's attackers only grow over the coming turns, so holding the
+# mirror for a bigger reversal beats burning it on a scratch. As the pool
+# empties the same small reversal becomes a real stop, so the hold shrinks
+# with it and a threatened bot still spends the trap.
+func _obsidian_reflection_hold_value() -> int:
+	if bot_player == null:
+		return ECON_CARD_VALUE
+	return roundi(float(ECON_CARD_VALUE) * clampf(float(bot_player.followers) / 100.0, 0.0, 1.0))
 
 func _score_e2_abzu_dodge(source: E2Abzu, target: Card, action: CardAction) -> int:
 	if source == null or target == null or action == null or action.source_player != opponent:
