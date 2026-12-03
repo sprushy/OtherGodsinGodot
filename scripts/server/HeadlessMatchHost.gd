@@ -284,11 +284,7 @@ func _resolve_command_sender_info(sender_info: Dictionary) -> Dictionary:
 
 func _on_peer_connected(peer_id: int) -> void:
 	network_manager.assign_peer_to_player(peer_id, 1)
-	var state := GameState.serialize(game_manager, 1)
-	network_manager.broadcast_event_to_peer(peer_id, "full_state", {
-		state = state,
-		action_message = "Connected! Syncing game state.",
-	})
+	game_event_broadcaster.send_player_state(peer_id, 1, _get_match_join_state_message())
 
 func _on_match_join_requested(join_request: Dictionary, sender_info: Dictionary) -> void:
 	if network_manager == null or match_session == null:
@@ -330,11 +326,11 @@ func _on_match_join_requested(join_request: Dictionary, sender_info: Dictionary)
 			_send_spectator_reinforcement_phase(peer_id)
 		elif not _last_reinforcement_changes.is_empty() and not game_manager.is_game_over:
 			_send_spectator_series_game_started(peer_id)
-		var spectator_state := GameState.serialize(game_manager, GameState.SPECTATOR_VIEWER_INDEX, visible_player_indices)
-		network_manager.broadcast_event_to_peer(peer_id, "full_state", {
-			state = spectator_state,
-			action_message = game_manager.get_game_result_message() if game_manager.is_game_over else "Observing live match.",
-		})
+		game_event_broadcaster.send_player_state(
+			peer_id, GameState.SPECTATOR_VIEWER_INDEX,
+			game_manager.get_game_result_message() if game_manager.is_game_over else "Observing live match.",
+			visible_player_indices
+		)
 		return
 	var was_reconnect: bool = match_session.is_session_waiting_for_reconnect(session_id)
 	var player_index := int(match_session.authenticate_join(session_id, match_token, peer_id))
@@ -350,6 +346,7 @@ func _on_match_join_requested(join_request: Dictionary, sender_info: Dictionary)
 			"session_id": session_id,
 		})
 	if series_between_games:
+		game_event_broadcaster.send_action_log_history(peer_id, player_index)
 		return
 	game_event_broadcaster.send_player_state(peer_id, player_index, _get_match_join_state_message())
 

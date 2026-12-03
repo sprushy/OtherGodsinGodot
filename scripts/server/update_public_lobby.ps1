@@ -3,7 +3,8 @@ param(
     [string]$ReleaseTag = "",
     [string]$RepoOwner = "sprushy",
     [string]$RepoName = "OtherGodsinGodot",
-    [string]$AssetName = "OtherGodsServer-windows.zip"
+    [string]$AssetName = "OtherGodsServer-windows.zip",
+    [int]$MaintenanceEtaSeconds = 180
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,6 +23,9 @@ $VersionFile = Join-Path $ServerDir "release_version.txt"
 $StartScript = Join-Path $PSScriptRoot "start_public_lobby.ps1"
 $LogDir = Join-Path $RepoRoot "scripts\tmp"
 $LogFile = Join-Path $LogDir "public_lobby_updater.log"
+$ServerRuntimeDir = Join-Path $ServerDir "server_runtime"
+$ServerDataDir = Join-Path $ServerRuntimeDir "server_data"
+$MaintenanceFile = Join-Path $ServerDataDir "maintenance_state.json"
 $ReleaseApiUrl = if ($ReleaseTag.Trim()) {
     "https://api.github.com/repos/$RepoOwner/$RepoName/releases/tags/$ReleaseTag"
 } else {
@@ -40,6 +44,51 @@ function Write-Log {
     $line = "$timestamp $Message"
     Add-Content -LiteralPath $LogFile -Value $line
     Write-Host $line
+}
+
+function Write-MaintenanceActive {
+    param(
+        [string]$Reason = "Server update",
+        [int]$EtaSeconds = 180
+    )
+
+    New-Item -ItemType Directory -Force -Path $ServerDataDir | Out-Null
+    $state = [ordered]@{
+        active = $true
+        reason = $Reason
+        began_unix = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        eta_seconds = [Math]::Max(0, $EtaSeconds)
+    }
+    $json = $state | ConvertTo-Json -Compress
+    $tmp = "$MaintenanceFile.tmp"
+    [System.IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $tmp -Destination $MaintenanceFile -Force
+    Write-Log "Wrote active maintenance notice to $MaintenanceFile (eta=${EtaSeconds}s)"
+}
+
+function Write-MaintenanceEnded {
+    New-Item -ItemType Directory -Force -Path $ServerDataDir | Out-Null
+    $state = [ordered]@{}
+    if (Test-Path -LiteralPath $MaintenanceFile) {
+        try {
+            $loaded = Get-Content -LiteralPath $MaintenanceFile -Raw | ConvertFrom-Json
+            foreach ($prop in $loaded.PSObject.Properties) {
+                $state[$prop.Name] = $prop.Value
+            }
+        } catch {
+            Write-Log "Could not read existing maintenance state; writing a fresh tombstone: $($_.Exception.Message)"
+        }
+    }
+    $state["active"] = $false
+    $state["ended_unix"] = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if (-not $state.Contains("reason")) { $state["reason"] = "Server update" }
+    if (-not $state.Contains("began_unix")) { $state["began_unix"] = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+    if (-not $state.Contains("eta_seconds")) { $state["eta_seconds"] = [Math]::Max(0, $MaintenanceEtaSeconds) }
+    $json = [pscustomobject]$state | ConvertTo-Json -Compress
+    $tmp = "$MaintenanceFile.tmp"
+    [System.IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $tmp -Destination $MaintenanceFile -Force
+    Write-Log "Wrote maintenance ended tombstone to $MaintenanceFile"
 }
 
 function Normalize-Version {
@@ -219,6 +268,7 @@ if (-not $acquiredMutex) {
 }
 
 $tempRoot = $null
+$maintenanceActive = $false
 try {
     $headers = @{
         "User-Agent" = "OtherGodsPublicLobbyUpdater"
@@ -291,10 +341,42 @@ try {
         Move-Item -LiteralPath $legacyDownloadedConsole -Destination $preferredDownloadedConsole -Force
     }
 
+    $maintenanceActive = $false
+    try {
+        Write-Log "Announcing server maintenance window"
+        Write-MaintenanceActive -Reason "Server update" -EtaSeconds $MaintenanceEtaSeconds
+        $maintenanceActive = $true
+        # Give the lobby and match servers time to observe the maintenance file,
+        # broadcast notices, pause matches, and snapshot live lobby state.
+        Start-Sleep -Seconds 5
+    } catch {
+        Write-Log "Could not write maintenance notice: $($_.Exception.Message)"
+    }
+
     Write-Log "Stopping current public lobby server"
     & $StartScript -StopOnly
 
     Write-Log "Installing server build $latestVersion"
+    $knownLockedNames = @(
+        "OtherGodsServer.exe",
+        "OtherGodsServer_console.exe",
+        "OtherGodsServer.pck",
+        "ClaudeOtherGodsServer.exe",
+        "ClaudeOtherGodsServer_console.exe",
+        "ClaudeOtherGodsServer.pck"
+    )
+    foreach ($name in $knownLockedNames) {
+        $dest = Join-Path $ServerDir $name
+        if (Test-Path -LiteralPath $dest) {
+            $aside = "$dest.old"
+            Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+            try {
+                Move-Item -LiteralPath $dest -Destination $aside -Force -ErrorAction Stop
+            } catch {
+                Write-Log "Could not move locked file aside: $dest ($($_.Exception.Message))"
+            }
+        }
+    }
     $maxAttempts = 5
     for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
         try {
@@ -326,9 +408,32 @@ try {
     Write-Log "Restarting public lobby server"
     & $StartScript
 
+    if ($maintenanceActive) {
+        try {
+            # Leave the ended tombstone so the replacement lobby can restore live
+            # state and adopt paused match runtimes before the file ages out.
+            Write-MaintenanceEnded
+        } catch {
+            Write-Log "Could not write maintenance ended tombstone: $($_.Exception.Message)"
+        }
+    }
+
     Write-Log "Updated public lobby server from $currentVersion to $latestVersion"
 } catch {
     Write-Log "Update failed: $($_.Exception.Message)"
+    if ($maintenanceActive) {
+        try {
+            Write-Log "Attempting to restart the public lobby server after a failed update"
+            & $StartScript
+        } catch {
+            Write-Log "Could not restart the public lobby server after failure: $($_.Exception.Message)"
+        }
+        try {
+            Write-MaintenanceEnded
+        } catch {
+            Write-Log "Could not write maintenance ended tombstone after failure: $($_.Exception.Message)"
+        }
+    }
     throw
 } finally {
     if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) {

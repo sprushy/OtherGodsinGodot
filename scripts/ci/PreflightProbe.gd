@@ -35,6 +35,12 @@ class RecordingLobby extends LobbyServerScript:
 	func _send_to_peer(peer_id: int, message_type: String, payload: Dictionary) -> void:
 		events.append({"peer": peer_id, "type": message_type, "payload": payload})
 
+class RecordingMatchNetwork extends NetworkManagerScript:
+	var events: Array[Dictionary] = []
+
+	func broadcast_event_to_peer(peer_id: int, event_type: String, data: Dictionary) -> void:
+		events.append({"peer": peer_id, "type": event_type, "data": data})
+
 class BadgeTestAccountStore extends AccountStore:
 	var storage_path: String
 
@@ -83,6 +89,7 @@ func run() -> bool:
 	_check_target_prompt_refresh_during_submission(failures)
 	_check_network_payload_guards(failures)
 	_check_full_state_event_payload_budget(failures)
+	_check_late_join_action_log(failures)
 	_check_game_state_privacy(failures)
 	_check_public_deck_knowledge(failures)
 	_check_humbaba_augury_privacy(failures)
@@ -889,6 +896,68 @@ func _check_full_state_event_payload_budget(failures: PackedStringArray) -> void
 				payload_bytes,
 			])
 	network_manager.free()
+
+func _check_late_join_action_log(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var owner := _new_fixture_player()
+	owner.player_name = "Hermes"
+	game.players.assign([owner, _new_fixture_player()])
+	game.current_player = owner
+	game.turn_player = owner
+	game.turn_number = 1
+	var manager := _new_fixture_match(game)
+	var network := RecordingMatchNetwork.new()
+	var broadcaster := GameEventBroadcaster.new(game, manager, network)
+	broadcaster._broadcast_turn_upkeep_started(1, 0)
+	var priest := MasmassuPriest.new()
+	priest.card_owner = owner
+	priest.is_stealth = true
+	priest.is_face_down = true
+	owner.frontline_zones[0].add_card(priest)
+	manager.move_validated.emit({"type": "play_creature", "card_uid": priest.uid})
+	priest.is_stealth = false
+	priest.is_face_down = false
+	for index in range(260):
+		broadcaster.broadcast_current_state("Action %d. %s" % [index, "x".repeat(900)])
+	if not network.events.is_empty():
+		failures.append("action log fixture unexpectedly had a live viewer")
+	var spectator_index := GameState.SPECTATOR_VIEWER_INDEX
+	broadcaster.send_player_state(2, spectator_index, "Observing live match.")
+	var history: Array[String] = []
+	for event in network.events:
+		if event["type"] != "action_log_history":
+			continue
+		var data: Dictionary = event["data"]
+		if bool(data["replace"]) != history.is_empty():
+			failures.append("action log history should replace only on its first packet")
+		if network.get_game_event_payload_rejection_reason(event["type"], data) != "":
+			failures.append("action log history exceeded the transport payload budget")
+		history.append_array(data["messages"])
+	if history.size() != 262 or not history[0].begins_with("Turn 1") or not history.back().begins_with("Action 259"):
+		failures.append("late spectator did not receive the entire game log in order")
+	elif history[1] != "Summoned Hidden card in Stealth.":
+		failures.append("late spectator's history did not preserve the masked Stealth summon")
+	if network.events.back()["type"] != "full_state" or network.events.back()["data"].has("log_action"):
+		failures.append("late spectator's board snapshot was sent before history or marked as a log action")
+	network.events.clear()
+	network.spectator_peer_ids.append(2)
+	broadcaster.broadcast_current_state("Live action.")
+	if network.events.size() != 1 or not bool(network.events[0]["data"].get("log_action", false)):
+		failures.append("the live action log did not continue after spectator history")
+	network.spectator_peer_ids.clear()
+	network.events.clear()
+	broadcaster.send_action_log_history(3, 0)
+	var own_messages: Array = network.events[0]["data"]["messages"]
+	if own_messages.size() < 2 or not str(own_messages[1]).contains(priest.card_name):
+		failures.append("rejoining player lost the private label for their own Stealth summon")
+	broadcaster.shutdown()
+	network.events.clear()
+	var next_game := GameEventBroadcaster.new(game, manager, network)
+	next_game.send_action_log_history(2, spectator_index)
+	if network.events.size() != 1 or not network.events[0]["data"]["messages"].is_empty():
+		failures.append("a new game inherited the previous game's action log")
+	next_game.shutdown()
+	network.free()
 
 func _check_game_state_privacy(failures: PackedStringArray) -> void:
 	var game_manager := _new_fixture_game()

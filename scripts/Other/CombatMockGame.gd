@@ -777,6 +777,7 @@ var _last_logged_action_text: String = ""
 var _action_label_log_suppressed: bool = false
 var _suppress_next_generic_prepare_log: bool = false
 var _last_network_action_log_event_id: int = -1
+var _uses_authoritative_action_log: bool = false
 var _action_log_layer: CanvasLayer = null
 var _action_log_popup_view: RichTextLabel = null
 var _action_log_hover_cards: Dictionary = {}
@@ -952,7 +953,7 @@ var _pending_ranked_timeout_priority_pass_turn: int = -1
 const TRANSIENT_UI_Z_INDEX := 2200
 const HOVER_PREVIEW_Z_INDEX := TRANSIENT_UI_Z_INDEX + 50
 const PRIORITY_SEAL_Z_INDEX := TRANSIENT_UI_Z_INDEX + 105
-const ACTION_LOG_MAX_MESSAGES := 250
+const MATCH_REPLAY_MAX_ENTRIES := 250
 const ACTION_LOG_PREVIEW_COUNT := 4
 const BOARD_ZONE_COLUMN_GAP := 2.0
 const BOARD_MAIN_COLUMN_COUNT := 7.0
@@ -5338,7 +5339,7 @@ func _set_action_label_text(message, force_log: bool = false, record_log: bool =
 func _capture_action_log_message(force: bool = false) -> void:
 	if action_label == null:
 		return
-	if _action_label_log_suppressed:
+	if _action_label_log_suppressed or _uses_authoritative_action_log:
 		return
 	var message = action_label.text.strip_edges()
 	if message == "":
@@ -5349,11 +5350,36 @@ func _capture_action_log_message(force: bool = false) -> void:
 		return
 	if _should_suppress_action_log_echo(message, force):
 		return
+	_append_action_log_message(message)
+
+func _append_action_log_message(message: String, capture_replay: bool = true) -> void:
+	if message.is_empty() or _is_internal_priority_log_message(message):
+		return
 	_last_logged_action_text = message
 	_action_log_messages.append(message)
-	_capture_match_replay_entry(message)
-	if _action_log_messages.size() > ACTION_LOG_MAX_MESSAGES:
-		_action_log_messages.pop_front()
+	if capture_replay:
+		_capture_match_replay_entry(message)
+		_refresh_action_log()
+
+func _clear_game_log() -> void:
+	_action_log_messages.clear()
+	_last_logged_action_text = ""
+	_last_network_action_log_event_id = -1
+	_suppress_next_generic_prepare_log = false
+	_action_label_log_suppressed = true
+	_close_match_replay_overlay()
+	_clear_match_replay_history()
+	_refresh_action_log()
+
+func _apply_action_log_history(data: Dictionary) -> void:
+	if not _is_networked_client:
+		return
+	_uses_authoritative_action_log = true
+	if bool(data.get("replace", false)):
+		_action_log_messages.clear()
+		_last_logged_action_text = ""
+	for message: String in data.get("messages", []):
+		_append_action_log_message(message, false)
 	_refresh_action_log()
 
 func _is_internal_priority_log_message(message: String) -> bool:
@@ -5603,7 +5629,7 @@ func _sync_match_replay_initial_snapshot() -> void:
 func _capture_match_replay_entry(action_message: String) -> void:
 	if not _should_capture_match_replay_for_message(action_message):
 		return
-	while _match_replay_entries.size() >= ACTION_LOG_MAX_MESSAGES:
+	while _match_replay_entries.size() >= MATCH_REPLAY_MAX_ENTRIES:
 		_match_replay_entries.pop_front()
 		if _match_replay_step_index > 0:
 			_match_replay_step_index -= 1
@@ -6729,7 +6755,7 @@ func start_game(
 		get_tree().create_timer(INITIAL_MATCH_STATE_TIMEOUT_SECONDS).timeout.connect(
 			_on_initial_match_state_timeout.bind(sync_generation), CONNECT_ONE_SHOT
 		)
-		_set_action_label_text("Joining match. Waiting for server state...")
+		_set_action_label_text("Joining match. Waiting for server state...", false, false)
 		update_ui()
 		_update_waiting_overlay()
 		return
@@ -6852,6 +6878,10 @@ func _connect_game_and_player_ui_signals() -> void:
 		player2.card_moved.connect(_on_local_player_card_moved)
 
 func _prepare_for_match_launch(status_message: String = "Connecting to match...") -> void:
+	_shutdown_match_client_transport()
+	if game_event_broadcaster != null:
+		game_event_broadcaster.shutdown()
+		game_event_broadcaster = null
 	_initial_state_sync_generation += 1
 	_pending_visual_game_result.clear()
 	_ranked_match_result.clear()
@@ -6898,8 +6928,8 @@ func _prepare_for_match_launch(status_message: String = "Connecting to match..."
 	_hide_pause_menu()
 	_hide_game_result_overlay()
 	_hide_reinforcement_overlay()
-	_close_match_replay_overlay()
-	_clear_match_replay_history()
+	_uses_authoritative_action_log = false
+	_clear_game_log()
 	_hide_corner_action_button()
 	_hide_devour_cancel_prompt()
 	_hide_hand_hover_preview()
@@ -6937,7 +6967,7 @@ func _prepare_for_match_launch(status_message: String = "Connecting to match..."
 	_pending_equip_actor = null
 	_pending_equip_target = null
 	_pending_equip_action = ""
-	_set_action_label_text(status_message)
+	_set_action_label_text(status_message, false, false)
 	_refresh_turn_label()
 	_refresh_side_stats()
 	_detach_container_children(board_container)
@@ -30023,6 +30053,7 @@ func _cancel_match_locally(result_message: String) -> void:
 	_pending_forfeit_return_to_menu = false
 	_pending_post_game_return_to_menu = false
 	_awaiting_initial_full_state = false
+	_match_maintenance_pause_waiting = false
 	_set_match_reconnect_wait(false)
 	_shutdown_match_client_transport()
 	if network_manager != null and network_manager.has_method("disconnect_client") and not bool(network_manager.get("is_server")):
@@ -31169,6 +31200,7 @@ func _submit_reinforcement_changes() -> void:
 		_reinforcement_status_label.text = "Validating and locking your deck..."
 
 func _begin_next_series_game(data: Dictionary) -> void:
+	_clear_game_log()
 	_reset_turn_activity_timers()
 	_network_priority_prompt_data.clear()
 	_pending_visual_game_result.clear()
@@ -31186,7 +31218,7 @@ func _begin_next_series_game(data: Dictionary) -> void:
 	_game_result_presented = false
 	_pending_forfeit_return_to_menu = false
 	_restore_corner_action_button()
-	_set_action_label_text("Next game starting...")
+	_set_action_label_text("Next game starting...", false, false)
 	update_ui()
 
 func _get_result_viewer():
@@ -31509,13 +31541,15 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 			_show_god_dialogue(int(data.get("player_index", -1)), str(data.get("phrase_id", "")))
 		"full_state":
 			_apply_full_state(data)
+		"action_log_history":
+			_apply_action_log_history(data)
 		"ui_interaction":
 			_apply_ui_interaction(data)
 		"match_join_ok":
 			_current_match_info.merge(data, true)
 			_refresh_forfeit_match_button_visibility()
 			_sync_priority_preferences_to_match(true)
-			_set_action_label_text("Match authenticated. Waiting for state sync...")
+			_set_action_label_text("Match authenticated. Waiting for state sync...", false, false)
 			update_ui()
 			_update_waiting_overlay()
 		"match_connect_retry_started":
@@ -31619,6 +31653,27 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 			_dismiss_transient_prompts()
 			_hide_priority_prompt()
 			_hide_intercept_prompt()
+			update_ui()
+		"match_paused":
+			var pause_message := str(data.get("message", "")).strip_edges()
+			if pause_message.is_empty():
+				pause_message = "Server update in progress. The match is paused and will resume automatically."
+			_match_maintenance_pause_waiting = true
+			_set_match_reconnect_wait(true, pause_message)
+			_set_action_label_text(pause_message)
+			_dismiss_transient_prompts()
+			_hide_priority_prompt()
+			_hide_intercept_prompt()
+			update_ui()
+		"match_resumed":
+			if not _match_maintenance_pause_waiting:
+				return
+			_match_maintenance_pause_waiting = false
+			_set_match_reconnect_wait(false)
+			var resume_message := str(data.get("message", "Server update complete. The match is resuming.")).strip_edges()
+			if resume_message.is_empty():
+				resume_message = "Server update complete. The match is resuming."
+			_set_action_label_text(resume_message)
 			update_ui()
 		"upkeep_needed":
 			# Server tells this client it's their turn and they need to choose upkeep
@@ -32349,14 +32404,17 @@ func _apply_full_state(data: Dictionary) -> void:
 	# Show server's action message if any
 	var msg: String = data.get("action_message", "")
 	var has_network_action_log_event_id := _is_networked_client and data.has("action_log_event_id")
+	var log_action := bool(data.get("log_action", false))
 	var is_new_network_action_log_event := false
-	if has_network_action_log_event_id:
+	if has_network_action_log_event_id and (log_action or not _uses_authoritative_action_log):
 		var action_log_event_id := int(data.get("action_log_event_id", -1))
 		is_new_network_action_log_event = action_log_event_id != _last_network_action_log_event_id
 		_last_network_action_log_event_id = action_log_event_id
 	if _is_networked_client and (not has_network_action_log_event_id or is_new_network_action_log_event):
 		_play_network_ui_sound_cues(data.get("ui_sound_cues", []))
 	if msg != "":
+		if log_action and is_new_network_action_log_event:
+			_append_action_log_message(msg.strip_edges())
 		var force_log_from_state := true
 		if _is_real_network_host():
 			force_log_from_state = false
@@ -32711,6 +32769,8 @@ func _should_show_opponent_priority_waiting(priority_player: Player, priority_id
 	return int(top_action.event_data.get("priority_prompt_offered_player_index", -1)) == priority_idx
 
 func _set_match_reconnect_wait(is_waiting: bool, message: String = "Waiting for opponent to reconnect...") -> void:
+	if not is_waiting and _match_maintenance_pause_waiting:
+		return
 	_match_reconnect_waiting = is_waiting
 	if is_waiting:
 		_match_reconnect_wait_message = message
@@ -33577,7 +33637,7 @@ func _start_next_local_bot_series_game() -> void:
 	_game_result_presented = false
 	_pending_forfeit_return_to_menu = false
 	_restore_corner_action_button()
-	_set_action_label_text("Next game starting...")
+	_set_action_label_text("Next game starting...", false, false)
 	var match_info := _current_match_info.duplicate(true)
 	call_deferred("_relaunch_local_bot_series_game", match_info, match_session)
 
@@ -33846,7 +33906,8 @@ func _start_next_network_host_series_game() -> void:
 	_game_result_presented = false
 	_pending_forfeit_return_to_menu = false
 	_restore_corner_action_button()
-	_set_action_label_text("Next game starting...")
+	_clear_game_log()
+	_set_action_label_text("Next game starting...", false, false)
 	if game_event_broadcaster != null:
 		game_event_broadcaster.shutdown()
 		game_event_broadcaster = null
@@ -34290,7 +34351,6 @@ func cleanup() -> void:
 	_clear_hati_moon_hunt_state()
 	_clear_skoll_upkeep_summon()
 	_clear_wolf_master_summon()
-	_shutdown_match_client_transport()
 	if network_manager != null:
 		if network_manager.has_method("disconnect_client") and not bool(network_manager.get("is_server")):
 			network_manager.disconnect_client()

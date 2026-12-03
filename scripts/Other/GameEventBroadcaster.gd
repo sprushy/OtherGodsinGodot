@@ -13,12 +13,15 @@ const PromptRouterScript = preload("res://scripts/server/PromptRouter.gd")
 const MatchCommandRegistryScript = preload("res://scripts/Other/MatchCommandRegistry.gd")
 const BROADCAST_LOG_PREFIX := "[OG broadcast]"
 const DEBUG_BROADCAST_LOGS := false
+const ACTION_LOG_HISTORY_CHUNK_ENTRIES := 64
+const ACTION_LOG_HISTORY_CHUNK_BYTES := 32768
 
 var game_manager: GameManager
 var match_manager: MatchManager
 var network_manager: Node  # NetworkManager
 var prompt_router = null
 var _action_log_event_id: int = 0
+var _action_log_by_viewer: Dictionary = {}
 var _ragnarok_grave_sources: Dictionary = {}
 var suppress_next_game_end: bool = false
 ## Bot self-play matches have no human seats, and the host assigns every
@@ -259,11 +262,18 @@ func _on_turn_started(turn_number: int, player: Player) -> void:
 	})
 
 func _on_game_ended(winner: Player, loser: Player) -> void:
+	var result_message := game_manager.get_game_result_message(winner, loser)
 	if suppress_next_game_end:
 		suppress_next_game_end = false
+		# The reinforcement window replaces the terminal state broadcast.
+		for player_index in range(game_manager.players.size()):
+			_record_action_log_entry(player_index, result_message)
+		_record_action_log_entry(GameState.SPECTATOR_VIEWER_INDEX, result_message)
+		network_manager.broadcast_event_to_all("action_log_history", {
+			"replace": false, "messages": [result_message],
+		})
 		return
 	var winner_idx := game_manager.players.find(winner)
-	var result_message := game_manager.get_game_result_message(winner, loser)
 	_broadcast_full_state(result_message)
 	network_manager.broadcast_event_to_all("game_ended", {
 		winner_index = winner_idx,
@@ -275,13 +285,36 @@ func _on_game_ended(winner: Player, loser: Player) -> void:
 func broadcast_current_state(action_message: String = "") -> void:
 	_broadcast_full_state(action_message)
 
-func send_player_state(peer_id: int, player_index: int, action_message: String) -> void:
+func send_player_state(peer_id: int, player_index: int, action_message: String, visible_player_indices: Array = []) -> void:
+	send_action_log_history(peer_id, player_index)
 	network_manager.broadcast_event_to_peer(
-		peer_id, "full_state", _build_full_state_event_data(player_index, action_message)
+		peer_id, "full_state", _build_full_state_event_data(player_index, action_message, visible_player_indices)
 	)
+
+func send_action_log_history(peer_id: int, viewer_index: int) -> void:
+	var chunk: Array[String] = []
+	var chunk_bytes := 0
+	var replace_history := true
+	for message: String in _action_log_by_viewer.get(viewer_index, []):
+		var message_bytes := JSON.stringify(message).to_utf8_buffer().size() + 1
+		var chunk_full := chunk.size() >= ACTION_LOG_HISTORY_CHUNK_ENTRIES or chunk_bytes + message_bytes > ACTION_LOG_HISTORY_CHUNK_BYTES
+		if not chunk.is_empty() and chunk_full:
+			network_manager.broadcast_event_to_peer(peer_id, "action_log_history", {
+				"replace": replace_history, "messages": chunk,
+			})
+			chunk = []
+			chunk_bytes = 0
+			replace_history = false
+		chunk.append(message)
+		chunk_bytes += message_bytes
+	network_manager.broadcast_event_to_peer(peer_id, "action_log_history", {
+		"replace": replace_history, "messages": chunk,
+	})
 
 func shutdown() -> void:
 	if match_manager != null:
+		if match_manager.god_dialogue_sent.is_connected(_on_god_dialogue_sent):
+			match_manager.god_dialogue_sent.disconnect(_on_god_dialogue_sent)
 		if match_manager.move_validated.is_connected(_on_move_validated):
 			match_manager.move_validated.disconnect(_on_move_validated)
 		if match_manager.action_resolved.is_connected(_on_action_resolved):
@@ -306,6 +339,8 @@ func shutdown() -> void:
 			game_manager.card_effect_requested.disconnect(_on_card_effect_requested)
 		if game_manager.field_effect_requested.is_connected(_on_field_effect_requested):
 			game_manager.field_effect_requested.disconnect(_on_field_effect_requested)
+	# Previously queued callbacks belong to the game that just shut down.
+	network_manager = null
 
 func _on_ui_interaction_requested(player_index: int, type: String, data: Dictionary) -> void:
 	_sync_remote_prompt_player_state(player_index)
@@ -358,66 +393,54 @@ func _sync_remote_prompt_player_state(player_index: int) -> void:
 func _broadcast_full_state(action_message: String) -> void:
 	if network_manager == null:
 		return
-	_action_log_event_id += 1
-	var ui_sound_cues := _consume_pending_ui_sound_cues()
-	# Send personalized state to each player (hand privacy + hidden board privacy)
-	for player_index in network_manager.player_peer_ids:
-		var peer_id: int = network_manager.player_peer_ids[player_index]
-		var event_data := _build_full_state_event_data(player_index, action_message, [], ui_sound_cues)
-		if peer_id == 1:
-			# Server's own "peer" — emit locally so the host UI updates too
-			network_manager.game_event_received.emit("full_state", event_data)
-		else:
-			network_manager.broadcast_event_to_peer(peer_id, "full_state", event_data)
-	_send_full_state_to_spectators(action_message, ui_sound_cues)
+	_broadcast_action_state(func(_viewer: Player) -> String: return action_message, _consume_pending_ui_sound_cues())
 
 func _broadcast_full_state_for_move(move: Dictionary) -> void:
 	if network_manager == null:
 		return
+	_broadcast_action_state(
+		func(viewer: Player) -> String: return _label_for_move(move, viewer),
+		_consume_pending_ui_sound_cues(_ui_sound_cues_for_move(move)),
+		MatchCommandRegistryScript.is_priority_response(str(move.get("type", "")))
+	)
+
+func _broadcast_full_state_for_action(action: CardAction) -> void:
+	if network_manager == null:
+		return
+	_broadcast_action_state(
+		func(viewer: Player) -> String: return _label_for_resolved_action(action, viewer),
+		_consume_pending_ui_sound_cues()
+	)
+
+func _broadcast_action_state(label_for_viewer: Callable, ui_sound_cues: Array[String], priority_response: bool = false) -> void:
 	_action_log_event_id += 1
-	var ui_sound_cues := _consume_pending_ui_sound_cues(_ui_sound_cues_for_move(move))
-	var priority_response := MatchCommandRegistryScript.is_priority_response(str(move.get("type", "")))
-	for player_index in network_manager.player_peer_ids:
-		var peer_id: int = network_manager.player_peer_ids[player_index]
-		var event_data := _build_full_state_event_data(
-			player_index,
-			_label_for_move(move, _viewer_for_player_index(player_index)),
-			[],
-			ui_sound_cues
-		)
+	# Format at the time of the event, including for viewers who are absent.
+	# A later reveal cannot change what an earlier event disclosed.
+	for player_index in range(game_manager.players.size()):
+		var message: String = label_for_viewer.call(_viewer_for_player_index(player_index))
+		_record_action_log_entry(player_index, message)
+		var peer_id: int = network_manager.player_peer_ids.get(player_index, -1)
+		if peer_id <= 0:
+			continue
+		var event_data := _build_full_state_event_data(player_index, message, [], ui_sound_cues)
+		event_data["log_action"] = true
 		if priority_response:
 			event_data["priority_response"] = true
 		if peer_id == 1:
 			network_manager.game_event_received.emit("full_state", event_data)
 		else:
 			network_manager.broadcast_event_to_peer(peer_id, "full_state", event_data)
-	_send_full_state_to_spectators(
-		_label_for_move(move, _viewer_for_player_index(GameState.SPECTATOR_VIEWER_INDEX)),
-		ui_sound_cues
-	)
+	var spectator_message: String = label_for_viewer.call(_viewer_for_player_index(GameState.SPECTATOR_VIEWER_INDEX))
+	_record_action_log_entry(GameState.SPECTATOR_VIEWER_INDEX, spectator_message)
+	_send_full_state_to_spectators(spectator_message, ui_sound_cues, true)
 
-func _broadcast_full_state_for_action(action: CardAction) -> void:
-	if network_manager == null:
+func _record_action_log_entry(viewer_index: int, message: String) -> void:
+	var entry := message.strip_edges()
+	if entry.is_empty():
 		return
-	_action_log_event_id += 1
-	var ui_sound_cues := _consume_pending_ui_sound_cues()
-	for player_index in network_manager.player_peer_ids:
-		var peer_id: int = network_manager.player_peer_ids[player_index]
-		var viewer := _viewer_for_player_index(player_index)
-		var event_data := _build_full_state_event_data(
-			player_index,
-			_label_for_resolved_action(action, viewer),
-			[],
-			ui_sound_cues
-		)
-		if peer_id == 1:
-			network_manager.game_event_received.emit("full_state", event_data)
-		else:
-			network_manager.broadcast_event_to_peer(peer_id, "full_state", event_data)
-	_send_full_state_to_spectators(
-		_label_for_resolved_action(action, _viewer_for_player_index(GameState.SPECTATOR_VIEWER_INDEX)),
-		ui_sound_cues
-	)
+	if not _action_log_by_viewer.has(viewer_index):
+		_action_log_by_viewer[viewer_index] = []
+	_action_log_by_viewer[viewer_index].append(entry)
 
 ## Spectators with identical visible-player sets receive identical payloads:
 ## the spectator viewer masks the same zones, per-player prompt and attack
@@ -426,7 +449,7 @@ func _broadcast_full_state_for_action(action: CardAction) -> void:
 ## once per visibility class and reuse it for each spectator peer in that
 ## class, so spectator count no longer multiplies the host's serialization
 ## work per broadcast.
-func _send_full_state_to_spectators(action_message: String, ui_sound_cues: Array[String] = []) -> void:
+func _send_full_state_to_spectators(action_message: String, ui_sound_cues: Array[String] = [], log_action: bool = false) -> void:
 	if network_manager == null or network_manager.spectator_peer_ids.is_empty():
 		return
 	var event_data_by_visibility: Dictionary = {}
@@ -434,12 +457,15 @@ func _send_full_state_to_spectators(action_message: String, ui_sound_cues: Array
 		var visible_player_indices: Array[int] = network_manager.get_spectator_visible_player_indices(int(peer_id))
 		var visibility_key := str(visible_player_indices)
 		if not event_data_by_visibility.has(visibility_key):
-			event_data_by_visibility[visibility_key] = _build_full_state_event_data(
+			var data := _build_full_state_event_data(
 				GameState.SPECTATOR_VIEWER_INDEX,
 				action_message,
 				visible_player_indices,
 				ui_sound_cues
 			)
+			if log_action:
+				data["log_action"] = true
+			event_data_by_visibility[visibility_key] = data
 		var event_data: Dictionary = event_data_by_visibility[visibility_key]
 		network_manager.broadcast_event_to_peer(int(peer_id), "full_state", event_data)
 
@@ -656,8 +682,9 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 			var creature := game_manager.get_card_by_uid(move.get("card_uid", ""))
 			if creature == null:
 				return "Creature summoned."
-			var mode: int = int(move.get("mode", Card.CreatureMode.DEFENSIVE))
-			var stance := "aggressive" if mode == int(Card.CreatureMode.AGGRESSIVE) else "defensive"
+			if creature.is_stealth:
+				return "Summoned %s in Stealth." % _card_label_for_viewer(creature, viewer)
+			var stance := "aggressive" if creature.creature_mode == Card.CreatureMode.AGGRESSIVE else "defensive"
 			return "Summoned %s in %s stance." % [_card_label_for_viewer(creature, viewer), stance]
 		"cast_spell":
 			return _label_for_stack_move(
@@ -954,6 +981,22 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 		"creature_move":
 			var card := game_manager.get_card_by_uid(move.get("card_uid", ""))
 			return ("%s moved." % _card_label_for_viewer(card, viewer)) if card else "Creature moved."
+		"equip_action":
+			var actor := game_manager.get_card_by_uid(move.get("card_uid", ""))
+			var equipment := game_manager.get_card_by_uid(move.get("equipment_uid", ""))
+			if actor == null or equipment == null or not str(move.get("interceptor_uid", "")).is_empty():
+				return ""
+			var actor_label := _card_label_for_viewer(actor, viewer)
+			var equipment_label := _card_label_for_viewer(equipment, viewer)
+			match move.get("action", "pick_up"):
+				"pick_up":
+					if equipment.has_method("can_be_used_as_steed_by"):
+						return "%s mounts %s." % [actor_label, equipment_label]
+					return "%s picks up %s." % [actor_label, equipment_label]
+				"steal":
+					return "%s steals %s." % [actor_label, equipment_label]
+				"destroy":
+					return "%s destroys %s." % [actor_label, equipment_label]
 		"change_mode":
 			var card := game_manager.get_card_by_uid(move.get("card_uid", ""))
 			return ("%s changed stance." % _card_label_for_viewer(card, viewer)) if card else "Stance changed."
