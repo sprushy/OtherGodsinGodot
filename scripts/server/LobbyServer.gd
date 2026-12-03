@@ -135,7 +135,7 @@ var _server_bot_seed_counter: int = 0
 # stays as the Bo1 pool name for existing callers and stored state; Bo3 uses its
 # own pool, result replay, and persistence file.
 var _ranked_bot_deck_pool := RankedBotDeckPoolScript.new()
-var _ranked_bot_deck_pool_bo3 := RankedBotDeckPoolScript.new()
+var _ranked_bot_deck_pool_bo3 := RankedBotDeckPoolScript.new(3)
 var _bot_deck_rng := RandomNumberGenerator.new()
 var _lobby_frame_seconds := 0.0
 var _next_bot_self_play_msec := 0
@@ -1584,7 +1584,9 @@ func _handle_request_bot_work(peer_id: int, payload: Dictionary = {}) -> void:
 		var top_list_ids := _get_top_50_bot_list_ids(best_of) if top_50 else {}
 		var pair: Array[Dictionary] = []
 		if not top_50 or not top_list_ids.is_empty():
-			pair = _bot_pool(best_of).select_self_play_pair(busy, _bot_deck_rng, top_list_ids)
+			pair = _bot_pool(best_of).select_self_play_pair(
+				busy, _bot_deck_rng, top_list_ids, {}, false, server_bot_deck_factory.get_ranked_god_names()
+			)
 		if not pair.is_empty():
 			deck_a = _validate_server_bot_deck(pair[0])
 		elif not top_50:
@@ -3993,7 +3995,9 @@ func _maintain_bot_self_play() -> void:
 func _launch_bot_self_play(best_of: int = 1) -> void:
 	_refresh_ranked_bot_deck_pool()
 	var format := 3 if int(best_of) == 3 else 1
-	var pair := _bot_pool(format).select_self_play_pair(_busy_bot_list_ids(), _bot_deck_rng)
+	var pair := _bot_pool(format).select_self_play_pair(
+		_busy_bot_list_ids(), _bot_deck_rng, {}, {}, false, server_bot_deck_factory.get_ranked_god_names()
+	)
 	var first := _build_fresh_bot_deck_submission({}, format) if pair.is_empty() else _validate_server_bot_deck(pair[0])
 	var second := _build_fresh_bot_deck_submission({str(first.get("god_name", "")): 1}, format) if pair.is_empty() else _validate_server_bot_deck(pair[1])
 	if first.is_empty() or second.is_empty() or not RankedBotDeckPoolScript.can_self_play_pair(first, second):

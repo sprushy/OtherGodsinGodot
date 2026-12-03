@@ -574,8 +574,9 @@ func get_target_log_display_name(viewer: Player = null) -> String:
 		return get_display_name()
 	if is_hidden_from_viewer(viewer):
 		var label := get_hidden_log_position_label()
-		if is_stealth and has_veil_of_night() and not is_revealed_to_all() and is_combat_resilience_inferable():
-			return "%s (RES %d)" % [label, get_effective_resilience()]
+		var revealed_res := get_revealed_combat_resilience()
+		if revealed_res >= 0:
+			return "%s (RES %d)" % [label, revealed_res]
 		return label
 	return get_display_name()
 
@@ -596,6 +597,11 @@ func get_combat_log_display_name(viewer: Player = null) -> String:
 func is_combat_resilience_inferable() -> bool:
 	return has_meta("combat_resilience_inferable")
 
+func get_revealed_combat_resilience() -> int:
+	if is_stealth and is_combat_resilience_inferable() and has_veil_of_night():
+		return get_effective_resilience()
+	return -1
+
 func mark_combat_resilience_inferable() -> void:
 	if not is_stealth or not has_veil_of_night():
 		return
@@ -604,8 +610,9 @@ func mark_combat_resilience_inferable() -> void:
 func get_public_combat_log_display_name() -> String:
 	if is_stealth and has_veil_of_night() and not is_revealed_to_all():
 		var label := get_hidden_log_position_label()
-		if is_combat_resilience_inferable():
-			return "%s (RES %d)" % [label, get_effective_resilience()]
+		var revealed_res := get_revealed_combat_resilience()
+		if revealed_res >= 0:
+			return "%s (RES %d)" % [label, revealed_res]
 		return label
 	return card_name
 

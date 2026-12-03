@@ -233,7 +233,7 @@ static func _serialize_card(card: Card, hidden_mode: int = HIDDEN_MODE_NONE) -> 
 			is_face_down = true,
 		}
 	if hidden_mode == HIDDEN_MODE_BOARD:
-		return {
+		var hidden_data := {
 			uid = uid,
 			hidden = true,
 			hidden_mode = HIDDEN_MODE_BOARD,
@@ -246,6 +246,10 @@ static func _serialize_card(card: Card, hidden_mode: int = HIDDEN_MODE_NONE) -> 
 			is_power = card.is_power,
 			is_token = card.is_token,
 		}
+		var revealed_res := card.get_revealed_combat_resilience()
+		if revealed_res >= 0:
+			hidden_data["combat_resilience"] = revealed_res
+		return hidden_data
 
 	var script_path := ""
 	var script = card.get_script()
@@ -302,6 +306,8 @@ static func _serialize_card(card: Card, hidden_mode: int = HIDDEN_MODE_NONE) -> 
 	}
 	if not card.field_subtypes.is_empty():
 		card_data["field_subtypes"] = card.field_subtypes.duplicate()
+	if card.is_combat_resilience_inferable():
+		card_data["combat_resilience_inferable"] = true
 	return card_data
 
 static func _serialize_card_buffs(card: Card) -> Array:
@@ -815,6 +821,9 @@ static func _deserialize_card(cdata: Dictionary) -> Card:
 		placeholder.is_god = cdata.get("is_god", false)
 		placeholder.is_power = cdata.get("is_power", false)
 		placeholder.is_token = cdata.get("is_token", false)
+		if cdata.has("combat_resilience"):
+			placeholder.resilience = int(cdata["combat_resilience"])
+			placeholder.set_meta("combat_resilience_inferable", true)
 		return placeholder
 
 	var script_path: String = cdata.get("script_path", "")
@@ -887,6 +896,8 @@ static func _deserialize_card(cdata: Dictionary) -> Card:
 		card.active_statuses.append(status)
 	card._sync_status_flags()
 	card.apply_serialized_state(cdata.get("serialized_state", {}))
+	if cdata.get("combat_resilience_inferable", false):
+		card.set_meta("combat_resilience_inferable", true)
 
 	return card
 

@@ -356,6 +356,7 @@ func get_bot_deck_results() -> Array[Dictionary]:
 		for row: Dictionary in entry.get("bot_deck_results", []):
 			var result := row.duplicate(true)
 			result["match_id"] = _get_bot_result_match_id(entry, result)
+			result["parent_match_id"] = match_id
 			result["bot_eliminated"] = false
 			if not result.has("played_unix"):
 				result["played_unix"] = float(entry.get("played_unix", 0.0))

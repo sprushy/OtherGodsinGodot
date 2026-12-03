@@ -134,6 +134,7 @@ func run() -> bool:
 	_check_bot_turn_line_projection(failures)
 	_check_bot_askelladen_combat_lookahead(failures)
 	_check_bot_grindylow_combat_lookahead(failures)
+	_check_bot_grindylow_reveal_target(failures)
 	_check_bot_manannan_rearms_grindylow(failures)
 	_check_bot_banked_reveal_planning(failures)
 	_check_bot_opponent_turn_lookahead(failures)
@@ -160,6 +161,7 @@ func run() -> bool:
 	_check_bot_violent_delights_upkeep(failures)
 	_check_bot_shift_and_extraction(failures)
 	_check_bot_combat_buff_value(failures)
+	_check_bot_combat_response_trades(failures)
 	_check_bot_lamashatu_suckle(failures)
 	_check_bot_jiang_counterstroke(failures)
 	_check_bot_reveal_defense(failures)
@@ -174,8 +176,10 @@ func run() -> bool:
 	_check_bot_defensive_mode_switch_option_gate(failures)
 	_check_bot_mummu_entropic_force_economy(failures)
 	_check_bot_mummu_active_entropy(failures)
+	_check_bot_famine_hold(failures)
 	_check_bot_mummu_wipe_shelve_economy(failures)
 	_check_bot_sirens_song_follow_through(failures)
+	_check_bot_sirens_song_fenrir_setup(failures)
 	_check_bot_e2_abzu_sage_retrieval(failures)
 	_check_bot_entomb_save_ceiling(failures)
 	_check_standing_bot_seeks(failures)
@@ -1430,23 +1434,42 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 		pool.refresh([])
 		if pool.get_deck_details("test_0") != qualified:
 			failures.append("Bot season replay did not restore its saved starting rank and archived record")
-		var capped_pool := RankedBotDeckPoolScript.new()
-		var smaller_roster: Dictionary = saved_rosters[str(format)].duplicate(true)
-		var incumbents: Array = smaller_roster["Thor"]["lists"].slice(0, 9)
-		for incumbent: Dictionary in incumbents:
-			incumbent["wins"] = 3
-			incumbent["stars"] = 24
-		smaller_roster["Thor"]["lists"] = incumbents
-		capped_pool.start_ranked_season(smaller_roster)
-		capped_pool.sync_community_bots(submissions)
-		var new_results: Array[Dictionary] = [_bot_pool_result("tenth", "", {"New deck": 40}, "win")]
-		new_results.append(_bot_pool_result("tenth_second_win", "tenth", {}, "win"))
-		new_results.append(_bot_pool_result("tenth_third_win", "tenth", {}, "win"))
-		new_results.append(_bot_pool_result("eleventh", "", {"Challenger deck": 40}, "win"))
-		capped_pool.refresh(new_results)
+		var capped_pool := RankedBotDeckPoolScript.new(format)
+		var larger_roster: Dictionary = saved_rosters[str(format)].duplicate(true)
+		var seeded: Array = (larger_roster["Thor"]["lists"] as Array).filter(func(bot: Dictionary) -> bool:
+			return not bool(bot.get("is_community_bot", false))
+		).slice(0, 12)
+		for index in range(seeded.size()):
+			seeded[index]["wins"] = 8 if index < 9 else 7
+			seeded[index]["stars"] = 8 if index < 10 else 7
+		larger_roster["Thor"]["lists"] = seeded
+		capped_pool.start_ranked_season(larger_roster)
+		var before: Dictionary = capped_pool.get_ladder_summary()["gods"][0]
+		if before["lists"].size() != 12 or not before["challenger"].is_empty():
+			failures.append("The opening roster shrank before ten bots had eight results")
+		var qualifying_result := _bot_pool_result("tenth_qualifies", seeded[9]["list_id"], {}, "win")
+		qualifying_result["best_of"] = format
+		capped_pool.refresh([qualifying_result])
 		var capped_summary: Dictionary = capped_pool.get_ladder_summary()["gods"][0]
-		if capped_summary["lists"].size() != 12 or capped_summary["challenger"].get("list_id") != "eleventh":
-			failures.append("A new eleventh system bot did not take the challenger slot after rollover")
+		if capped_summary["lists"].size() != 10 or capped_summary["challenger"].get("list_id") != seeded[10]["list_id"] \
+				or capped_summary["challenger"].get("trial_length") != 8 \
+				or capped_pool.can_play_list("Thor", seeded[11]["list_id"]):
+			failures.append("Ten qualified bots did not turn the oversized opening roster into one trial and a queue")
+		var state_path := "user://preflight_challenger_%d_%d.json" % [OS.get_process_id(), format]
+		var legacy_pool := RankedBotDeckPoolScript.new(format)
+		legacy_pool.start_ranked_season(larger_roster)
+		legacy_pool._apply_god_result(qualifying_result)
+		var reloaded_pool := RankedBotDeckPoolScript.new(format)
+		reloaded_pool.start_ranked_season(larger_roster)
+		if not legacy_pool.save_state(state_path) or not reloaded_pool.load_state(state_path):
+			failures.append("Could not reload the oversized bot pool fixture")
+		else:
+			var restored: Dictionary = reloaded_pool.get_ladder_summary()["gods"][0]
+			if restored["lists"].size() != 10 or restored["challenger"].get("list_id") != seeded[10]["list_id"] \
+					or int(restored["challenger"].get("trial_length", 0)) != 8 \
+					or reloaded_pool.can_play_list("Thor", seeded[11]["list_id"]) or not reloaded_pool.needs_save():
+				failures.append("Loading an oversized bot pool did not restore the cap and the challenger trial")
+		DirAccess.remove_absolute(state_path)
 		var shard_dir := store_dir.path_join(rollover.ROSTER_DIRECTORY).path_join(str(format))
 		DirAccess.remove_absolute(shard_dir.path_join("Thor".sha256_text() + ".json"))
 		DirAccess.remove_absolute(shard_dir)
@@ -3165,18 +3188,28 @@ func _check_bot_prepare_and_reflect(failures: PackedStringArray) -> void:
 	if bot._choose_priority_response() == mirror:
 		failures.append("Bot spent Obsidian Reflection on combat with no follower loss")
 	attack.target = player
+	attacker.strength = 4
+	if bot._choose_priority_response() == mirror:
+		failures.append("Bot spent Obsidian Reflection on a small Follower swing")
+	attacker.strength = 20
 	if bot._choose_priority_response() != mirror:
 		failures.append("Bot missed Obsidian Reflection on a direct follower attack")
 	attack.target = defender
 	defender.creature_mode = Card.CreatureMode.AGGRESSIVE
+	defender.strength = 2
 	opponent.guard = 4
+	game.set_temporary_combat_follower_damage_reversed(true)
+	var reflected := bot._estimate_attack_economy(attack, null, 0, 0)
+	if reflected["opponent_followers_lost"] != 14 or reflected["bot_followers_lost"] != 0:
+		failures.append("Bot ignored the Follower swing from an already resolved Obsidian Reflection")
+	game.set_temporary_combat_follower_damage_reversed(false)
 	if bot._choose_priority_response() != mirror or not bot._submit_priority_response(mirror):
 		failures.append("Bot did not submit Obsidian Reflection in a losing creature fight")
 		return
 	for _step in range(8):
 		manager.advance_priority()
 	if mirror.current_zone != player.graveyard_zone or defender.current_zone != player.graveyard_zone \
-			or player.followers != 100 or opponent.followers != 89 or opponent.guard != 0:
+			or player.followers != 100 or opponent.followers != 86 or opponent.guard != 0:
 		failures.append("Obsidian Reflection did not redirect combat damage through the attacker's Guard")
 	for united_front in [false, true]:
 		var next_defender := RoboticFootsoldier.new()
@@ -4026,6 +4059,52 @@ func _check_bot_grindylow_combat_lookahead(failures: PackedStringArray) -> void:
 	player.move_card(grindylow, player.hand_zone)
 	if not bot._take_main_phase_action() or not grindylow.is_stealth:
 		failures.append("Bot did not bank Grindylow's Drown Below against Lamashatu")
+	bot.detach()
+
+
+func _check_bot_grindylow_reveal_target(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = opponent
+	game.other_player = player
+	game.turn_number = 9
+	player.followers = 22
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+
+	var grindylow := Grindylow.new()
+	grindylow.card_owner = player
+	grindylow.creature_mode = Card.CreatureMode.DEFENSIVE
+	player.frontline_zones[0].add_card(grindylow)
+	var lailoken := Lailoken.new()
+	var priest := MasmassuPriest.new()
+	var gallu := Gallu.new()
+	for creature: Card in [lailoken, priest, gallu]:
+		creature.card_owner = opponent
+		creature.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(lailoken)
+	opponent.frontline_zones[1].add_card(priest)
+	opponent.reserve_zones[2].add_card(gallu)
+	lailoken.strength += Lailoken.MAGIC_DRAIN_STR_BONUS
+	priest.spend_minor_creature_action()
+
+	var action := CardAction.new()
+	action.type = CardAction.Type.ATTACK
+	action.source_player = opponent
+	action.attacker = lailoken
+	action.target = grindylow
+	manager.pending_combat_reveal_linger_action = action
+	var prompt := {"source_uid": grindylow.uid, "target_uids": [lailoken.uid, priest.uid, gallu.uid]}
+	var choice := BotCardPromptPolicy.build_command(bot, "masmassu_priest_reveal", prompt)
+	if choice.get("target_uid") != gallu.uid:
+		failures.append("Grindylow missed Gallu's lethal attack from reserve after revealing against Lailoken")
+	gallu.spend_minor_creature_action()
+	choice = BotCardPromptPolicy.build_command(bot, "masmassu_priest_reveal", prompt)
+	if choice.get("target_uid") != priest.uid:
+		failures.append("Grindylow credited Gallu with a reserve move after it spent its minor action")
 	bot.detach()
 
 
@@ -5403,8 +5482,9 @@ func _check_aphrodite_aspect_shift(failures: PackedStringArray) -> void:
 	skotia.is_muted = false
 	game._begin_declared_combat(enemy, defender)
 	var visible_to_opponent: Dictionary = GameState.serialize(game, 1)["players"][0]["reserve_zones"][0][0]
-	if defender.get_combat_log_display_name(opponent) == defender.card_name or not visible_to_opponent.get("hidden", false):
-		failures.append("A creature under Veil of Night leaked its identity during combat")
+	if defender.get_combat_log_display_name(opponent) == defender.card_name or not visible_to_opponent.get("hidden", false) \
+			or visible_to_opponent.has("combat_resilience"):
+		failures.append("A creature under Veil of Night leaked its identity or Resilience before combat resolved")
 	var attack := CardAction.new()
 	attack.type = CardAction.Type.ATTACK
 	attack.source_player = opponent
@@ -5418,6 +5498,32 @@ func _check_aphrodite_aspect_shift(failures: PackedStringArray) -> void:
 	if not defender.is_combat_resilience_inferable() \
 			or "RES %d" % defender.get_effective_resilience() not in defender.get_public_combat_log_display_name():
 		failures.append("A Veil of Night defender did not expose its inferable Resilience after combat")
+	var masked_state := GameState.serialize(game, 1)
+	var masked_card: Dictionary = masked_state["players"][0]["reserve_zones"][0][0]
+	var client_game := _new_fixture_game()
+	client_game.players.assign([_new_fixture_player(), _new_fixture_player()])
+	GameState.apply_to_manager(masked_state, client_game)
+	var placeholder := client_game.get_card_by_uid(defender.uid)
+	if masked_card.get("combat_resilience") != 30 or not masked_card.get("hidden", false) \
+			or masked_card.has("script_path") or masked_card.has("card_name") or masked_card.has("strength") or masked_card.has("speed") \
+			or placeholder == null or placeholder.get_revealed_combat_resilience() != 30:
+		failures.append("The opponent snapshot did not preserve the hidden defender's exposed Resilience alone")
+	var attacker_bot := _new_fixture_bot()
+	attacker_bot.attach(game, manager, ServerBotGameInput.new(manager, 1), 1)
+	var weak_attacks := attacker_bot._get_attack_candidates(enemy, null)
+	var direct := weak_attacks.filter(func(candidate: Dictionary) -> bool: return candidate["target"] == defender)
+	var followers := weak_attacks.filter(func(candidate: Dictionary) -> bool: return candidate["target"] == player)
+	if direct.is_empty() or followers.is_empty() \
+			or attacker_bot._project_attack(direct[0]).get("bot_followers_lost") != 10 \
+			or attacker_bot._project_attack(followers[0]).get("bot_followers_lost") != 10 \
+			or not attacker_bot._plan_combat(weak_attacks).is_empty() \
+			or not attacker_bot._get_best_stealth_attack([enemy], [defender]).is_empty():
+		failures.append("The attacker bot did not avoid hitting an exposed Veil of Night defender directly or through interception")
+	enemy.strength = 31
+	var strong_attack := attacker_bot._plan_combat(attacker_bot._get_attack_candidates(enemy, null, false, null, 0, null, {}, null, defender))
+	if defender not in strong_attack.get("cleared", []):
+		failures.append("The attacker bot did not plan to clear an exposed Veil of Night defender with sufficient Strength")
+	enemy.strength = 20
 	var outside_reveal := SulakTheUnclean.new()
 	outside_reveal.card_owner = player
 	outside_reveal.is_stealth = true
@@ -6120,6 +6226,99 @@ func _check_bot_equipment_forecast(failures: PackedStringArray) -> void:
 	if not bot._take_main_phase_action() or boots.equipped_on != gawain or gawain.get_effective_speed() != 7:
 		failures.append("Bot did not equip the Boots before attacking into a known Void Shield")
 	bot.detach()
+
+func _check_bot_combat_response_trades(failures: PackedStringArray) -> void:
+	_check_bot_combat_response_trade(failures, SapStrength.new(), VoidShield.new(), SapStrength.STR_REDUCTION)
+	_check_bot_combat_response_trade(failures, VisionOfOdin.new(), Smite.new(), VisionOfOdin.STR_SWING)
+
+func _check_bot_combat_response_trade(failures: PackedStringArray, trick: HexCard, removal: HexCard, reduction: int) -> void:
+	var game := _new_fixture_game()
+	var defender := _new_fixture_player()
+	var attacker := _new_fixture_player()
+	game.players.assign([defender, attacker])
+	game.current_player = attacker
+	game.other_player = defender
+	game.turn_number = 6
+	game._upkeep_resolved_turn = game.turn_number
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	# Keep priority open so both outcomes can be scored on the same attack.
+	manager.request_ui_interaction.disconnect(bot._on_match_ui_interaction)
+	var dragon := WarriorDragon.new()
+	dragon.card_owner = defender
+	dragon.creature_mode = Card.CreatureMode.DEFENSIVE
+	defender.frontline_zones[0].add_card(dragon)
+	var skoll := Skoll.new()
+	skoll.card_owner = attacker
+	skoll.creature_mode = Card.CreatureMode.AGGRESSIVE
+	skoll.strength = dragon.resilience + reduction - 2
+	if trick is VisionOfOdin:
+		skoll.culture = "Neutral"
+	attacker.frontline_zones[0].add_card(skoll)
+	removal.card_owner = defender
+	removal.is_prepared = true
+	defender.reserve_zones[0].add_card(removal)
+	game.prepared_hexes[removal] = game.turn_number - 1
+	trick.card_owner = defender
+	trick.is_prepared = true
+	defender.reserve_zones[1].add_card(trick)
+	game.prepared_hexes[trick] = game.turn_number - 1
+	defender.followers = 56
+	var attack := CardAction.new()
+	attack.type = CardAction.Type.ATTACK
+	attack.source_player = attacker
+	attack.attacker = skoll
+	attack.target = dragon
+	game.push_to_stack(attack)
+	if not game.can_card_respond_to_action(trick, attack, defender) \
+			or not game.can_card_respond_to_action(removal, attack, defender):
+		failures.append("The %s defense fixture did not offer both hexes" % trick.card_name)
+	if bot._choose_priority_response() != removal:
+		failures.append("Bot did not prefer trading %s for Skoll over a small Follower swing" % removal.card_name)
+	attacker.followers = 2
+	if bot._choose_priority_response() != trick:
+		failures.append("Bot did not prefer %s when the defensive recoil was lethal" % trick.card_name)
+	attacker.followers = 100
+	if trick is SapStrength:
+		skoll.speed = trick.get_effective_speed()
+		if bot._choose_priority_response() != trick:
+			failures.append("Bot did not use Sap Strength when Skoll was too fast for Void Shield")
+		skoll.speed = 2
+	# The partner still kills the defender by itself, so removing Skoll does
+	# not earn the same protection as cancelling the entire United Front.
+	var partner := RoboticFootsoldier.new()
+	partner.card_owner = attacker
+	partner.creature_mode = Card.CreatureMode.AGGRESSIVE
+	partner.strength = dragon.resilience + 1
+	attacker.frontline_zones[1].add_card(partner)
+	attack.united_front_partner = partner
+	if bot._combat_response_removal_gain(attack, [skoll]) != 0 \
+			or bot._combat_response_removal_gain(attack, [skoll, partner]) <= 0:
+		failures.append("Bot priced removing one attacker like stopping the whole United Front")
+	attacker.move_card(skoll, attacker.abyss_zone)
+	if bot._combat_response_removal_gain(attack, [partner]) <= 0:
+		failures.append("Bot counted an attacker already removed from a United Front")
+	attacker.move_card(skoll, attacker.frontline_zones[0])
+	attack.united_front_partner = null
+	attacker.move_card(partner, attacker.graveyard_zone)
+	var response := CardAction.new()
+	response.type = CardAction.Type.ABILITY
+	response.source_player = defender
+	response.card = trick
+	response.target = skoll
+	response.response_to = attack
+	game.push_to_stack(response)
+	manager.resolve_action(response)
+	if attack not in game.action_stack or skoll.get_effective_strength() != 20 \
+			or not game.can_card_respond_to_action(removal, attack, defender):
+		failures.append("%s did not leave a weakened Skoll and a legal removal response" % trick.card_name)
+	if bot._choose_priority_response() != null:
+		failures.append("Bot spent removal after %s had already protected Warrior Dragon" % trick.card_name)
+	skoll.add_buff("Test counterplay", 5, 0, 0)
+	if bot._choose_priority_response() != removal:
+		failures.append("Bot held %s after Skoll regained enough strength to destroy Warrior Dragon" % removal.card_name)
+
 
 func _check_bot_combat_buff_value(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
@@ -7782,6 +7981,44 @@ func _check_bot_mummu_active_entropy(failures: PackedStringArray) -> void:
 		failures.append("A recoil death to an enemy Mummu Active was not priced against the bot's draws")
 	bot.detach()
 
+func _check_bot_famine_hold(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 21
+	game._upkeep_resolved_turn = game.turn_number
+	player.followers = 116
+	player.mana = 8
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var priest := MasmassuPriest.new()
+	priest.card_owner = opponent
+	priest.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(priest)
+	var famine := Famine.new()
+	famine.card_owner = player
+	player.hand_zone.add_card(famine)
+	var plans_famine := func() -> bool:
+		var plan := bot._get_best_strategy_action([], {}, bot._forecast_incoming_follower_loss())
+		return str(plan.get("command", {}).get("spell_uid", "")) == famine.uid
+	if plans_famine.call():
+		failures.append("The bot spent Famine on a lone Mašmaššu Priest at 116 Followers")
+	player.followers = 12
+	if not plans_famine.call():
+		failures.append("The bot did not cast Famine to stop lethal from a lone Mašmaššu Priest")
+	player.followers = 116
+	var second_priest := MasmassuPriest.new()
+	second_priest.card_owner = opponent
+	second_priest.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[1].add_card(second_priest)
+	if not plans_famine.call():
+		failures.append("The bot's single-creature hold rule blocked Famine against two creatures")
+	bot.detach()
+
 # Mummu's Entropic Force pre-removes every own card a self-cast wipe would
 # destroy when the shelf (deck-bottom banking plus level-minus-one mana) beats
 # the graveyard death: the wipe line prices the shelf credit, the plan submits
@@ -7984,6 +8221,54 @@ func _check_bot_sirens_song_follow_through(failures: PackedStringArray) -> void:
 			if queued_action.source_player != player:
 				failures.append("Borrowed body ability was attributed to the owner instead of the controller")
 			game.action_stack.erase(queued_action)
+	bot.detach()
+
+func _check_bot_sirens_song_fenrir_setup(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 7
+	game._upkeep_resolved_turn = game.turn_number
+	player.followers = 55
+	opponent.followers = 70
+	player.mana = 6
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var song := SirensSong.new()
+	var book := BookOfLife.new()
+	var fenrir := Fenrir.new()
+	var fodder := Huginn.new()
+	for card: Card in [song, book, fenrir, fodder]:
+		card.card_owner = player
+		player.hand_zone.add_card(card)
+	var lion := NergalLion.new()
+	var gallu := Gallu.new()
+	for card: Card in [lion, gallu]:
+		card.card_owner = opponent
+		card.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(lion)
+	opponent.frontline_zones[1].add_card(gallu)
+	lion.creature_major_action_used = true
+	if BotCardStrategyScript.target_score(bot, song, lion) <= BotCardStrategyScript.target_score(bot, song, gallu):
+		failures.append("Siren's Song did not favor Nergal Lion's refreshed attack over Gallu's attack into interception")
+	var setup := bot._plan_fenrir_spell_setup([], {}, bot._forecast_incoming_follower_loss())
+	var command: Dictionary = setup.get("command", {})
+	if command.get("spell_uid") != song.uid or command.get("target_uid") != lion.uid:
+		failures.append("Bot did not plan to steal Nergal Lion for Fenrir while leaving Gallu for Devour")
+	for _step in range(3):
+		if not bot._take_main_phase_action():
+			break
+		for _pass in range(8):
+			manager.advance_priority()
+	if not fenrir.current_zone.is_board_zone() or fenrir.abilities_suppressed() \
+			or lion.current_zone != opponent.graveyard_zone or fodder.current_zone != player.graveyard_zone \
+			or gallu.current_zone != opponent.graveyard_zone \
+			or fenrir.get_effective_strength() != fenrir.strength + gallu.strength:
+		failures.append("Bot did not finish Siren's Song into Book of Life fodder, Fenrir, and Devour")
 	bot.detach()
 
 func _check_bot_e2_abzu_sage_retrieval(failures: PackedStringArray) -> void:
@@ -8934,6 +9219,21 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 
 	var results: Array[Dictionary] = []
 	var list_capacity := RankedBotDeckPoolScript.LISTS_PER_GOD
+	var exploration_pool := RankedBotDeckPoolScript.new()
+	var ranked_gods: Array[String] = ["Thor", "Odin"]
+	var exploration_results: Array[Dictionary] = []
+	for god_name: String in ranked_gods:
+		for i in range(list_capacity):
+			var entry := _bot_pool_result("%s_explore_%d" % [god_name, i], "", {god_name: 1, "Deck %d" % i: 40}, "win")
+			entry["god_name"] = god_name
+			exploration_results.append(entry)
+		if god_name == "Thor":
+			exploration_pool.refresh(exploration_results)
+			if not is_equal_approx(exploration_pool.get_exploration_chance(ranked_gods), 0.05):
+				failures.append("A ranked god with no bots did not keep exploration at 5%")
+	exploration_pool.refresh(exploration_results)
+	if not is_equal_approx(exploration_pool.get_exploration_chance(ranked_gods), 0.25):
+		failures.append("Exploration did not return to 25% with ten eligible bots for every god")
 	for i in range(list_capacity):
 		results.append(_bot_pool_result("list_%d" % i, "", {"Thor": 1, "Common": 30, "Variant %d" % i: 10}, "win"))
 		for game in range(7 if i == 0 else 8):
@@ -8979,7 +9279,7 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	if high_rank_match.is_empty() or high_rank_alternative.is_empty() \
 			or high_rank_thor.is_empty() \
 			or band_samples_out_of_range \
-			or high_rank_thor["challenger"].get("trial_length") != 23 \
+			or high_rank_thor["challenger"].get("trial_length") != 9 \
 			or abs(int(RankedProgressionScript.summarize_bot_stars(int(high_rank_match["stars"]))["league"]) - 1) > 1 \
 			or abs(int(RankedProgressionScript.summarize_bot_stars(int(high_rank_alternative["stars"]))["league"]) - 1) > 1 \
 			or high_rank_alternative.get("list_id") == "list_1" \
@@ -8989,7 +9289,7 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	for i in range(list_capacity):
 		protected_results.append(_bot_pool_result("protected_list_%d" % i, "", {"Thor": 1, "Common": 30, "Protected %d" % i: 10}, "win"))
 		if i > 0:
-			for game in range(3):
+			for game in range(7):
 				protected_results.append(_bot_pool_result("protected_seed_%d_%d" % [i, game], "protected_list_%d" % i, {}, "win"))
 	for i in range(15):
 		protected_results.append(_bot_pool_result("protected_win_%d" % i, "protected_list_0", {}, "win"))
@@ -9000,11 +9300,10 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	protected_pool.refresh(protected_results)
 	var protected_thor: Dictionary = protected_pool.get_ladder_summary()["gods"][0]
 	if protected_thor["lists"][0]["quarantined"] or not protected_pool.can_play_list("Thor", "protected_list_0") \
-			or protected_thor["challenger"].get("trial_length") != 4:
+			or protected_thor["challenger"].get("trial_length") != 8:
 		failures.append("A high-star bot was treated as weaker than a short-trial challenger")
 	for i in range(6):
-		var outcome := "loss" if i % 2 == 0 else "win"
-		results.append(_bot_pool_result("trial_%d" % i, "candidate", {}, outcome, i % 2 == 0))
+		results.append(_bot_pool_result("trial_%d" % i, "candidate", {}, "win"))
 	pool.refresh(results)
 	if pool.can_play_list("Thor", "list_0"):
 		failures.append("A bot list trial ended before the challenger matched the incumbent's game count")
@@ -9012,8 +9311,8 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	var thor: Dictionary = ladder_summary["gods"][0]
 	var challenger: Dictionary = thor["challenger"]
 	if thor["lists"].size() != list_capacity or not thor["lists"][0]["quarantined"] \
-			or challenger.get("matches_played") != 7 or challenger.get("wins") != 4 \
-			or challenger.get("losses") != 3 or challenger.get("draws") != 0 \
+			or challenger.get("matches_played") != 7 or challenger.get("wins") != 7 \
+			or challenger.get("losses") != 0 or challenger.get("draws") != 0 \
 			or challenger.has("cards") or challenger.get("trial_length") != 8:
 		failures.append("Bot ladder did not report the incumbent-sized challenger trial")
 	var quarantined_deck := pool.get_deck_details(thor["lists"][0]["list_id"])
@@ -9031,27 +9330,30 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	if not pool.get_deck_details("candidate").is_empty():
 		failures.append("Bot ladder still returned a retired challenger deck")
 
-	var early_retirement_results: Array[Dictionary] = []
-	for i in range(list_capacity):
-		early_retirement_results.append(_bot_pool_result("early_list_%d" % i, "", {"Thor": 1, "Common": 30, "Variant %d" % i: 10}, "win"))
-		for game in range(3 if i == 0 else 4):
-			early_retirement_results.append(_bot_pool_result("early_seed_%d_%d" % [i, game], "early_list_%d" % i, {}, "win"))
-	early_retirement_results.append(_bot_pool_result("early_candidate", "", {"Thor": 1, "Common": 30, "Early Challenger": 10}, "win"))
-	for i in range(2):
-		early_retirement_results.append(_bot_pool_result("early_loss_%d" % i, "early_candidate", {}, "loss", true))
+	var early_retirement_results: Array[Dictionary] = results.slice(0, results.size() - 8)
+	early_retirement_results.append(_bot_pool_result("early_candidate", "", {"Thor": 1, "Early Challenger": 40}, "win"))
+	early_retirement_results.append(_bot_pool_result("next_candidate", "", {"Thor": 1, "Next Challenger": 40}, "win"))
 	var early_retirement_pool := RankedBotDeckPoolScript.new()
 	early_retirement_pool.refresh(early_retirement_results)
 	var early_summary: Dictionary = early_retirement_pool.get_ladder_summary()["gods"][0]
-	if early_summary["challenger"].get("matches_played") != 3 \
-			or early_summary["challenger"].get("trial_length") != 4 \
-			or early_retirement_pool.can_play_list("Thor", "early_list_0"):
-		failures.append("A challenger was removed before matching the incumbent's game count")
-	early_retirement_results.append(_bot_pool_result("early_loss_final", "early_candidate", {}, "loss", true))
+	if early_summary["challenger"].get("list_id") != "early_candidate" \
+			or early_retirement_pool.can_play_list("Thor", "next_candidate"):
+		failures.append("More than one challenger played at a time")
+	early_retirement_results.append(_bot_pool_result("early_loss", "early_candidate", {}, "loss", true))
 	early_retirement_pool.refresh(early_retirement_results)
 	early_summary = early_retirement_pool.get_ladder_summary()["gods"][0]
-	if not early_summary["challenger"].is_empty() or not early_retirement_pool.can_play_list("Thor", "early_list_0") \
-			or not early_retirement_pool.get_deck_details("early_candidate").is_empty():
-		failures.append("The weaker challenger remained after matching the incumbent's game count")
+	if early_summary["challenger"].get("list_id") != "next_candidate" \
+			or early_retirement_pool.can_play_list("Thor", "early_candidate") \
+			or early_retirement_pool._by_god["Thor"]["inactive_lists"][0].get("losses") != 1:
+		failures.append("An eliminated challenger did not retain its record and yield to the next entrant")
+
+	# A draw keeps the challenger in reach of 7-0-1 only if an all-win finish
+	# can also match its stars. The same record can project differently in Bo3.
+	var projection := {"wins": 1, "losses": 0, "draws": 1, "stars": 1, "win_streak": 0}
+	var incumbent := {"wins": 7, "losses": 0, "draws": 1, "stars": 12}
+	if early_retirement_pool._can_reach_incumbent(projection, incumbent, 6, 1) \
+			or not early_retirement_pool._can_reach_incumbent(projection, incumbent, 6, 3):
+		failures.append("Challenger elimination ignored draws or the format's maximum possible stars")
 
 	var threshold_pool := RankedBotDeckPoolScript.new()
 	var early_quarantine_cases: Array[Dictionary] = [
@@ -9106,11 +9408,12 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	var player_loss_results: Array[Dictionary] = []
 	for i in range(list_capacity):
 		player_loss_results.append(_bot_pool_result("player_loss_list_%d" % i, "", {"Thor": 1, "Common": 30, "Variant %d" % i: 10}, "win"))
-		for game in range(3):
-			player_loss_results.append(_bot_pool_result("player_loss_seed_%d_%d" % [i, game], "player_loss_list_%d" % i, {}, "win", true))
+		for game in range(7):
+			var outcome := "loss" if i == 0 and game >= 4 else "win"
+			player_loss_results.append(_bot_pool_result("player_loss_seed_%d_%d" % [i, game], "player_loss_list_%d" % i, {}, outcome, true))
 	var player_loss_pool := RankedBotDeckPoolScript.new()
 	player_loss_pool.refresh(player_loss_results)
-	var stars_before_player_losses := int(player_loss_pool.get_deck_details("player_loss_list_0").get("stars", -1))
+	var record_before_player_losses := player_loss_pool.get_deck_details("player_loss_list_0")
 	player_loss_results.append(_bot_pool_result("player_loss_challenger", "", {"Thor": 1, "Common": 30, "Player Loss Challenger": 10}, "win", true))
 	for i in range(6):
 		player_loss_results.append(_bot_pool_result("player_loss_trial_%d" % i, "player_loss_challenger", {}, "loss"))
@@ -9120,8 +9423,7 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	var player_loss_list := player_loss_pool.get_deck_details("player_loss_list_0")
 	if player_loss_summary["challenger"].get("matches_played") != 1 \
 			or player_loss_summary["challenger"].get("losses") != 0 \
-			or int(player_loss_list.get("losses", -1)) != 0 \
-			or int(player_loss_list.get("stars", -1)) != stars_before_player_losses:
+			or player_loss_list != record_before_player_losses:
 		failures.append("A loss to a human player counted toward bot pool evaluation")
 	player_loss_results.append(_bot_pool_result("player_loss_trial_self_play", "player_loss_challenger", {}, "loss", true))
 	player_loss_pool.refresh(player_loss_results)
@@ -9150,16 +9452,17 @@ func _check_quarantined_bot_release(failures: PackedStringArray) -> void:
 
 	for i in range(RankedBotDeckPoolScript.LISTS_PER_GOD):
 		full_results.append(_bot_pool_result("full_slot_%d" % i, "full_bot_%d" % i, {"Thor": 1, "Slot %d" % i: 40}, "win"))
+		for game in range(7):
+			full_results.append(_bot_pool_result("full_seed_%d_%d" % [i, game], "full_bot_%d" % i, {}, "win"))
 	full_results.append(comeback)
 	full_results.append(_bot_pool_result("displacing_win", "displacing", {"Thor": 1, "Different": 40}, "win"))
 	var full_pool := RankedBotDeckPoolScript.new()
 	full_pool.refresh(full_results)
-	if full_pool.can_play_list("Thor", "release") or not full_pool.select_deck({}, rng, 0, true).is_empty() \
-			or not full_pool.get_quarantined_ladder_summary().is_empty():
+	if full_pool.can_play_list("Thor", "release") or not full_pool.select_deck({}, rng, 0, true).is_empty():
 		failures.append("A recovered or displaced bot entered weak matchmaking on a full ladder")
 	var inactive: Array = full_pool._by_god["Thor"]["inactive_lists"]
-	if inactive.size() != 2 or int(inactive[0]["wins"]) != 2 or int(inactive[1]["wins"]) != 1:
-		failures.append("Ladder capacity handling lost the records of recovered or displaced bots")
+	if inactive.size() != 1 or int(inactive[0]["wins"]) != 2 or not full_pool.can_play_list("Thor", "displacing"):
+		failures.append("A recovered bot lost its record or a stable ID bypassed the challenger trial")
 
 	var league_pool := RankedBotDeckPoolScript.new()
 	league_pool.register_league_list("Thor", {

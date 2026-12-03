@@ -103,6 +103,7 @@ var _answered_prompt_ids: Dictionary = {}
 var _current_card_prompt_id: int = -1
 var _last_submitted_prompt_id: int = -1
 var _strategy_activation_turns: Dictionary = {}
+var _attack_with_committed_combat_trick: CardAction = null
 var _pending_power_activation_uid := ""
 var _dellingr_revealed_target_uids: Dictionary = {}
 var _posture_cache := {"turn": -1, "value": {}}
@@ -157,6 +158,7 @@ func detach() -> void:
 	_deferred_ui_flush_scheduled = false
 	_answered_prompt_ids.clear()
 	_strategy_activation_turns.clear()
+	_attack_with_committed_combat_trick = null
 	_dellingr_revealed_target_uids.clear()
 	_pending_power_activation_uid = ""
 	_current_card_prompt_id = -1
@@ -214,7 +216,22 @@ func _on_game_ended(_winner: Player, _loser: Player) -> void:
 func _on_match_progressed(_move: Dictionary) -> void:
 	_queue_step()
 
-func _on_match_action_resolved(_action: CardAction) -> void:
+func _on_match_action_resolved(action: CardAction) -> void:
+	if _attack_with_committed_combat_trick not in game_manager.action_stack:
+		_attack_with_committed_combat_trick = null
+	if action != null and action.source_player == bot_player and action.response_to != null:
+		var attack := CardStrategy.combat_projection(self, action.response_to).get("attack") as CardAction
+		if attack != null and attack.source_player == opponent and attack in game_manager.action_stack:
+			if (action.card is NamburbiApotropaeon and game_manager.has_turn_destruction_ward(bot_player)) \
+					or (action.card is ObsidianReflection and game_manager._temporary_combat_follower_damage_reversed):
+				_attack_with_committed_combat_trick = attack
+			elif action.target is Card \
+					and action.target in [attack.attacker, attack.united_front_partner, _get_attack_defender_card(attack)]:
+				for buff: Dictionary in action.target.active_buffs:
+					if buff.get("source_card") == action.card \
+							and (int(buff.get("str", 0)) != 0 or int(buff.get("res", 0)) != 0):
+						_attack_with_committed_combat_trick = attack
+						break
 	_queue_step()
 
 func _on_match_ui_refresh_requested() -> void:
@@ -779,9 +796,7 @@ func _score_priority_response_line(card: Card, action: CardAction, danger: int) 
 				and (_target_includes_card(action.target, card) or action.interceptor == card):
 			var attacker := action.attacker
 			var denial := _get_card_economic_value(attacker) if CardStrategy.visible(self, attacker) else ECON_CARD_VALUE
-			if CardStrategy.combat_visible(self, action):
-				denial -= _score_attack_economy(_estimate_attack_economy(action, null, 0, 0))
-			return denial
+			return denial + _combat_response_removal_gain(action, [attacker])
 		return 0
 	if card is MeadOfPoetry:
 		if _target_includes_card(action.target, card) or _should_activate_prepared_mead_for_enki():
@@ -803,6 +818,15 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 				dodge_best = {"score": score, "target": target}
 		return dodge_best
 	var targets := CardStrategy.targets(self, card, action)
+	if (card is VoidShield or card is Smite) and action != null:
+		# These hexes pick their victim automatically in MatchManager. Score
+		# that trade, including Hex immunity, before comparing it with Sap Strength.
+		var automatic_targets := game_manager.get_attack_hex_targets(action, card as HexCard)
+		var victim: Card = automatic_targets[0] if automatic_targets.size() == 1 else action.attacker
+		if victim == null or victim not in automatic_targets or victim not in targets \
+				or (CardStrategy.visible(self, victim) and game_manager._is_hex_immune(victim, card)):
+			return {"score": CardStrategy.BAD, "target": null}
+		targets = [victim]
 	if card is ObsidianReflection:
 		if targets.is_empty():
 			return {"score": CardStrategy.BAD, "target": null}
@@ -815,11 +839,14 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 	var followups: Array = game_manager.get_priority_responses(bot_player) if action in game_manager.action_stack else []
 	var best := {"score": CardStrategy.BAD, "target": null}
 	for target: Card in targets:
+		if card is HexCard and target != null and CardStrategy.visible(self, target) \
+				and game_manager._is_hex_immune(target, card):
+			continue
 		var score := CardStrategy.effect_score(self, card, target, action)
 		# Priority responses still count as spell or hex plays, so an active
 		# Immortal Techniques with a friendly Mage refunds one mana here too.
 		var refund_gain := _immortal_techniques_refund_gain(card)
-		if refund_gain > 0:
+		if refund_gain > 0 and score > CardStrategy.BAD:
 			score += CardStrategy.mana_gain_value(self, refund_gain)
 		if not followups.is_empty() and target != null:
 			score = maxi(score, _score_combat_buff_sequence(card, target, action, followups))
@@ -827,27 +854,17 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 		if score <= CardStrategy.BAD and removed.is_empty():
 			continue
 		if not removed.is_empty():
+			if removed.size() == 1 and _combat_trick_already_defends_attack(action, removed[0]):
+				continue
 			if score <= CardStrategy.BAD:
-				score = -CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card))
-				for victim: Card in removed:
-					score += CardStrategy.value(self, victim) if _get_card_loss_owner(victim) == opponent else -CardStrategy.value(self, victim)
-			if card is E2Abzu:
-				score -= E2Abzu.VOID_AND_RETURN_COST * _mana_rate()
-			if action.type == CardAction.Type.ATTACK and CardStrategy.combat_visible(self, action):
-				var both_attackers_removed := action.attacker in removed and (action.united_front_partner == null or action.united_front_partner in removed)
-				if both_attackers_removed or _get_attack_defender_card(action) in removed:
-					var combat_score := _score_attack_economy(_estimate_attack_economy(action, null, 0, 0))
-					var cancel_score := -combat_score - ECON_CARD_VALUE \
-						- CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card))
-					var removed_combatant: Card = action.attacker if both_attackers_removed else _get_attack_defender_card(action)
-					if removed_combatant != null and _get_card_loss_owner(removed_combatant) == bot_player:
-						# Cancelling a compelled attack (a Foolish Optimism-style
-						# forced combat) by destroying our own combatant still
-						# costs that creature: the casualty is paid either way,
-						# so only the rest of the combat is avoided. Compare
-						# complete lines instead of crediting the full combat.
-						cancel_score -= CardStrategy.value(self, removed_combatant)
-					score = maxi(score, cancel_score)
+				# A deliberately sacrificed friendly combatant still costs a
+				# body. The forecast credits only the other losses it prevents.
+				if action == null or action.type != CardAction.Type.ATTACK \
+						or removed.size() != 1 or _get_card_loss_owner(removed[0]) != bot_player:
+					continue
+				score = _combat_response_removal_gain(action, removed) - ECON_CARD_VALUE \
+					- CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card))
+				score -= CardStrategy.value(self, removed[0])
 			score += _follower_safety_gain(danger, {"removed": removed}, bot_player.mana - CardStrategy.activation_cost(self, card) + refund_gain)
 			if action.type == CardAction.Type.EVENT:
 				score -= _single_creature_removal_discount(card, removed)
@@ -864,10 +881,66 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 				and CardStrategy.combat_visible(self, action) \
 				and (card is Smite or card is VoidShield \
 					or (card is DivineLightning and target == action.attacker)):
-			score -= _attack_punish_hold_charge(card, action)
+			score -= _attack_punish_hold_charge(card, action, score)
 		if score > int(best["score"]):
 			best = {"score": score, "target": target}
 	return best
+
+func _combat_trick_already_defends_attack(action: CardAction, victim: Card) -> bool:
+	if action == null or action != _attack_with_committed_combat_trick \
+			or victim not in [action.attacker, action.united_front_partner] \
+			or not CardStrategy.combat_visible(self, action):
+		return false
+	var combat := _estimate_attack_economy(action, null, 0, 0)
+	return int(combat["bot_cards_lost"]) == 0 and int(combat["bot_followers_lost"]) == 0
+
+# Score the combat left after the response. The caller prices each body taken
+# off the board and what the response costs to play.
+func _combat_response_removal_gain(action: CardAction, removed: Array) -> int:
+	var reflected := _is_priority_combat_reflected(action)
+	action = _live_united_front_attack(action)
+	if action == null or action.type != CardAction.Type.ATTACK \
+			or not CardStrategy.combat_visible(self, action) \
+			or (action.united_front_partner != null and not CardStrategy.visible(self, action.united_front_partner)):
+		return 0
+	var remaining := _attack_after_removing_combatants(action, removed)
+	if remaining == action:
+		return 0
+	var before := _score_attack_economy(_estimate_projected_attack_economy(action, {}, true, -1, false, reflected))
+	if remaining == null:
+		return -before
+	return _score_attack_economy(_estimate_projected_attack_economy(remaining, {}, true, -1, false, reflected)) - before
+
+func _is_priority_combat_reflected(action: CardAction) -> bool:
+	return game_manager._temporary_combat_follower_damage_reversed \
+		and action != null and action.type == CardAction.Type.ATTACK and action in game_manager.action_stack
+
+func _attack_after_removing_combatants(action: CardAction, removed: Array) -> CardAction:
+	var lead_removed := action.attacker in removed
+	var partner_removed := action.united_front_partner != null and action.united_front_partner in removed
+	var defender := _get_attack_defender_card(action)
+	if (defender != null and defender in removed) \
+			or (lead_removed and (action.united_front_partner == null or partner_removed)):
+		return null
+	if not (lead_removed or partner_removed):
+		return action
+	var remaining := CardAction.new()
+	remaining.type = CardAction.Type.ATTACK
+	remaining.source_player = action.source_player
+	remaining.attacker = action.united_front_partner if lead_removed else action.attacker
+	remaining.target = action.target
+	remaining.interceptor = action.interceptor
+	remaining.halve_follower_damage = action.halve_follower_damage
+	return remaining
+
+func _live_united_front_attack(action: CardAction) -> CardAction:
+	if action == null or action.united_front_partner == null or action not in game_manager.action_stack:
+		return action
+	var stopped: Array[Card] = []
+	for attacker: Card in [action.attacker, action.united_front_partner]:
+		if not game_manager._can_continue_declared_attack(attacker):
+			stopped.append(attacker)
+	return _attack_after_removing_combatants(action, stopped)
 
 func _score_obsidian_reflection(card: ObsidianReflection, action: CardAction, target: Card) -> int:
 	if action.type != CardAction.Type.ATTACK or not CardStrategy.combat_visible(self, action) \
@@ -878,9 +951,7 @@ func _score_obsidian_reflection(card: ObsidianReflection, action: CardAction, ta
 		return CardStrategy.BAD
 	var normal := _estimate_projected_attack_economy(action, {})
 	var reversed := _estimate_projected_attack_economy(action, {}, true, -1, false, true)
-	@warning_ignore("integer_division")
-	var hold_value := ECON_CARD_VALUE / 2
-	return _score_attack_economy(reversed) - _score_attack_economy(normal) - hold_value \
+	return _score_attack_economy(reversed) - _score_attack_economy(normal) - ECON_CARD_VALUE \
 		- CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card))
 
 func _score_e2_abzu_dodge(source: E2Abzu, target: Card, action: CardAction) -> int:
@@ -894,6 +965,8 @@ func _score_e2_abzu_dodge(source: E2Abzu, target: Card, action: CardAction) -> i
 		var combat := _estimate_attack_economy(action, null, 0, 0)
 		if target not in combat.get("casualties", []):
 			return CardStrategy.BAD
+		return _combat_response_removal_gain(action, [target]) \
+			- CardStrategy.mana_penalty(self, E2Abzu.VOID_AND_RETURN_COST)
 	else:
 		if not _target_includes_card(action.target, target) and not _target_includes_card(action.event_data, target):
 			return CardStrategy.BAD
@@ -1953,7 +2026,7 @@ func _get_own_protective_responses() -> Array[Card]:
 # resolve, so the fire-now score carries that trade: a small attacker can no
 # longer bait the reply out of the bot. A second copy of the same reply makes
 # holding free — fire one now, keep the other for the bigger fish.
-func _attack_punish_hold_charge(card: Card, action: CardAction) -> int:
+func _attack_punish_hold_charge(card: Card, action: CardAction, fire_now_score: int) -> int:
 	if action == null or action.type != CardAction.Type.ATTACK or action.attacker == null \
 			or game_manager == null or opponent == null or bot_player == null \
 			or game_manager.current_player != opponent or not CardStrategy.combat_visible(self, action):
@@ -1980,11 +2053,11 @@ func _attack_punish_hold_charge(card: Card, action: CardAction) -> int:
 				or not CardStrategy.visible(self, attacker) \
 				or attacker.creature_mode != Card.CreatureMode.AGGRESSIVE \
 				or game_manager.get_creature_action_mana_cost(attacker, "attack") > remaining \
+				or (card is HexCard and game_manager._is_hex_immune(attacker, card)) \
 				or not CardStrategy.can_remove_from_board(self, card, attacker, destroys):
 			continue
 		# The opponent picks the target, so price the reply against their best
 		# (worst-for-us) engagement among our reachable defenders.
-		var worst := 1 << 30
 		for defender in _get_board_creatures(bot_player):
 			if not game_manager.can_cards_engage_each_other(attacker, defender):
 				continue
@@ -1995,16 +2068,16 @@ func _attack_punish_hold_charge(card: Card, action: CardAction) -> int:
 			probe.target = defender
 			if not game_manager.can_card_respond_to_action(card, probe, bot_player):
 				continue
-			worst = mini(worst, _score_attack_economy(_estimate_attack_economy(probe, null, 0, 0)))
-		if worst >= (1 << 30):
-			continue
-		best_future = maxi(best_future, CardStrategy.value(self, attacker) - worst)
-	if best_future <= 0:
+			best_future = maxi(best_future, CardStrategy.effect_score(self, card, attacker, probe))
+	# Holding is attractive when it can buy a better trade. Both scores
+	# already include the price of spending the response card.
+	var upgrade := best_future - maxi(0, fire_now_score)
+	if upgrade <= 0:
 		return 0
 	# The bigger attack is still the opponent's choice, and a declined attack
 	# leaves the reply banked anyway, so discount the future payoff by half.
 	@warning_ignore("integer_division")
-	return maxi(combat + best_future / 2, 0)
+	return maxi(combat + upgrade / 2, 0)
 
 # The Inferno re-fires on every future enemy attack, and its payoff grows
 # with the attacker's frontline, so a lone mediocre attacker must not bait it
@@ -3403,17 +3476,22 @@ func _get_creature_attackers_next_turn(target: Card, removed: Array) -> Array[Ca
 				if attacker.get_max_minor_creature_actions_per_turn() < 1 \
 						or game_manager.get_creature_action_mana_cost(attacker, "attack") + flip_cost > budget:
 					continue
-		elif not _can_advance_from_reserve_next_turn(attacker, budget, removed):
+		elif not _can_advance_from_reserve(attacker, budget, removed):
 			continue
 		attackers.append(attacker)
 	return attackers
 
-func _can_advance_from_reserve_next_turn(attacker: Card, mana: int, removed: Array) -> bool:
-	if attacker.current_zone not in opponent.reserve_zones or _status_persists_to_next_turn(attacker, "cannot_move", removed):
+func _can_advance_from_reserve(attacker: Card, mana: int, removed: Array, this_turn: bool = false) -> bool:
+	if attacker.current_zone not in opponent.reserve_zones:
 		return false
-	# Both action pools reset next turn. Moving (and changing stance if needed)
-	# must fit in the minor actions so the attacker retains its major action.
+	# Moving and changing stance must leave the major action for the attack.
 	var moves := attacker.get_max_minor_creature_actions_per_turn()
+	if this_turn:
+		if attacker.has_status_effect("cannot_move"):
+			return false
+		moves -= attacker.creature_minor_actions_used
+	elif _status_persists_to_next_turn(attacker, "cannot_move", removed):
+		return false
 	var available_mana := mana - game_manager.get_creature_action_mana_cost(attacker, "attack")
 	if attacker.creature_mode != Card.CreatureMode.AGGRESSIVE:
 		moves -= 1
@@ -3567,6 +3645,142 @@ func _estimate_defensive_summon_value(card: Card, zone: Zone, stealth: bool = fa
 			best_gain = maxi(best_gain, mini(0, _score_attack_economy(result)) - mini(0, best_existing_score))
 	return best_gain
 
+func _estimate_sirens_song_combat(target: Card, cast_cost: int) -> int:
+	if not CardStrategy.visible(self, target) or target.current_zone == null:
+		return 0
+	var zone := game_manager._find_creature_control_destination(
+		bot_player, target.current_zone.zone_type, target.current_zone.zone_index
+	)
+	if zone == null:
+		return 0
+	var attacker := _preview_board_creature(target, zone)
+	attacker.summoned_after_first_attack_this_turn = target.summoned_after_first_attack_this_turn
+	attacker.creature_major_action_used = target.creature_major_action_used
+	attacker.creature_minor_actions_used = target.creature_minor_actions_used
+	attacker.has_attacked_this_turn = target.has_attacked_this_turn
+	if not game_manager.has_resolved_attack_this_turn:
+		attacker.reset_creature_action_state()
+	var setup_cost := 0
+	if zone.zone_type == Zone.ZoneType.RESERVE:
+		if attacker.has_status_effect("cannot_move") or not attacker.can_take_minor_creature_action_spending_minor():
+			return 0
+		var front: Zone = null
+		for adjacent in bot_player.get_adjacent_zones(zone):
+			if adjacent.zone_type == Zone.ZoneType.FRONTLINE and adjacent.cards.is_empty():
+				front = adjacent
+				break
+		if front == null:
+			return 0
+		setup_cost += game_manager.get_creature_action_mana_cost(attacker, "move")
+		attacker.creature_minor_actions_used += 1
+		attacker.current_zone = front
+	if attacker.creature_mode != Card.CreatureMode.AGGRESSIVE:
+		if not attacker.can_take_minor_creature_action_spending_minor():
+			return 0
+		setup_cost += game_manager.get_creature_action_mana_cost(attacker, "change stance")
+		attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+	if not match_manager.can_attack(attacker):
+		return 0
+	# The preview already belongs on our side of combat. Exclude its original
+	# body from targets and interceptors while retaining its owner for losses.
+	var attacks := _get_attack_candidates(attacker, null)
+	var combat := _plan_combat(attacks, [target], null, cast_cost + setup_cost)
+	return maxi(0, int(combat.get("score", 0)) - setup_cost * _mana_rate())
+
+func _plan_fenrir_spell_setup(attacks: Array[Dictionary], baseline: Dictionary, danger: int) -> Dictionary:
+	var fenrir: Fenrir = null
+	var book: BookOfLife = null
+	var song: SirensSong = null
+	for card in bot_player.hand_zone.cards:
+		if card is Fenrir and not card.is_god:
+			fenrir = card
+		elif card is BookOfLife:
+			book = card
+		elif card is SirensSong:
+			song = card
+	if fenrir == null or book == null or not game_manager._should_trigger_summon_impact(fenrir, fenrir.current_zone, null) \
+			or fenrir.sacrifice_cost != 2 or fenrir.discard_cost > 0 \
+			or fenrir.banish_cost > 0 or fenrir.shelve_cost > 0 or not game_manager.can_play_card(bot_player, book, null):
+		return {}
+	var open_zones: Array = (bot_player.frontline_zones + bot_player.reserve_zones).filter(
+		func(zone: Zone) -> bool: return zone.cards.is_empty()
+	)
+	if open_zones.size() < 2:
+		return {}
+	var borrowed := _get_valid_summon_sacrifice_candidates().filter(
+		func(body: Card) -> bool: return body.card_owner == opponent and game_manager.is_temporarily_controlled(body)
+	)
+	if open_zones.size() >= 3 and song != null and game_manager.can_play_card(bot_player, song, null):
+		borrowed.append_array(song.get_valid_targets(game_manager).filter(func(body: Card) -> bool:
+			return body.card_owner == opponent and body.can_be_used_for_creature_sacrifice and not body is ActiveGodCard \
+				and not game_manager.is_immune_to_source(body, song) and not game_manager.is_guardian_protected(body, song) \
+				and not CardStrategy.counterstroke_can_answer(self, body, song, null)
+		))
+	var best := {}
+	var book_cost := CardStrategy.activation_cost(self, book)
+	var summon_cost := _get_play_cost(fenrir, false)
+	for body: Card in borrowed:
+		var needs_song := body.get_controller() == opponent
+		var cast_cost := book_cost + (CardStrategy.activation_cost(self, song) if needs_song else 0)
+		if bot_player.mana < cast_cost + summon_cost:
+			continue
+		var lanes := open_zones.duplicate()
+		if needs_song:
+			lanes.erase(game_manager._find_creature_control_destination(
+				bot_player, body.current_zone.zone_type, body.current_zone.zone_index
+			))
+		# Book uses the first vacant lane in board order. Fenrir needs a
+		# different vacant lane when the summon is declared.
+		var book_zone: Zone = lanes.pop_front()
+		var summon_zone: Zone = lanes[0]
+		if bot_player.has_summoned_this_turn and not game_manager._can_use_extra_normal_summon(bot_player, fenrir, summon_zone):
+			continue
+		var fodder: Card = null
+		var fodder_mana := 0
+		var fodder_cost := 0
+		for candidate in book.get_valid_hand_creatures():
+			if candidate == fenrir or not candidate.can_be_used_for_creature_sacrifice or candidate is ActiveGodCard \
+					or not _get_known_entry_responses(candidate, book_zone, false).is_empty():
+				continue
+			var mana := game_manager.get_creature_summon_mana_cost(bot_player, candidate, book, true)
+			if bot_player.mana < cast_cost + summon_cost + mana:
+				continue
+			var cost := _get_card_economic_value(candidate) + CardStrategy.mana_penalty(self, cast_cost + summon_cost + mana)
+			if fodder == null or cost < fodder_cost:
+				fodder = candidate
+				fodder_cost = cost
+				fodder_mana = mana
+		if fodder == null or not _get_known_entry_responses(fenrir, summon_zone, false, [body]).is_empty():
+			continue
+		cast_cost += fodder_mana
+		var mana_left := bot_player.mana - cast_cost - summon_cost
+		var change := {"removed": [body], "summon": fenrir, "zone": summon_zone, "stance": fenrir, "mana_left": mana_left,
+			"followers": bot_player.followers + BookOfLife.FOLLOWERS_GAINED}
+		var devour := _forecast_fenrir_devour(fenrir, -1, change)
+		if devour.is_empty():
+			continue
+		change["removed"] = devour["removed"]
+		change["combat_stats"] = devour["combat_stats"]
+		var projected_attacks := attacks + _get_summon_attack_candidates(
+			fenrir, summon_zone, bot_player.mana - cast_cost, devour["combat_stats"], [body]
+		)
+		var combat := _plan_combat(projected_attacks, devour["removed"], null, cast_cost + summon_cost, summon_zone, -1, [], fenrir)
+		var combat_score := int(combat.get("score", 0))
+		var score := _score_projected_card(fenrir) + _get_card_economic_value(body) + int(devour["value"]) \
+			+ CardStrategy.follower_gain(bot_player, BookOfLife.FOLLOWERS_GAINED) + combat_score - int(baseline.get("score", 0)) \
+			- ECON_CARD_VALUE * (2 if needs_song else 1) - fodder_cost
+		change["defensive"] = not game_manager._any_active_structure_forces_aggressive_summon() and (
+			game_manager._any_active_structure_forces_defensive_summon() or fenrir not in combat.get("attackers", [])
+		)
+		score += _follower_safety_gain(danger, change, mana_left, false)
+		var command := {"type": "cast_spell", "spell_uid": song.uid, "target_uid": body.uid} if needs_song \
+			else {"type": "cast_spell", "spell_uid": book.uid, "target_uid": fodder.uid}
+		var plan := {"command": command, "score": score, "combat_score": combat_score, "combined_setup": true,
+			"lethal": combat.get("lethal", false), "risky_lethal": combat.get("risky_lethal", false)}
+		if _is_better_strategy_plan(plan, best):
+			best = plan
+	return best
+
 func _is_enemy_creature_answer(card: Card, target: Card, score: int) -> bool:
 	if card == null or target == null or score <= 0 or target.get_controller() != opponent:
 		return false
@@ -3590,7 +3804,9 @@ func _try_cast_divine_lightning() -> bool:
 	return _submit_cast_charm(divine_lightning, target, false)
 
 func _get_best_strategy_action(attacks: Array[Dictionary], attack: Dictionary, danger: int = -1, removals: Array[Dictionary] = []) -> Dictionary:
-	var best_plan: Dictionary = {}
+	var fenrir_setup := _plan_fenrir_spell_setup(attacks, attack, danger)
+	var best_plan := fenrir_setup
+	var fenrir_setup_spell: String = fenrir_setup.get("command", {}).get("spell_uid", "")
 	var ward_plan := _plan_namburbi_ward(attacks, attack)
 	if _is_better_strategy_plan(ward_plan, best_plan):
 		best_plan = ward_plan
@@ -3682,6 +3898,10 @@ func _get_best_strategy_action(attacks: Array[Dictionary], attack: Dictionary, d
 			if not card.goes_to_graveyard_after_use() and not card.is_prepared and reserve == null:
 				continue
 			for target: Card in targets:
+				if card is BookOfLife and target is Fenrir and card.uid == fenrir_setup_spell:
+					# Keep Fenrir in hand for the normal summon so Book does
+					# not Silence Devour after the steal.
+					continue
 				if not game_manager.get_turn_destruction_ward_activation_block_reason(card, target).is_empty():
 					continue
 				var score := CardStrategy.effect_score(self, card, target)
@@ -3694,11 +3914,15 @@ func _get_best_strategy_action(attacks: Array[Dictionary], attack: Dictionary, d
 				if score <= CardStrategy.BAD:
 					continue
 				var removed := CardStrategy.removal_targets(self, card, target)
+				if card is Famine and not _should_cast_famine(removed, danger, cast_budget - cast_cost + refund_gain):
+					continue
 				var command := {"type": "cast_spell" if card is SpellCard else "cast_charm", "target_uid": target.uid if target != null else "", "prepared": card.is_prepared}
 				command["spell_uid" if card is SpellCard else "charm_uid"] = card.uid
 				if (not card.goes_to_graveyard_after_use() or card is WildMagic) and not card.is_prepared and reserve != null:
 					command["display_zone"] = {"player_index": player_index, "zone_type": reserve.zone_type, "zone_index": reserve.zone_index}
 				var plan := {"command": command, "score": score, "mana_refund": refund_gain}
+				if card is SirensSong:
+					plan["combined_setup"] = true
 				if CardStrategy.key(card) in MUMMU_SHELVE_WIPE_KEYS:
 					# The sweep kills own cards too: tag the wipe so the shelf
 					# setup submits before the cast (see _submit_strategy_plan).
@@ -6298,28 +6522,18 @@ func _plan_removal_god_ability(danger: int, attacks: Array[Dictionary] = [], com
 		if removed.is_empty() \
 				or not game_manager.get_turn_destruction_ward_activation_block_reason(god, target).is_empty():
 			continue
-		var cost := AphroditeAreia.ACTIVATION_COST if god is AphroditeAreia else 0
-		var gain := _effect_follower_safety_gain(god, target, danger, bot_player.mana - cost)
-		var own := target.get_controller() == bot_player
-		var mummu := god as Mummu
-		if own and mummu != null:
-			# Entropic Force returns the card to the deck instead of
-			# destroying it, so it is scored as a ramp play as well as a
-			# survival removal: see _plan_mummu_entropic_force.
-			if _is_destroyed_at_this_turns_end(target) or game_manager.is_temporarily_controlled(target):
-				# Doomed and borrowed bodies leave at this turn's end either
-				# way, so shelving them is follower-safety neutral.
-				gain = 0
-			var entropic := _plan_mummu_entropic_force(mummu, target, gain)
+		if god is Mummu:
+			var entropic := _plan_mummu_entropic_force(god, target, danger)
 			if _is_better_strategy_plan(entropic, best):
 				best = entropic
 			continue
+		var cost := AphroditeAreia.ACTIVATION_COST if god is AphroditeAreia else 0
+		var gain := _effect_follower_safety_gain(god, target, danger, bot_player.mana - cost)
+		var own := target.get_controller() == bot_player
 		if own and gain <= 0:
 			continue
 		var score := gain + (CardStrategy.value(self, target) if not own else -_get_card_economic_value(target))
-		if god is Mummu and game_manager.can_player_gain_mana_now(bot_player):
-			score += CardStrategy.mana_gain_value(self, maxi(0, target.get_effective_level() - 1))
-		elif god is AphroditeAreia:
+		if god is AphroditeAreia:
 			score = gain + _violent_delights_target_value(target) - CardStrategy.mana_penalty(self, AphroditeAreia.ACTIVATION_COST)
 		var plan := {
 			"score": score, "command": {"type": "god_ability", "god_uid": god.uid, "target_uid": target.uid},
@@ -6334,36 +6548,44 @@ func _plan_removal_god_ability(danger: int, attacks: Array[Dictionary] = [], com
 			best = plan
 	return best
 
-# Entropic Force shelves a face-up card you control into your deck and pays
-# its level minus one in mana. The card is not destroyed — it returns through
-# the draw cycle — so the price is only the target's residual board value,
-# never its pristine card value. That makes Mummu's devalued fuel read as the
-# ramp play it is: expired Warding Stones, debuffed bodies, summons that are
-# destroyed at this turn's end (Tablet of Life's resurrection), and borrowed
-# bodies about to return to the opponent. Healthy cards only shelve when the
-# mana still matters, which marginal mana pricing plus the summon-funding
-# bonus below cover.
-func _plan_mummu_entropic_force(god: Mummu, target: Card, safety_gain: int) -> Dictionary:
+# Entropic Force trades the target's remaining board value for mana and can
+# end harmful effects that depend on the target staying in play.
+func _plan_mummu_entropic_force(god: Mummu, target: Card, danger: int) -> Dictionary:
 	if match_manager.can_attack(target) and _can_attack_followers_safely(target) \
 			and game_manager.get_creature_action_mana_cost(target, "attack") <= bot_player.mana:
 		# The target still holds a safe direct attack, and recoil cannot
 		# take the banked card away faster than its own turn-end expiry:
 		# spend that attack first and shelve on the next planning pass.
 		return {}
-	var mana := maxi(0, target.get_effective_level() - 1)
-	var score := safety_gain
-	if game_manager.can_player_gain_mana_now(bot_player):
+	var mana := maxi(0, target.get_effective_level() - 1) if game_manager.can_player_gain_mana_now(bot_player) else 0
+	var doomed := _is_destroyed_at_this_turns_end(target)
+	var borrowed := game_manager.is_temporarily_controlled(target)
+	var score := 0
+	if not doomed and not borrowed:
+		score = _follower_safety_gain(danger, {"removed": [target]}, bot_player.mana + mana)
+		# Keep a healthy new summon in play unless shelving it prevents defeat.
+		if target.summoned_this_turn and score < ECON_CARD_VALUE * 30 \
+				and CardStrategy._debilitation_discount(self, target) == 0:
+			return {}
+		# The safety forecast covers the next drain. Credit one more tick for
+		# breaking an active Dromi, capped at the value of a card.
+		var later_drain := 0
+		for source in game_manager.get_field_cards(opponent):
+			if source is Dromi and source.attached_target == target and CardStrategy.visible(self, source):
+				later_drain += source.get_projected_upkeep_follower_loss(game_manager, opponent, bot_player)
+		score += mini(ECON_CARD_VALUE, _score_follower_loss(bot_player, later_drain))
+	if mana > 0:
 		score += CardStrategy.mana_gain_value(self, mana)
 		if _mummu_shelve_funds_summon(mana):
 			# The shelved card's mana completes this turn's summon.
 			@warning_ignore("integer_division")
 			score += ECON_CARD_VALUE / 2
-	if _is_destroyed_at_this_turns_end(target):
+	if doomed:
 		# The body leaves for the graveyard at this turn's end regardless;
 		# shelving banks it back into the deck instead of losing it.
 		@warning_ignore("integer_division")
 		score += ECON_CARD_VALUE / 2
-	elif game_manager.is_temporarily_controlled(target):
+	elif borrowed:
 		# The borrowed body returns to the opponent at this turn's end;
 		# Entropic Force ends the control early, burying the card in their
 		# deck bottom while pocketing the mana.
@@ -6387,7 +6609,7 @@ func _plan_mummu_entropic_force(god: Mummu, target: Card, safety_gain: int) -> D
 # True when Entropic Force's mana converts a currently unaffordable hand
 # creature into this turn's summon.
 func _mummu_shelve_funds_summon(mana: int) -> bool:
-	if mana <= 0 or bot_player.hand_zone.cards.is_empty():
+	if mana <= 0 or bot_player.has_summoned_this_turn or bot_player.hand_zone.cards.is_empty():
 		return false
 	if _get_best_affordable_hand_creature(0) != null:
 		return false
@@ -6706,6 +6928,19 @@ func _is_dangerously_low_on_followers() -> bool:
 	if opponent == null:
 		return bot_player.followers <= 25
 	return bot_player.followers <= 25 or bot_player.followers * 2 <= opponent.followers
+
+func _should_cast_famine(removed: Array, danger: int, mana_left: int) -> bool:
+	var enemy_losses := removed.filter(func(victim: Card) -> bool: return victim.get_controller() == opponent)
+	if enemy_losses.size() != 1:
+		return true
+	# Spend the sweep on one creature if it prevents defeat or saves at least
+	# a quarter of our current Followers over the opponent's next turn.
+	var followers := bot_player.followers
+	var before := danger if danger >= 0 else _forecast_incoming_follower_loss()
+	if before * 4 < followers:
+		return false
+	var after := _forecast_incoming_follower_loss({"removed": removed, "mana_left": mana_left})
+	return (before >= followers and after < followers) or (before - after) * 4 >= followers
 
 func _single_creature_removal_discount(source: Card, removed: Array) -> int:
 	if removed.size() != 1 or not source.goes_to_graveyard_after_use():
@@ -7165,7 +7400,7 @@ func _forecast_opponent_turn(change: Dictionary, this_turn: bool, recruits: Dict
 			var target_defensive: bool = (defensive and target == stance) or (defensive_summons and target in summons) or target in defensive_recruits
 			var replies := {target: _forecast_incoming_combat(
 				action, target_stance, target_defensive, summon_stealth and target == summon,
-				removed, stats, summoned_forms.get(target)
+				removed, stats, summoned_forms.get(target), this_turn
 			)}
 			for interceptor in defenders:
 				if interceptor == target or interceptor in removed or interceptor in sleeping \
@@ -7190,7 +7425,7 @@ func _forecast_opponent_turn(change: Dictionary, this_turn: bool, recruits: Dict
 					var interceptor_defensive := (defensive and interceptor == stance) or (defensive_summons and interceptor in summons) or interceptor in defensive_recruits
 					intercepted_outcomes[interceptor] = _forecast_incoming_combat(
 						action, interceptor_stance, interceptor_defensive, summon_stealth and interceptor == summon,
-						removed, stats, summoned_forms.get(interceptor)
+						removed, stats, summoned_forms.get(interceptor), this_turn
 					)
 				replies[interceptor] = intercepted_outcomes[interceptor]
 			attack_lines.append({"attacker": attacker, "target": target, "replies": replies, "barriers": barriers, "cost": cost})
@@ -7429,7 +7664,7 @@ func _status_persists_to_next_turn(card: Card, status_name: String, removed: Arr
 
 func _forecast_incoming_combat(
 	action: CardAction, stance: Card, defensive: bool, projected_stealth: bool,
-	removed: Array, stats: Dictionary = {}, projected_defender: Card = null
+	removed: Array, stats: Dictionary = {}, projected_defender: Card = null, this_turn: bool = false
 ) -> Dictionary:
 	var defender := _get_attack_defender_card(action)
 	var mode := -1
@@ -7443,7 +7678,7 @@ func _forecast_incoming_combat(
 	if (defender is MasmassuPriest or defender is Grindylow) and (projected_stealth or defender.is_stealth) \
 			and not defender.has_veil_of_night():
 		var targets := _get_reveal_removal_targets(defender)
-		var target := _choose_combat_reveal_removal(defender, targets, action, result["casualties"] + removed)
+		var target := _choose_combat_reveal_removal(defender, targets, action, result["casualties"] + removed, this_turn)
 		if target != null:
 			result["casualties"].append(target)
 	_add_expiring_combat_tokens(action, defender, result)
@@ -7486,7 +7721,8 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 	var targets: Array = [only_target] if only_target != null else [opponent]
 	if only_target == null:
 		for card in game_manager.get_field_cards(opponent):
-			if CardStrategy.visible(self, card) and card.card_type in [Card.CardType.CREATURE, Card.CardType.STRUCTURE]:
+			if card.card_type in [Card.CardType.CREATURE, Card.CardType.STRUCTURE] \
+					and (CardStrategy.visible(self, card) or card.get_revealed_combat_resilience() >= 0):
 				targets.append(card)
 	var attacker_form := shifted_form if shifted_form != null and attacker == modified_card else attacker
 	if projected_zone != null:
@@ -7542,15 +7778,16 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 		if not attacker_form.prevents_interception():
 			for defender in opposing_creatures:
 				if CardStrategy.visible(self, defender):
-					if match_manager._can_intercept(defender, attacker_form, target, null, 0, attack_speed):
-						interceptors.append(defender)
-						action.interceptor = defender
-						replies[defender] = _estimate_projected_attack_economy(action, stats)
-				elif defender != target and not defender.is_sleeping and not defender.has_status_effect("cannot_intercept"):
-					# Reach is inactive face-down. Use the public rows and stance, leaving hidden Speed unknown.
-					var minimum_distance := 2 if defender.creature_mode == Card.CreatureMode.AGGRESSIVE else 1
-					if match_manager._get_intercept_row_distance(defender, target) >= minimum_distance:
-						replies[defender] = {}
+					if not match_manager._can_intercept(defender, attacker_form, target, null, 0, attack_speed):
+						continue
+				elif not _could_hidden_creature_intercept(defender, target):
+					continue
+				elif defender.get_revealed_combat_resilience() < 0:
+					replies[defender] = {}
+					continue
+				interceptors.append(defender)
+				action.interceptor = defender
+				replies[defender] = _estimate_projected_attack_economy(action, stats)
 		# A prepared response can fire against the original target or the chosen interceptor.
 		action.attacker = attacker_form
 		for defender: Card in [null] + interceptors:
@@ -7567,6 +7804,13 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 			"mana_cost": game_manager.get_creature_action_mana_cost(attacker, "attack"),
 		})
 	return candidates
+
+func _could_hidden_creature_intercept(defender: Card, target) -> bool:
+	if defender == target or defender.is_sleeping or defender.is_paralyzed() or defender.has_status_effect("cannot_intercept"):
+		return false
+	# Use public positioning and keep hidden Speed and abilities unknown.
+	var minimum_distance := 2 if defender.creature_mode == Card.CreatureMode.AGGRESSIVE else 1
+	return match_manager._get_intercept_row_distance(defender, target) >= minimum_distance
 
 func _get_known_attack_response_cards(action: CardAction) -> Array[Card]:
 	var responses: Array[Card] = []
@@ -9166,6 +9410,8 @@ func _get_best_askelladen_target_for(askelladen: Askelladen, opposing_creatures:
 			continue
 		if _known_prepared_response_punishes_attack(askelladen, creature):
 			continue
+		if _is_blocked_by_revealed_stealth_resilience(askelladen, creature):
+			continue
 		if not _can_askelladen_retreat(askelladen, creature):
 			continue
 		var score := _score_askelladen_bounce_target(creature)
@@ -9386,7 +9632,7 @@ func _would_attacker_survive_battle(attacker: Card, target: Card) -> bool:
 	return not _defender_has_ferocious_defence(target, _get_attack_strength_against_defense(attacker, target))
 
 func _is_attack_safe_from_interceptors(attacker: Card, target: Card) -> bool:
-	if match_manager == null:
+	if match_manager == null or _is_blocked_by_revealed_stealth_resilience(attacker, target):
 		return false
 	for interceptor in match_manager._get_possible_interceptors(attacker, target):
 		if not CardStrategy.visible(self, interceptor):
@@ -9401,6 +9647,18 @@ func _is_attack_safe_from_interceptors(attacker: Card, target: Card) -> bool:
 		if not _would_destroy_target_in_battle(attacker, interceptor):
 			return false
 	return true
+
+func _is_blocked_by_revealed_stealth_resilience(attacker: Card, target: Card) -> bool:
+	if attacker.prevents_interception():
+		return false
+	var partner := match_manager._get_declared_attack_partner(attacker)
+	var strength := _get_vision_adjusted_strength_vs_defense(attacker, 0) \
+		+ _get_vision_adjusted_strength_vs_defense(partner, 0)
+	for defender in _get_board_creatures(target.get_controller()):
+		var revealed_res := defender.get_revealed_combat_resilience()
+		if revealed_res >= strength and _could_hidden_creature_intercept(defender, target):
+			return true
+	return false
 
 func _is_askelladen(card: Card) -> bool:
 	return card is Askelladen
@@ -9466,7 +9724,7 @@ func _score_standard_attack_plan(attacker: Card, target: Card) -> int:
 		break
 	if projected_score <= 0:
 		return -1000000
-	if not has_interceptors:
+	if not has_interceptors and CardStrategy.visible(self, target):
 		# With nothing able to answer, the fallback still wants a clean kill.
 		if _is_attack_target_tactically_bad(attacker, target):
 			return -1000000
@@ -9492,7 +9750,8 @@ func _plan_scavenge_against_unknown_stealth() -> Dictionary:
 	var best := {}
 	var best_score := 0
 	var targets := _get_board_creatures(opponent).filter(func(card: Card) -> bool:
-		return card.is_stealth and not card.is_petrified() and not CardStrategy.visible(self, card)
+		return card.is_stealth and not card.is_petrified() and not CardStrategy.visible(self, card) \
+			and card.get_revealed_combat_resilience() < 0
 	)
 	if targets.is_empty():
 		return best
@@ -9519,7 +9778,7 @@ func _get_best_stealth_attack(attackers: Array[Card], opposing_creatures: Array[
 	var best_score := -1000000
 	var attacks: Array[Dictionary] = []
 	for target in opposing_creatures:
-		if target == null or not (target.is_stealth or target.is_face_down):
+		if target == null or not (target.is_stealth or target.is_face_down) or target.get_revealed_combat_resilience() >= 0:
 			continue
 		if attacks.is_empty():
 			attacks = _get_combat_candidates()
@@ -9654,7 +9913,8 @@ func _forecast_stat_combat_gain(recipient: Card, before: Dictionary, after: Dict
 	var interceptors := _get_board_creatures(defending_player)
 	var targets: Array = [defending_player]
 	for defender in game_manager.get_field_cards(defending_player):
-		if CardStrategy.visible(self, defender) and defender.card_type in [Card.CardType.CREATURE, Card.CardType.STRUCTURE]:
+		if defender.card_type in [Card.CardType.CREATURE, Card.CardType.STRUCTURE] \
+				and (CardStrategy.visible(self, defender) or defender.get_revealed_combat_resilience() >= 0):
 			targets.append(defender)
 	var budget := attacking_player.mana
 	if turn_offset > 0:
@@ -9724,11 +9984,15 @@ func _score_stat_attack_line(action: CardAction, stats: Dictionary, interceptors
 				or _status_persists_to_next_turn(interceptor, "cannot_intercept", [], turn_offset):
 			continue
 		if not CardStrategy.visible(self, interceptor):
-			score = mini(score, 0)
-			continue
-		var speed_delta: int = stats.get(interceptor, Vector3i.ZERO).z
-		if not match_manager._can_intercept(interceptor, attacker, action.target, interceptor, speed_delta, attack_speed, null, -1, null, turn_offset > 0):
-			continue
+			if interceptor.get_revealed_combat_resilience() < 0:
+				score = mini(score, 0)
+				continue
+			if not _could_hidden_creature_intercept(interceptor, action.target):
+				continue
+		else:
+			var speed_delta: int = stats.get(interceptor, Vector3i.ZERO).z
+			if not match_manager._can_intercept(interceptor, attacker, action.target, interceptor, speed_delta, attack_speed, null, -1, null, turn_offset > 0):
+				continue
 		action.interceptor = interceptor
 		score = mini(score, perspective * _score_attack_economy(_estimate_projected_attack_economy(action, stats)))
 	action.interceptor = null
@@ -10837,25 +11101,13 @@ func _score_wheel_of_fire_target(wheel: WheelOfFire, target: Card, action: CardA
 	if game_manager.current_player == bot_player:
 		score += _wheel_follower_safety_gain(wheel, target, bot_player.mana - CardStrategy.activation_cost(self, wheel))
 	var defender := _get_attack_defender_card(action)
-	var combatants_visible := action != null and action.attacker != null \
-		and not action.attacker.is_face_down and not action.attacker.is_stealth \
-		and (defender == null or (not defender.is_face_down and not defender.is_stealth))
-	if combatants_visible and action.type == CardAction.Type.ATTACK and action.united_front_partner == null:
-		var before := _estimate_attack_economy(action, null, 0, 0)
-		var combat_score := _score_attack_economy(before)
-		if target == action.attacker:
-			# Moving the sole attacker off frontline cancels its declared attack.
-			# Let an attack that already benefits us resolve instead.
-			if combat_score > 0:
-				return -1000000
-			score += maxi(0, -combat_score)
-		elif target == _get_attack_defender_card(action):
-			if combat_score > 0 and int(before.get("opponent_cards_lost", 0)) > 0:
-				return -1000000
-			# Only removing a reserve defender cancels combat; a frontline
-			# defender pushed to reserve can still be attacked.
-			if target.current_zone.zone_type == Zone.ZoneType.RESERVE:
-				score += maxi(0, -combat_score)
+	if action != null and action.type == CardAction.Type.ATTACK:
+		# A frontline defender pushed to reserve remains a combat target.
+		if target in [action.attacker, action.united_front_partner] \
+				or (target == defender and target.current_zone.zone_type == Zone.ZoneType.RESERVE):
+			if _combat_trick_already_defends_attack(action, target):
+				return CardStrategy.BAD
+			score += _combat_response_removal_gain(action, [target])
 	var mana_cost := game_manager.get_prepared_card_activation_mana_cost(bot_player, wheel)
 	return score - ECON_CARD_VALUE - mana_cost * _mana_rate() - _get_wheel_of_fire_mana_opportunity_cost(mana_cost)
 
@@ -10949,6 +11201,8 @@ func _estimate_projected_attack_economy(
 	action: CardAction, stats: Dictionary, include_retreat: bool = true, projected_defender_mode: int = -1,
 	projected_defender_stealth: bool = false, reverse_follower_damage: bool = false, projected_defender: Card = null
 ) -> Dictionary:
+	reverse_follower_damage = reverse_follower_damage or _is_priority_combat_reflected(action)
+	action = _live_united_front_attack(action)
 	var result := _estimate_raw_attack_economy(action, stats, projected_defender_mode, projected_defender)
 	var attack_halvings := 0
 	var defense_halvings := 0
@@ -11182,7 +11436,9 @@ func _get_reveal_removal_targets(source: Card) -> Array[Card]:
 		return (source as MasmassuPriest).get_valid_targets(game_manager)
 	return (source as Grindylow).get_valid_targets(game_manager)
 
-func _choose_combat_reveal_removal(source: Card, targets: Array[Card], action: CardAction = null, excluded: Array = []) -> Card:
+func _choose_combat_reveal_removal(
+	source: Card, targets: Array[Card], action: CardAction = null, excluded: Array = [], this_turn: bool = false
+) -> Card:
 	if source.abilities_suppressed_by_effects():
 		return null
 	var best: Card = null
@@ -11198,15 +11454,32 @@ func _choose_combat_reveal_removal(source: Card, targets: Array[Card], action: C
 		# Solo combat is already committed. Removing its attacker still allows that
 		# fight to resolve, so value the next attack the reveal can prevent.
 		if action != null and target != action.attacker and target != action.united_front_partner \
-				and CardStrategy.visible(self, target) and target.current_zone in opponent.frontline_zones \
-				and (target.creature_mode == Card.CreatureMode.AGGRESSIVE or target.is_stealth) \
-				and not target.is_sleeping and not target.has_status_effect("cannot_attack") \
-				and not game_manager.is_followers_attack_blocked_by_active_structure(target, bot_player, []):
+				and CardStrategy.visible(self, target) and _can_make_followup_followers_attack(target, excluded, this_turn):
 			score += _score_follower_loss(bot_player, maxi(0, _get_direct_follower_damage(target) - bot_player.guard))
 		if score > best_score:
 			best = target
 			best_score = score
 	return best
+
+func _can_make_followup_followers_attack(attacker: Card, removed: Array, this_turn: bool) -> bool:
+	if game_manager.is_followers_attack_blocked_by_active_structure(attacker, bot_player, []):
+		return false
+	if not this_turn:
+		return attacker.current_zone in opponent.frontline_zones \
+			and (attacker.creature_mode == Card.CreatureMode.AGGRESSIVE or attacker.is_stealth) \
+			and not attacker.is_sleeping and not attacker.has_status_effect("cannot_attack")
+	if not _can_attack_after_priority(attacker) or attacker.is_petrified() \
+			or not match_manager.get_player_attack_restriction_reason(opponent).is_empty() \
+			or not game_manager.can_player_lose_followers_now(bot_player):
+		return false
+	if attacker.current_zone in opponent.reserve_zones:
+		return _can_advance_from_reserve(attacker, opponent.mana, removed, true)
+	var cost := game_manager.get_creature_action_mana_cost(attacker, "attack")
+	if attacker.creature_mode != Card.CreatureMode.AGGRESSIVE:
+		if not attacker.can_take_minor_creature_action_spending_minor():
+			return false
+		cost += game_manager.get_creature_action_mana_cost(attacker, "change stance")
+	return attacker.current_zone in opponent.frontline_zones and cost <= opponent.mana
 
 func _choose_removal_reveal_target_uid(source: Card, target_uids: Array) -> String:
 	var targets := _get_reveal_removal_targets(source)
@@ -11229,7 +11502,7 @@ func _choose_removal_reveal_target_uid(source: Card, target_uids: Array) -> Stri
 			action = null
 	if action == null and game_manager.current_player == bot_player:
 		return _choose_impact_removal_target(source, target_uids)
-	var target := _choose_combat_reveal_removal(source, targets, action, excluded)
+	var target := _choose_combat_reveal_removal(source, targets, action, excluded, true)
 	return target.uid if target != null else ""
 
 func _choose_impact_removal_target(source: Card, target_uids: Array, demon: Card = null) -> String:
@@ -11487,6 +11760,10 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 	var attacker := action.attacker
 	var partner := action.united_front_partner
 	var defender := _get_attack_defender_card(action)
+	var revealed_res := defender.get_revealed_combat_resilience() if defender != null else -1
+	if revealed_res >= 0 and CardStrategy.visible(self, defender):
+		revealed_res = -1
+	var known_opposing_card: Card = null if revealed_res >= 0 else defender
 	# Recoil and on-kill triggers charge the player who declared the attack.
 	# Forecast actions state that side directly through source_player; the
 	# controller fallback keeps submitted actions and older call sites on
@@ -11504,11 +11781,11 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 	var defender_stats: Vector3i = stats.get(defender, Vector3i.ZERO)
 	var projected_levels: Dictionary = stats.get(CardStrategy.PROJECTED_LEVELS_KEY, {})
 	if not projected_levels.is_empty():
-		attacker_stats.x += _projected_inspired_strength_delta(attacker, defender, projected_levels)
-		partner_stats.x += _projected_inspired_strength_delta(partner, defender, projected_levels)
+		attacker_stats.x += _projected_inspired_strength_delta(attacker, known_opposing_card, projected_levels)
+		partner_stats.x += _projected_inspired_strength_delta(partner, known_opposing_card, projected_levels)
 		defender_stats.x += _projected_inspired_strength_delta(defender, attacker, projected_levels)
-	var attacker_strength := _get_vision_adjusted_strength(attacker, attacker_stats.x, defender)
-	var support_strength := _get_vision_adjusted_strength(partner, partner_stats.x, defender)
+	var attacker_strength := _get_vision_adjusted_strength(attacker, attacker_stats.x, known_opposing_card)
+	var support_strength := _get_vision_adjusted_strength(partner, partner_stats.x, known_opposing_card)
 	attacker_strength += support_strength
 	var damage_source := attacker
 	if partner != null and not game_manager._source_converts_combat_follower_damage(attacker) and game_manager._source_converts_combat_follower_damage(partner):
@@ -11519,8 +11796,9 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 	if defender.is_god:
 		_add_follower_loss_to_economy(result, defender.get_controller(), attacker_strength, damage_source)
 		return result
+	var defender_resilience := maxi(0, revealed_res + defender_stats.y) if revealed_res >= 0 else defender.get_effective_resilience(defender_stats.y)
 	if defender.is_petrified() or defender.card_type == Card.CardType.STRUCTURE:
-		if attacker_strength > defender.get_effective_resilience(defender_stats.y):
+		if attacker_strength > defender_resilience:
 			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
 		return result
 	if defender.card_type != Card.CardType.CREATURE:
@@ -11546,9 +11824,8 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
 		return result
 
-	var attack_strength_vs_defense := _get_vision_adjusted_strength_vs_defense(attacker, attacker_stats.x, defender)
-	attack_strength_vs_defense += _get_vision_adjusted_strength_vs_defense(partner, partner_stats.x, defender)
-	var defender_resilience := defender.get_effective_resilience(defender_stats.y)
+	var attack_strength_vs_defense := _get_vision_adjusted_strength_vs_defense(attacker, attacker_stats.x, known_opposing_card)
+	attack_strength_vs_defense += _get_vision_adjusted_strength_vs_defense(partner, partner_stats.x, known_opposing_card)
 	if attack_strength_vs_defense > defender_resilience:
 		_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
 	else:
@@ -11575,7 +11852,13 @@ func _add_combat_casualty(
 	projected_guards: Array = [],
 	projected_victim: Card = null
 ) -> void:
-	if victim == null or victim in projected_guards or _survives_combat_destruction_by(killer, victim, projected_victim):
+	if victim == null or victim in projected_guards:
+		return
+	if victim.get_revealed_combat_resilience() >= 0 and not CardStrategy.visible(self, victim):
+		# Only the public ward is known for a veiled creature with exposed RES.
+		if game_manager.has_turn_destruction_ward(victim.get_controller()):
+			return
+	elif _survives_combat_destruction_by(killer, victim, projected_victim):
 		return
 	if killer.get_controller() == bot_player and victim.get_controller() == opponent \
 			and victim.card_type == Card.CardType.CREATURE and not victim.is_petrified():
@@ -13013,6 +13296,9 @@ func _score_lowest_selection_candidate(card: Card, score_mode: String) -> int:
 func _score_summon_sacrifice_candidate(card: Card, include_reveal_charge: bool = true) -> int:
 	if card == null or card.is_god or card is ActiveGodCard:
 		return 1000000
+	# Spending a borrowed body denies its return to the opponent at end of turn.
+	if opponent != null and card.card_owner == opponent and game_manager.is_temporarily_controlled(card):
+		return -_get_card_economic_value(card)
 	var score := _score_projected_card(card)
 	# A stealth creature with a banked reveal trigger forfeits that trigger
 	# when sacrificed without revealing first. Charge the full trigger value
