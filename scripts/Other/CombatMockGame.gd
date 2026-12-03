@@ -4937,9 +4937,15 @@ func _sync_turn_activity_timers() -> void:
 func _auto_act_after_move_timeout(expected_context: Dictionary) -> void:
 	if expected_context != _get_local_move_timer_context():
 		return
-	if _auto_resolve_mandatory_target_selection_after_timeout():
+	var interaction_type := str(expected_context.get("interaction_type", "turn"))
+	if interaction_type in ["lailoken_reveal", "masmassu_priest_reveal"]:
+		_ensure_pending_reveal_click_selection()
+		# Restoring the choice can submit it immediately if no targets remain.
+		if expected_context != _get_local_move_timer_context():
+			return
+	if interaction_type != "priority" and _auto_resolve_mandatory_target_selection_after_timeout():
 		return
-	match str(expected_context.get("interaction_type", "turn")):
+	match interaction_type:
 		"priority":
 			_set_action_label_text("Move timer expired. Passing priority.")
 			_queue_deferred_priority_pass()
@@ -4987,19 +4993,27 @@ func _auto_resolve_mandatory_target_selection_after_timeout() -> bool:
 	return true
 
 func _sync_local_priority_recovery() -> void:
-	if _is_networked_client or match_manager == null:
+	if _is_networked_client or match_manager == null or game_manager == null or _game_finished:
 		return
+	if _is_priority_prompt_visible() or _is_intercept_prompt_visible() or _has_active_modal_prompt():
+		return
+	var context := _get_local_move_timer_context()
+	match str(context.get("interaction_type", "")):
+		"lailoken_reveal", "masmassu_priest_reveal":
+			_ensure_pending_reveal_click_selection()
+			return
+		"priority":
+			_restore_priority_prompt_from_authoritative_state()
+			return
 	if _executing_stack_action:
 		return
 	if _stack_resolution_paused:
 		if _can_auto_resume_paused_stack_resolution():
 			_schedule_priority_recovery_check()
 		return
-	if game_manager == null or game_manager.action_stack.is_empty():
+	if game_manager.action_stack.is_empty():
 		return
 	if _has_pending_target_selection():
-		return
-	if _is_priority_prompt_visible() or _is_intercept_prompt_visible():
 		return
 	_schedule_priority_recovery_check()
 
@@ -15732,14 +15746,13 @@ func _is_visual_linger_active() -> bool:
 	if _is_priority_prompt_visible() \
 			or _is_intercept_prompt_visible() \
 			or _has_active_modal_prompt() \
+			or _has_pending_click_selection() \
 			or _is_blot_selection_active():
 		return false
 	if _visual_linger_depth > 0:
 		return true
 	# Cosmetic effects can outlive resolution. Only an unfinished rules action
 	# may lock input; playing effects and grave flights never do.
-	if _has_pending_click_selection():
-		return false
 	return match_manager != null \
 		and match_manager.has_method("is_visual_linger_pending") \
 		and bool(match_manager.call("is_visual_linger_pending"))
@@ -24961,7 +24974,9 @@ func _get_priority_prompt_tracking_key(player_index: int, prompt_id: int) -> Str
 	if player_index < 0 or prompt_id < 0:
 		return ""
 	var match_id := str(_current_match_info.get("match_id", ""))
-	return "%s:%d:%d" % [match_id, player_index, prompt_id]
+	# A new MatchManager starts counting prompt IDs from one in each series game.
+	var game_number := int(_series_snapshot.get("game_number", 1))
+	return "%s:%d:%d:%d" % [match_id, game_number, player_index, prompt_id]
 
 func _remember_handled_priority_prompt_signature(prompt_signature: Dictionary) -> void:
 	var player_index := int(prompt_signature.get("player_index", -1))
@@ -31133,6 +31148,8 @@ func _submit_reinforcement_changes() -> void:
 		_reinforcement_status_label.text = "Validating and locking your deck..."
 
 func _begin_next_series_game(data: Dictionary) -> void:
+	_reset_turn_activity_timers()
+	_network_priority_prompt_data.clear()
 	_pending_visual_game_result.clear()
 	_ranked_match_result.clear()
 	_clear_resolution_effects()
@@ -32445,10 +32462,6 @@ func _restore_priority_prompt_from_authoritative_state() -> void:
 		if _is_priority_prompt_visible():
 			_hide_priority_prompt()
 		return
-	if _is_local_authoritative_upkeep_pending():
-		if _is_priority_prompt_visible():
-			_hide_priority_prompt()
-		return
 	var local_player: Player = game_manager.players[local_idx]
 	var should_have_priority_prompt := not _game_finished \
 		and not game_manager.action_stack.is_empty() \
@@ -32555,7 +32568,7 @@ func _sync_network_turn_controls() -> void:
 		selected_attacker = null
 		pending_attack_target = null
 
-func _update_waiting_status(is_waiting: bool, message: String = "Waiting for Opponent..") -> void:
+func _update_waiting_status(is_waiting: bool, message: String = "Waiting for Opponent..", dim_board: bool = true) -> void:
 	var normalized_message := str(message).strip_edges()
 	if is_waiting and normalized_message.is_empty():
 		is_waiting = false
@@ -32567,7 +32580,6 @@ func _update_waiting_status(is_waiting: bool, message: String = "Waiting for Opp
 	if panel == null:
 		panel = ColorRect.new()
 		panel.name = "WaitingOverlay"
-		panel.color = Color(0, 0, 0, 0.3)
 		panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		panel.z_index = 200
 		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -32577,6 +32589,8 @@ func _update_waiting_status(is_waiting: bool, message: String = "Waiting for Opp
 		var label := Label.new()
 		label.name = "WaitingLabel"
 		label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+		label.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		label.grow_vertical = Control.GROW_DIRECTION_BOTH
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		label.add_theme_font_size_override("font_size", 18)
 		var style := StyleBoxFlat.new()
@@ -32590,13 +32604,22 @@ func _update_waiting_status(is_waiting: bool, message: String = "Waiting for Opp
 		panel.add_child(label)
 	
 	var lbl = panel.get_node("WaitingLabel")
-	lbl.text = normalized_message
+	if lbl.text != normalized_message:
+		lbl.text = normalized_message
+	panel.color = Color(0, 0, 0, 0.3 if dim_board else 0.0)
 	panel.show()
 
 func _update_waiting_overlay() -> void:
 	if _match_reconnect_waiting:
 		_update_waiting_status(true, _match_reconnect_wait_message)
 		return
+	if not _game_finished and not _is_observer_mode and _has_pending_click_selection() \
+			and not match_manager.pending_click_selection_allows_cancel:
+		var source := match_manager.pending_click_selection_source
+		if source is MasmassuPriest or source is Grindylow or source is Lailoken:
+			var target := "a highlighted prepared magical card" if source is Lailoken else "a highlighted creature"
+			_update_waiting_status(true, "%s revealed. Choose %s to destroy." % [source.card_name, target], false)
+			return
 	if game_manager == null or _is_observer_mode or (not _is_networked_client and not _is_real_network_host()):
 		_update_waiting_status(false)
 		return
@@ -32699,7 +32722,8 @@ func _apply_priority_prompt_for_player(player_index: int, data: Dictionary) -> v
 		return
 	if _is_networked_client:
 		_network_priority_prompt_data = data
-	if _is_local_authoritative_upkeep_pending():
+	# A live upkeep trigger can require priority before upkeep itself can finish.
+	if int(data.get("_prompt_id", -1)) < 0 and _is_local_authoritative_upkeep_pending():
 		if _is_priority_prompt_visible():
 			_hide_priority_prompt()
 		_update_waiting_overlay()
@@ -33777,6 +33801,7 @@ func _start_next_network_host_series_game() -> void:
 	var match_session = headless_match_host.match_session
 	if match_session == null:
 		return
+	_reset_turn_activity_timers()
 	_network_host_series_phase_active = false
 	headless_match_host.series_between_games = false
 	_series_between_games_active = false

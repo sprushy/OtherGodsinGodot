@@ -528,7 +528,8 @@ static func build_board_popup_body(card: Card, viewer: Player, config: Dictionar
 	if is_hidden_card:
 		return vbox
 
-	_add_status_keyword_row(vbox, card, game_manager)
+	if bool(config.get("show_status_keyword_row", true)):
+		_add_status_keyword_row(vbox, card, game_manager)
 
 	if card.is_publicly_identified(game_manager):
 		vbox.add_child(_make_label(PUBLICLY_IDENTIFIED_HOVER_TEXT, 13, Color(1.0, 0.72, 0.72), true))
@@ -667,12 +668,15 @@ static func build_board_popup_body(card: Card, viewer: Player, config: Dictionar
 	return vbox
 
 static func _add_status_keyword_row(vbox: VBoxContainer, card: Card, game_manager = null) -> void:
-	if vbox == null:
-		return
-	var segments := _get_status_keyword_segments(card, game_manager)
+	var sections := _get_status_keyword_sections(card, game_manager)
+	var segments: Array[String] = []
+	for keyword in sections:
+		var section: Dictionary = sections[keyword]
+		var color: Color = section["title_color"]
+		var suffix := str(section["detail"])
+		segments.append("[color=%s][b]%s[/b]%s[/color]" % [color.to_html(false), keyword, suffix])
 	if segments.is_empty():
 		return
-	# Statuses are the first hover entries, so they lead the popup body.
 	vbox.add_child(_make_rich_text(
 		BaseCard.apply_keyword_hints(_BULLET_SEPARATOR.join(segments)),
 		14,
@@ -680,55 +684,56 @@ static func _add_status_keyword_row(vbox: VBoxContainer, card: Card, game_manage
 		_BOARD_POPUP_WIDTH
 	))
 
-static func _get_status_keyword_segments(card: Card, game_manager = null) -> Array[String]:
-	var segments: Array[String] = []
+static func _get_status_keyword_sections(card: Card, game_manager = null) -> Dictionary:
+	var sections := {}
 	if card == null:
-		return segments
+		return sections
 	if card.is_sleeping:
-		segments.append(_make_status_keyword_segment("Sleep", "", _STATUS_SLEEP_COLOR))
+		sections["Sleep"] = _build_status_keyword_section("Sleep", "", _STATUS_SLEEP_COLOR)
 	if card.is_paralyzed():
-		segments.append(_make_status_keyword_segment("Paralyze", "", _STATUS_PARALYZE_COLOR))
+		sections["Paralyze"] = _build_status_keyword_section("Paralyze", "", _STATUS_PARALYZE_COLOR)
 	if card.is_petrified():
-		segments.append(_make_status_keyword_segment("Petrify", "", _STATUS_PETRIFY_COLOR))
+		sections["Petrify"] = _build_status_keyword_section("Petrify", "", _STATUS_PETRIFY_COLOR)
 	var poison_stacks := _get_poison_status_stack_count(card)
 	if poison_stacks > 0:
-		segments.append(_make_status_keyword_segment(
+		sections["Poison"] = _build_status_keyword_section(
 			"Poison",
 			"" if poison_stacks == 1 else "×%d" % poison_stacks,
 			_STATUS_POISON_COLOR
-		))
+		)
 	if card.is_silenced():
-		segments.append(_make_status_keyword_segment("Silence", "", _STATUS_SILENCE_COLOR))
+		sections["Silence"] = _build_status_keyword_section("Silence", "", _STATUS_SILENCE_COLOR)
 	elif card.is_muted and card.mute_turns_remaining > 0:
-		segments.append(_make_status_keyword_segment(
+		sections["Mute"] = _build_status_keyword_section(
 			"Mute",
 			"(%d turn%s)" % [
 				card.mute_turns_remaining,
 				"" if card.mute_turns_remaining == 1 else "s"
 			],
 			_STATUS_SILENCE_COLOR
-		))
+		)
 	if card.is_enslaved():
 		var enslaved_detail := ""
 		var enslaver := card.get_controller()
 		if enslaver != null and enslaver.player_name != "":
 			enslaved_detail = "(fighting for %s)" % enslaver.player_name
-		segments.append(_make_status_keyword_segment("Enslave", enslaved_detail, _STATUS_ENSLAVE_COLOR))
+		sections["Enslave"] = _build_status_keyword_section("Enslave", enslaved_detail, _STATUS_ENSLAVE_COLOR)
 	if game_manager != null and card.card_type == Card.CardType.STRUCTURE:
 		var forcing_silencer = game_manager.get_structure_summon_forcing_silencer(card)
 		if forcing_silencer != null:
-			segments.append(_make_status_keyword_segment(
+			sections["Silence"] = _build_status_keyword_section(
 				"Silence",
 				"(until %s leaves the field)" % forcing_silencer.card_name,
 				_STATUS_SILENCE_COLOR
-			))
-	return segments
+			)
+	return sections
 
-static func _make_status_keyword_segment(keyword: String, detail: String, color: Color) -> String:
-	var segment := "[b]" + keyword + "[/b]"
-	if detail != "":
-		segment += " " + detail
-	return "[color=" + color.to_html(false) + "]" + segment + "[/color]"
+static func _build_status_keyword_section(keyword: String, detail: String, color: Color) -> Dictionary:
+	var section := build_keyword_section(keyword)
+	section["detail"] = " " + detail if detail != "" else ""
+	section["title"] = keyword + str(section["detail"])
+	section["title_color"] = color
+	return section
 
 static func _get_poison_status_stack_count(card: Card) -> int:
 	var count := 0
@@ -820,7 +825,17 @@ static func build_keyword_section(keyword: String) -> Dictionary:
 		"body_color": Color(0.72, 0.72, 0.72),
 	}
 
-static func build_keywords_panel(keywords: Array[String]) -> Control:
+static func build_board_keywords_panel(card: Card, game_manager) -> Control:
+	return build_keywords_panel(extract_card_keywords(card), _get_status_keyword_sections(card, game_manager))
+
+static func build_keywords_panel(keywords: Array[String], status_sections: Dictionary = {}) -> Control:
+	var sections := status_sections.values()
+	for keyword in keywords:
+		if not status_sections.has(keyword):
+			sections.append(build_keyword_section(keyword))
+	if sections.is_empty():
+		return null
+
 	var panel := PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.custom_minimum_size = Vector2(_KEYWORD_PANEL_WIDTH, 0.0)
@@ -846,16 +861,16 @@ static func build_keywords_panel(keywords: Array[String]) -> Control:
 	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(vbox)
 
-	for i in keywords.size():
-		var keyword := keywords[i]
-		var section := build_keyword_section(keyword)
+	for i in sections.size():
+		var section: Dictionary = sections[i]
 		var keyword_box := VBoxContainer.new()
 		keyword_box.add_theme_constant_override("separation", 3)
 		keyword_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		vbox.add_child(keyword_box)
 
 		var name_lbl := Label.new()
-		name_lbl.text = str(section.get("title", keyword))
+		name_lbl.text = str(section["title"])
+		name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		name_lbl.add_theme_font_size_override("font_size", 13)
 		name_lbl.add_theme_color_override("font_color", section.get("title_color", Color(0.95, 0.88, 0.5)))
 		name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -870,7 +885,7 @@ static func build_keywords_panel(keywords: Array[String]) -> Control:
 		desc_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		keyword_box.add_child(desc_lbl)
 
-		if i < keywords.size() - 1:
+		if i < sections.size() - 1:
 			var sep := HSeparator.new()
 			sep.add_theme_color_override("color", Color(0.2, 0.25, 0.35))
 			sep.mouse_filter = Control.MOUSE_FILTER_IGNORE

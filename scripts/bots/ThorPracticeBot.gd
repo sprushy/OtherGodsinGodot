@@ -11326,7 +11326,7 @@ func _estimate_banked_reveal_value(card: Card) -> int:
 			value = ECON_CARD_VALUE / 4
 	elif card is Lailoken:
 		var enemy := game_manager.get_opponent(controller)
-		var prepared_targets = card.get_valid_targets(game_manager).any(func(target: Card) -> bool:
+		var prepared_targets: bool = card.get_valid_targets(game_manager).any(func(target: Card) -> bool:
 			return target.get_controller() == enemy
 		)
 		if prepared_targets or _may_have_future_reveal_target(enemy, func(target: Card) -> bool:

@@ -1955,11 +1955,13 @@ func get_pending_priority_prompt_data(player: Player) -> Dictionary:
 	if player == null:
 		return {}
 	for entry in _pending_ui_interactions:
-		if entry.get("player", null) != player or str(entry.get("type", "")) != "priority":
+		var prompt_id := int(entry.get("prompt_id", -1))
+		if entry.get("player", null) != player or str(entry.get("type", "")) != "priority" \
+				or prompt_id == _active_command_pending_prompt_id or _is_stale_priority_ui_interaction(entry):
 			continue
 		var prompt_data: Dictionary = entry.get("data", {})
 		var serialized_prompt_data := prompt_data.duplicate(true)
-		serialized_prompt_data["_prompt_id"] = int(entry.get("prompt_id", -1))
+		serialized_prompt_data["_prompt_id"] = prompt_id
 		return serialized_prompt_data
 	return {}
 

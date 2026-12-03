@@ -6651,6 +6651,7 @@ func _show_ability_popup() -> void:
 			"binding_lines": binding_lines_shared,
 			"cost_lines": cost_lines_shared,
 			"power_cost_lines": power_cost_lines_shared,
+			"show_status_keyword_row": false,
 			"game_manager": game_manager
 		}
 	)
@@ -6661,9 +6662,8 @@ func _show_ability_popup() -> void:
 
 	var keywords_panel: Control = null
 	if not is_hidden_card_shared:
-		var keywords := CardDetailContentBuilderScript.extract_card_keywords(card)
-		if not keywords.is_empty():
-			keywords_panel = CardDetailContentBuilderScript.build_keywords_panel(keywords)
+		keywords_panel = CardDetailContentBuilderScript.build_board_keywords_panel(card, game_manager)
+		if keywords_panel != null:
 			popup_root.add_child(keywords_panel)
 
 	CardDetailContentBuilderScript.set_hover_mouse_passthrough(popup_root)

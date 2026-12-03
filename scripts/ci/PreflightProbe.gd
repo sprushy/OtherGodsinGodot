@@ -58,6 +58,7 @@ func run() -> bool:
 	var failures: PackedStringArray = []
 	_check_bot_crowded_board_planning(failures)
 	_check_bot_crowded_combat_forecasts(failures)
+	_check_bot_clears_hidden_combat_tricks(failures)
 	_check_card_catalog(failures)
 	_check_legacy_card_culture(failures)
 	_check_harii_shaman_culture(failures)
@@ -136,7 +137,6 @@ func run() -> bool:
 	_check_bot_tablet_of_life_payoff(failures)
 	_check_bot_conjure_eidolon(failures)
 	_check_bot_removal_opens_attacks(failures)
-	_check_bot_clears_hidden_combat_tricks(failures)
 	_check_bot_paired_removals(failures)
 	_check_bot_summon_and_removal_order(failures)
 	_check_bot_removal_threat_priority(failures)
@@ -2108,7 +2108,7 @@ func _check_ranked_bot_manifestations(failures: PackedStringArray) -> void:
 			if active_god == null or not active_god.summoned_by_champions_call:
 				failures.append("Champion's Call did not mark its summoned Active God")
 			else:
-				if not player.has_summoned_this_turn or not active_god.creature_minor_action_used:
+				if not player.has_summoned_this_turn or active_god.creature_minor_actions_used != 1:
 					failures.append("Champion's Call did not consume the normal summon and its Minor Action")
 				var active_copy := GameState.deserialize_embedded_card(GameState.serialize_embedded_card(active_god)) as ActiveGodCard
 				if active_copy == null or not active_copy.summoned_by_champions_call:
@@ -3250,12 +3250,18 @@ func _check_bot_speed_one_stealth(failures: PackedStringArray) -> void:
 	if face_up.get("card_uid") != sulak.uid or face_up.get("stealth", true):
 		failures.append("Bot hid Sulak even though Foolish Optimism has a profitable face-up combat")
 	player.hand_zone.remove_card(optimism)
-	sulak.level = 1
-	sulak.speed = 2
+	player.hand_zone.remove_card(sulak)
+	var faster := CreatureCard.new()
+	faster.card_owner = player
+	faster.level = 1
+	faster.speed = 2
+	faster.strength = sulak.strength
+	faster.resilience = sulak.resilience
+	player.hand_zone.add_card(faster)
 	if bot._plan_creature_summon(danger).get("command", {}).get("stealth", true):
 		failures.append("Bot treated level 1 as a reason to hide a faster creature")
-	sulak.level = 2
-	sulak.speed = 1
+	player.hand_zone.remove_card(faster)
+	player.hand_zone.add_card(sulak)
 	var hermes := Hermes.new()
 	hermes.card_owner = player
 	player.god_zone.add_card(hermes)
@@ -4742,9 +4748,19 @@ func _check_bot_clears_hidden_combat_tricks(failures: PackedStringArray) -> void
 		if not bot._take_main_phase_action():
 			failures.append("Bot did not take the lethal setup with %s" % removal.card_name)
 		for _step in range(8):
-			manager.advance_priority()
+			var priority_player := game.priority_player
+			if priority_player != null and manager.has_pending_ui_interaction(priority_player, "priority"):
+				manager.process_command({"type": "priority_pass"}, {"player_index": game.players.find(priority_player)})
+			else:
+				manager.advance_priority()
 		if trick.current_zone.is_board_zone() or game.has_resolved_attack_this_turn:
 			failures.append("Bot did not use %s before the risky lethal attack" % removal.card_name)
+		else:
+			bot._take_main_phase_action()
+			for _step in range(8):
+				manager.advance_priority()
+			if opponent.followers > 0:
+				failures.append("Bot missed the lethal attack after %s cleared the hidden trick" % removal.card_name)
 		bot.detach()
 
 func _check_bot_paired_removals(failures: PackedStringArray) -> void:

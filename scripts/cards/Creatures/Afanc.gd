@@ -2,6 +2,7 @@ extends CreatureCard
 class_name Afanc
 
 const ART_PATH := "res://images/card_art/creatures/afanc.png"
+const POISON_SOURCE := "Afanc's Toxic Emergence"
 
 func _init() -> void:
 	super._init()
@@ -52,14 +53,13 @@ func resolve_toxic_emergence(game_manager: GameManager) -> String:
 		for card in zone.cards:
 			if not _can_poison_target(card, game_manager):
 				continue
-			card.add_status_effect(
-				MalinalxochitlAcolyte.POISON_STATUS,
-				MalinalxochitlAcolyte.POISON_SOURCE,
+			MalinalxochitlAcolyte.apply_poison(
+				game_manager,
+				card,
+				POISON_SOURCE,
 				self,
-				card_owner,
-				{"applied_turn": game_manager.turn_number}
+				card_owner
 			)
-			MalinalxochitlAcolyte.apply_poison_tick_on_application(game_manager, card, self, card_owner)
 			poisoned_targets.append(card.get_target_log_display_name(game_manager.get_feedback_viewer()))
 
 	if poisoned_targets.is_empty():

@@ -869,7 +869,7 @@ func get_buff_tooltip(stat: String) -> String:
 	for buff in _get_effective_buffs():
 		var v: int = buff.get(stat, 0)
 		if v != 0:
-			lines.append(("+%d" % v if v > 0 else "%d" % v) + " from " + buff.get("source", "?"))
+			lines.append(("+%d" % v if v > 0 else "%d" % v) + " from " + _get_effect_summary_source(buff))
 	return "\n".join(lines)
 
 # Returns a full breakdown including equipment modifiers and buffs, e.g. "21 +5 Bearded Axe"
@@ -895,7 +895,7 @@ func get_full_stat_breakdown(stat: String) -> String:
 	for buff in _get_effective_buffs():
 		var v: int = buff.get(stat, 0)
 		if v != 0:
-			lines.append(("+%d" % v if v > 0 else "%d" % v) + " from " + buff.get("source", "?"))
+			lines.append(("+%d" % v if v > 0 else "%d" % v) + " from " + _get_effect_summary_source(buff))
 	if lines.is_empty():
 		return ""
 	return str(base) + " " + " ".join(lines)
@@ -918,7 +918,7 @@ func get_effect_summary_lines() -> Array[String]:
 			parts.append(("LVL %+d" % lvl_change))
 		if parts.size() == 0:
 			continue
-		lines.append(", ".join(parts) + " from " + str(buff.get("source", "?")))
+		lines.append(", ".join(parts) + " from " + _get_effect_summary_source(buff))
 
 	var effective_statuses := _get_effective_statuses()
 	var summarized_good_fortune_sources: Dictionary = {}
@@ -957,9 +957,14 @@ func get_effect_summary_lines() -> Array[String]:
 			lines.append("Destroyed after its next combat")
 			continue
 		var status_name := raw_status_name.capitalize()
-		lines.append(status_name + " from " + str(status.get("source", "?")))
+		lines.append(status_name + " from " + _get_effect_summary_source(status))
 
 	return lines
+
+func _get_effect_summary_source(effect: Dictionary) -> String:
+	if effect.get("name") == MalinalxochitlAcolyte.POISON_STATUS or effect.get("effect_type") == MalinalxochitlAcolyte.POISON_EFFECT_TYPE:
+		return MalinalxochitlAcolyte.get_poison_effect_source(effect)
+	return str(effect.get("source", "?"))
 
 func _format_good_fortune_effect_summary(status: Dictionary, statuses: Array[Dictionary]) -> String:
 	var source_label := _get_effect_source_label(status)

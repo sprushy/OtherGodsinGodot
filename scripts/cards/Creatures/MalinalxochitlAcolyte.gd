@@ -47,14 +47,7 @@ func on_friendly_creature_after_combat(game_manager: GameManager, friendly_creat
 	if opposing_card.is_immune_to_poison():
 		return
 
-	opposing_card.add_status_effect(
-		POISON_STATUS,
-		POISON_SOURCE,
-		self,
-		card_owner,
-		{"applied_turn": game_manager.turn_number}
-	)
-	apply_poison_tick_on_application(game_manager, opposing_card, self, card_owner)
+	apply_poison(game_manager, opposing_card, POISON_SOURCE, self, card_owner)
 	game_manager.note_player_feedback(
 		"%s infects %s after combat with %s." % [
 			card_name,
@@ -94,7 +87,7 @@ static func _get_poison_stack_count_for_source(card: Card, current_turn: int = -
 			counts[source_key] = {
 				"count": 0,
 				"source_card": source_card,
-				"source_label": _get_poison_source_label(status, source_card),
+				"source": get_poison_effect_source(status),
 			}
 		var entry: Dictionary = counts[source_key]
 		entry["count"] = int(entry.get("count", 0)) + 1
@@ -126,9 +119,10 @@ static func _apply_persistent_poison_tick(game_manager: GameManager, target: Car
 		applied_poison_tick = true
 		var resilience_before_tick := target.get_unclamped_effective_resilience()
 		var source_owner := poison_source_card.card_owner if poison_source_card != null else null
+		var source := str(entry["source"])
 		for _i in range(stack_count):
 			target.add_buff(
-				POISON_SOURCE,
+				source,
 				0,
 				-POISON_RES_LOSS,
 				0,
@@ -139,7 +133,7 @@ static func _apply_persistent_poison_tick(game_manager: GameManager, target: Car
 		var total_loss := POISON_RES_LOSS * stack_count
 		if resilience_before_tick > 0 and target.get_unclamped_effective_resilience() <= 0:
 			lethal_source = poison_source_card
-		var source_label := str(entry.get("source_label", POISON_SOURCE))
+		var source_label := _get_poison_log_source(source, poison_source_card)
 		game_manager.note_player_feedback(
 			"%s poisons %s for %d Res at the start of %s's turn." % [
 				source_label,
@@ -155,7 +149,7 @@ static func _apply_persistent_poison_tick(game_manager: GameManager, target: Car
 				game_manager.note_player_feedback("%s dies from poison." % destroyed_name)
 		, false, true, false, lethal_source)
 
-static func apply_poison_tick_on_application(game_manager: GameManager, target: Card, source_card: Card, source_owner: Player) -> void:
+static func apply_poison(game_manager: GameManager, target: Card, source: String, source_card: Card, source_owner: Player) -> void:
 	if game_manager == null or target == null:
 		return
 	if target.current_zone == null or not target.current_zone.is_board_zone():
@@ -164,16 +158,15 @@ static func apply_poison_tick_on_application(game_manager: GameManager, target: 
 		return
 	if game_manager.is_immune_to_source(target, source_card):
 		return
+	target.add_status_effect(POISON_STATUS, source, source_card, source_owner, {"applied_turn": game_manager.turn_number})
 	var viewer := game_manager.get_feedback_viewer()
 	var target_name := target.get_target_log_display_name(viewer)
-	var source_label := POISON_SOURCE
-	if source_card != null and source_card.card_name.strip_edges() != "":
-		source_label = source_card.card_name
+	var source_label := _get_poison_log_source(source, source_card)
 	game_manager.note_player_feedback(
 		"%s poisons %s for %d Res." % [source_label, target_name, POISON_RES_LOSS]
 	)
 	target.add_buff(
-		POISON_SOURCE,
+		source,
 		0,
 		-POISON_RES_LOSS,
 		0,
@@ -194,10 +187,17 @@ static func _get_poison_source_key(status: Dictionary) -> String:
 		return source_card.uid
 	return str(status.get("source", ""))
 
-static func _get_poison_source_label(status: Dictionary, source_card: Card) -> String:
+static func get_poison_effect_source(effect: Dictionary) -> String:
+	var source := str(effect.get("source", "Poison"))
+	# Older Afanc effects used the Poison Glands label but kept the actual source card.
+	if source == POISON_SOURCE and effect.get("source_card") is Afanc:
+		return Afanc.POISON_SOURCE
+	return source
+
+static func _get_poison_log_source(source: String, source_card: Card) -> String:
 	if source_card != null and source_card.card_name.strip_edges() != "":
 		return source_card.card_name
-	return str(status.get("source", POISON_SOURCE))
+	return source
 
 static func _get_player_turn_label(player: Player) -> String:
 	if player == null or player.player_name.strip_edges() == "":
