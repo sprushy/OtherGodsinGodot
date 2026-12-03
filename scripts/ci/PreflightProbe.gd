@@ -1174,9 +1174,9 @@ func _check_ranked_progression(failures: PackedStringArray) -> void:
 	summary = RankedProgressionScript.summarize(progress, season)
 	if summary["rank_name"] != "Bronze IV" or summary["stars"] != 2 or summary["last_delta"] != 0 or not summary["at_floor"]:
 		failures.append("Ranked progression did not protect earned Bronze stars")
-	var iron_reset := RankedProgressionScript.summarize(progress.duplicate(), season + 1)
-	if iron_reset["rank_name"] != "Iron III" or iron_reset["points"] != 0:
-		failures.append("Ranked progression did not reset Bronze to Iron III")
+	var season_rollover := RankedProgressionScript.summarize(progress.duplicate(), season + 1)
+	if season_rollover["rank_name"] != "Bronze IV" or season_rollover["points"] != int(progress["points"]):
+		failures.append("Season rollover changed rank instead of carrying points")
 	for _win in range(6):
 		RankedProgressionScript.apply_result(progress, "win", season)
 	RankedProgressionScript.apply_result(progress, "loss", season)
@@ -1221,8 +1221,10 @@ func _check_ranked_progression(failures: PackedStringArray) -> void:
 	if summary["points"] != 32 or summary["last_delta"] != -2:
 		failures.append("Bo3 losses did not deduct double stars")
 	summary = RankedProgressionScript.summarize(progress, season + 2)
-	if summary["rank_name"] != "Diamond V" or summary["season"] != "2026-03" or summary["matches"] != 0:
-		failures.append("Ranked progression did not reset using the peak and elapsed seasons")
+	if summary["rank_name"] != "Divine" or summary["points"] != 84 \
+			or summary["peak_rank_name"] != "Divine" or summary["season"] != "2026-03" \
+			or int(summary["matches"]) <= 0:
+		failures.append("Season rollover changed rank, peak, or match totals instead of carrying them")
 
 func _check_rank_badges(failures: PackedStringArray) -> void:
 	var ranks := ["Iron III", "Bronze V", "Silver V", "Gold V", "Diamond V", "Ascendant V", "Divine"]
@@ -1913,6 +1915,15 @@ func _check_ranked_bot_manifestations(failures: PackedStringArray) -> void:
 			for card in [valuable, shelve]:
 				card.card_owner = player
 				player.hand_zone.add_card(card)
+			player.has_summoned_this_turn = true
+			var mana_before := player.mana
+			if god.can_use_champions_call(game_manager) or not bot._plan_god_manifestation().is_empty():
+				failures.append("Champion's Call was available after the normal summon")
+			var blocked_feedback := god.resolve_champions_call(game_manager)
+			if blocked_feedback != GodCard.CHAMPIONS_CALL_TURN_SUMMON_USED \
+					or shelve.current_zone != player.hand_zone or player.mana != mana_before:
+				failures.append("Champion's Call did not reject a spent normal summon before payment")
+			player.has_summoned_this_turn = false
 			bot._submit_strategy_plan(bot._plan_god_manifestation())
 			for _step in range(8):
 				match_manager.advance_priority()
@@ -1923,6 +1934,8 @@ func _check_ranked_bot_manifestations(failures: PackedStringArray) -> void:
 			if active_god == null or not active_god.summoned_by_champions_call:
 				failures.append("Champion's Call did not mark its summoned Active God")
 			else:
+				if not player.has_summoned_this_turn or not active_god.creature_minor_action_used:
+					failures.append("Champion's Call did not consume the normal summon and its Minor Action")
 				var active_copy := GameState.deserialize_embedded_card(GameState.serialize_embedded_card(active_god)) as ActiveGodCard
 				if active_copy == null or not active_copy.summoned_by_champions_call:
 					failures.append("Champion's Call summon provenance was lost during serialization")

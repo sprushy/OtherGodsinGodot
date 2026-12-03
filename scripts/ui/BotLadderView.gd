@@ -639,8 +639,8 @@ func _render_own_profile_record() -> void:
 		var progress: Dictionary = _own_profile_summary.get(key, {})
 		if progress.is_empty():
 			continue
-		var heading := "Bo%d season" % best_of if _own_profile_summary.has("ranked_bo3_progress") else "Season"
-		_add_record_heading("%s %s" % [heading, progress["season"]])
+		var heading := "Bo%d ranked record" % best_of if _own_profile_summary.has("ranked_bo3_progress") else "Ranked record"
+		_add_record_heading("%s · Season %s" % [heading, progress["season"]])
 		_deck_contents.add_text("Peak %s (%d★) · Ranked matches %d · Win streak %d\n" % [
 			progress["peak_rank_name"], progress["peak_stars"], progress["matches"], progress["win_streak"],
 		])

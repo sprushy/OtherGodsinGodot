@@ -29233,6 +29233,11 @@ func _apply_prompt_choice_feedback() -> void:
 		update_ui()
 
 func _on_match_move_failed(reason: String) -> void:
+	if match_manager != null and match_manager.get_active_command_type() == "intercept_decision" \
+			and _is_intercept_prompt_visible():
+		# Same-process hosts keep a rejected prompt on screen because submission
+		# is synchronous; drop it like a network client would on command_rejected.
+		_hide_intercept_prompt()
 	_clear_pending_priority_response_target_selection()
 	_clear_pending_priority_response_submission()
 	_clear_paid_hand_card_preview()
@@ -31596,6 +31601,11 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 			_apply_intercept_offered(data)
 		"command_rejected":
 			_upkeep_hint_pending_turn = -1
+			if str(data.get("command_type", "")) == "intercept_decision" and _is_intercept_prompt_visible():
+				# The server no longer accepts this prompt. Clear it rather than
+				# leaving a dead prompt on screen; if the intercept is genuinely
+				# still pending the server re-sends it right behind the rejection.
+				_hide_intercept_prompt()
 			if _pending_forfeit_return_to_menu:
 				_pending_forfeit_return_to_menu = false
 				if not _game_finished:
@@ -32272,7 +32282,21 @@ func _apply_full_state(data: Dictionary) -> void:
 				str(match_manager.has_unresolved_stack_action_window() if match_manager != null else false),
 				_debug_live_stack_summary(),
 			])
-	if _is_networked_client and _is_intercept_prompt_visible() and match_manager != null and match_manager.pending_attack_target == null:
+	if data.has("pending_intercept_prompt"):
+		# The server owns the intercept prompt: show exactly the one it still holds
+		# for this seat (with its live interceptor list) and drop any other.
+		var pending_intercept_prompt: Dictionary = {}
+		var pending_intercept_value = data.get("pending_intercept_prompt", {})
+		if pending_intercept_value is Dictionary:
+			pending_intercept_prompt = (pending_intercept_value as Dictionary).duplicate(true)
+		var intercept_prompt_finished := _game_finished or bool(state.get("is_game_over", false))
+		if (_is_networked_client or _is_real_network_host()) and _is_intercept_prompt_visible() \
+				and (pending_intercept_prompt.is_empty() or intercept_prompt_finished):
+			_hide_intercept_prompt()
+		if (_is_networked_client or _is_real_network_host()) and not pending_intercept_prompt.is_empty() \
+				and not intercept_prompt_finished:
+			_apply_intercept_offered(pending_intercept_prompt)
+	elif _is_networked_client and _is_intercept_prompt_visible() and match_manager != null and match_manager.pending_attack_target == null:
 		_hide_intercept_prompt()
 	if game_manager != null and previous_turn_number >= 0 and game_manager.turn_number != previous_turn_number:
 		_reset_transient_priority_auto_mode_for_turn_end()
@@ -32914,7 +32938,9 @@ func _show_intercept_prompt(interceptor_uids: Array, prompt_signature: Dictionar
 
 	for interceptor_uid in interceptor_uids:
 		var card := game_manager.get_card_by_uid(interceptor_uid as String)
-		if card == null:
+		# The prompt carries a UID snapshot; never offer a creature that has
+		# since left the field (its card object still resolves from the graveyard).
+		if not _is_live_intercept_option(card):
 			continue
 		var card_name := card.card_name
 		var captured_interceptor_uid: String = interceptor_uid as String
@@ -32942,6 +32968,12 @@ func _show_intercept_prompt(interceptor_uids: Array, prompt_signature: Dictionar
 	_visible_intercept_prompt_signature = prompt_signature.duplicate(true)
 	_promote_transient_ui(panel)
 	panel.show()
+
+func _is_live_intercept_option(card: Card) -> bool:
+	return card != null \
+		and card.card_type == Card.CardType.CREATURE \
+		and card.current_zone != null \
+		and card.current_zone.is_board_zone()
 
 func _hide_intercept_prompt() -> void:
 	_visible_intercept_prompt_signature.clear()

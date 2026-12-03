@@ -548,6 +548,13 @@ func _build_full_state_event_data(
 		event_data["pending_retreat_prompt"] = match_manager.get_pending_retreat_prompt_data(
 			game_manager.players[player_index]
 		)
+		# Always present (empty when none) so a client can drop an intercept prompt
+		# the server no longer holds instead of waiting on a dead one.
+		event_data["pending_intercept_prompt"] = match_manager.get_pending_intercept_prompt_data(
+			game_manager.players[player_index]
+		)
+	else:
+		event_data["pending_intercept_prompt"] = {}
 	var attack_preview := _serialize_pending_attack_preview()
 	if player_index >= 0 and not attack_preview.is_empty():
 		event_data["pending_attack_preview"] = attack_preview

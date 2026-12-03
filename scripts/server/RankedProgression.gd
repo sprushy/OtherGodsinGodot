@@ -14,21 +14,21 @@ static func season_for_time(unix_time: float) -> int:
 	var date := Time.get_datetime_dict_from_unix_time(int(unix_time))
 	return int(date["year"]) * 12 + int(date["month"]) - 1
 
+# Seasons are a display label only. Points, peak, streak, and match totals
+# carry across month boundaries, so a season rollover never costs rank.
+# Empty progress is initialized here so callers can start from {}.
 static func advance_to_season(progress: Dictionary, season: int) -> void:
-	var previous_season := int(progress.get("season", season))
-	if not progress.is_empty() and previous_season >= season:
+	if progress.is_empty():
+		progress.merge({
+			"season": season,
+			"points": 0,
+			"peak_points": 0,
+			"win_streak": 0,
+			"matches": 0,
+			"last_delta": 0,
+		}, true)
 		return
-	var previous_peak := _rank_at(int(progress.get("peak_points", 0)))
-	var reset_league := maxi(0, int(previous_peak["league"]) - (season - previous_season))
-	var reset_points := _league_start(reset_league)
-	progress.merge({
-		"season": season,
-		"points": reset_points,
-		"peak_points": reset_points,
-		"win_streak": 0,
-		"matches": 0,
-		"last_delta": 0,
-	}, true)
+	progress["season"] = season
 
 static func apply_result(progress: Dictionary, result: String, season: int, star_multiplier: int = 1) -> void:
 	advance_to_season(progress, season)

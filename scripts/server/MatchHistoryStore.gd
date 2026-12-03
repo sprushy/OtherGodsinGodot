@@ -31,6 +31,11 @@ var _sorted_history_ids_by_profile_id: Dictionary = {}
 var _dedicated_result_files_loaded: Dictionary = {}
 var _player_ladder_cache: Dictionary = {}
 var _player_ladder_cache_season: int = -1
+# Cached full replay per account and format. Rank is a pure function of ranked
+# history (seasons never reset it), so this only changes when a new ranked
+# result is indexed; _index_result invalidates the entry. summarize() still
+# runs per read so the returned season label stays current.
+var _ranked_replay_cache: Dictionary = {}
 var _loaded: bool = false
 # Per-account matchmaking state: when true, the next ranked match for an Iron
 # or Bronze player who just lost is served against a quarantined bad bot.
@@ -643,7 +648,22 @@ func get_current_ranked_progress(account_id: String, best_of: int) -> Dictionary
 func _get_ranked_progress(account_id: String, best_of: int, season: int) -> Dictionary:
 	if account_id.is_empty():
 		return {}
-	return RankedProgressionScript.summarize(_replay_ranked_history(account_id, best_of), season)
+	# summarize() only mutates the duplicate's season label, so the cached
+	# replay is never exposed to callers that write progress (apply_result).
+	return RankedProgressionScript.summarize(_get_replayed_ranked_progress(account_id, best_of).duplicate(), season)
+
+func _get_replayed_ranked_progress(account_id: String, best_of: int) -> Dictionary:
+	var by_format := {}
+	var cached_by_format = _ranked_replay_cache.get(account_id, null)
+	if cached_by_format is Dictionary:
+		by_format = cached_by_format
+		if by_format.has(best_of):
+			var cached: Dictionary = by_format[best_of]
+			return cached
+	var progress := _replay_ranked_history(account_id, best_of)
+	by_format[best_of] = progress
+	_ranked_replay_cache[account_id] = by_format
+	return progress
 
 func get_ranked_match_results(entry: Dictionary) -> Dictionary:
 	if not bool(entry.get("advances_rank", false)):
@@ -723,6 +743,7 @@ func _index_result(entry: Dictionary) -> void:
 			_add_history_id(_ranked_history_ids_by_account_id, account_id, match_id)
 			_sorted_ranked_ids_by_account_id.erase(account_id)
 			_player_ladder_cache.erase(account_id)
+			_ranked_replay_cache.erase(account_id)
 
 func _add_history_id(history_index: Dictionary, owner_id: String, match_id: String) -> void:
 	if owner_id.is_empty():
@@ -918,6 +939,7 @@ func _ensure_loaded() -> void:
 	_sorted_history_ids_by_profile_id = {}
 	_player_ladder_cache = {}
 	_player_ladder_cache_season = -1
+	_ranked_replay_cache = {}
 	_load_serve_quarantined()
 	var storage_path: String = _get_storage_path()
 	if not FileAccess.file_exists(storage_path):

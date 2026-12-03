@@ -19,7 +19,7 @@ func _init() -> void:
 	culture = "Norse"
 	# flavor_text = "Thor steps onto the field and the human warbands rally around him."
 	flavor_text = ""
-	ability_text = "[b]Patron's Hand[/b] ([b]Passive[/b]): Can intercept for your followers or humans at speed %d. Other friendly Warriors on the field gain +5 STR and +5 RES. Follower damage inflicted by Thor is halved." % INTERCEPT_SPEED
+	ability_text = "[b]Patron's Hand[/b] ([b]Passive[/b]): Can intercept for your followers or humans at speed %d. Other friendly Warriors on the field gain +3 STR and +3 RES. Follower damage inflicted by Thor is halved." % INTERCEPT_SPEED
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricarrdo Zoppello"
@@ -47,12 +47,12 @@ func apply_passive_to_board(game_manager: GameManager = null) -> void:
 	if resolved_game_manager != null:
 		for card in resolved_game_manager.get_field_cards(controller):
 			if applies_to(card):
-				card.add_buff(PASSIVE_SOURCE, 5, 5, 0, self, controller, "passive")
+				card.add_buff(PASSIVE_SOURCE, 3, 3, 0, self, controller, "passive")
 		return
 	for zone in controller.frontline_zones + controller.reserve_zones:
 		for card in zone.cards:
 			if applies_to(card):
-				card.add_buff(PASSIVE_SOURCE, 5, 5, 0, self, controller, "passive")
+				card.add_buff(PASSIVE_SOURCE, 3, 3, 0, self, controller, "passive")
 
 func remove_passive_from_board(game_manager: GameManager = null) -> void:
 	var controller := get_controller()

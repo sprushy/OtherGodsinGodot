@@ -162,6 +162,11 @@ static func get_required_player(command: Dictionary, game_manager: GameManager, 
 		"wolf_master_summon":
 			return _controller_from_uid(command, game_manager, "fenrir_uid")
 		"intercept_decision":
+			# The player a prompt was addressed to is the only one who may answer
+			# it, even when the attack state behind it has since been cleared.
+			var prompt_player := _get_pending_intercept_prompt_player(match_context, int(command.get("_prompt_id", -1)))
+			if prompt_player != null:
+				return prompt_player
 			var interceptor_uid := str(command.get("interceptor_uid", ""))
 			if not interceptor_uid.is_empty():
 				return _card_controller(game_manager.get_card_by_uid(interceptor_uid))
@@ -376,6 +381,13 @@ static func _get_current_targeting_player(match_context) -> Player:
 		if anointing_source != null:
 			return _card_controller(anointing_source)
 	return null
+
+static func _get_pending_intercept_prompt_player(match_context, prompt_id: int) -> Player:
+	if match_context == null or prompt_id < 0:
+		return null
+	if not match_context.has_method("get_pending_intercept_prompt_player"):
+		return null
+	return match_context.get_pending_intercept_prompt_player(prompt_id) as Player
 
 static func _get_pending_retreat_prompt_player(match_context, game_manager: GameManager) -> Player:
 	if match_context == null or game_manager == null:

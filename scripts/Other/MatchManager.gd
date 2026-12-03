@@ -895,17 +895,18 @@ func _get_pending_ui_interaction_by_id(prompt_id: int) -> Dictionary:
 			return entry
 	return {}
 
-func _restore_pending_attack_state_from_intercept_prompt(prompt_id: int) -> bool:
-	if game_manager == null:
-		return false
-	var entry := _get_pending_ui_interaction_by_id(prompt_id)
-	if entry.is_empty() or str(entry.get("type", "")) != "intercept":
-		return false
+## Resolves the attacker and protected target a pending intercept prompt refers
+## to, without touching the live attack state. Either value is null when the
+## prompt can no longer be answered (the card left every zone, the seat is gone).
+func _resolve_intercept_prompt_attack(entry: Dictionary) -> Dictionary:
+	var resolved := {"attacker": null, "target": null}
+	if game_manager == null or entry.is_empty():
+		return resolved
 	var data: Dictionary = entry.get("data", {})
 	var attacker_uid := str(data.get("attacker_uid", "")).strip_edges()
 	var attacker := game_manager.get_card_by_uid(attacker_uid)
 	if attacker == null:
-		return false
+		return resolved
 	var restored_target = null
 	var target_uid := str(data.get("target_uid", "")).strip_edges()
 	var target_player_index := int(data.get("target_player_index", -1))
@@ -918,11 +919,161 @@ func _restore_pending_attack_state_from_intercept_prompt(prompt_id: int) -> bool
 	if restored_target == null and target_player_index >= 0 and target_player_index < game_manager.players.size():
 		restored_target = game_manager.players[target_player_index]
 	if restored_target == null:
+		return resolved
+	resolved["attacker"] = attacker
+	resolved["target"] = restored_target
+	return resolved
+
+func _restore_pending_attack_state_from_intercept_prompt(prompt_id: int) -> bool:
+	if game_manager == null:
+		return false
+	var entry := _get_pending_ui_interaction_by_id(prompt_id)
+	if entry.is_empty() or str(entry.get("type", "")) != "intercept":
+		return false
+	var resolved := _resolve_intercept_prompt_attack(entry)
+	var attacker: Card = resolved.attacker
+	var restored_target = resolved.target
+	if attacker == null or restored_target == null:
 		return false
 	selected_attacker = attacker
 	pending_attack_target = restored_target
 	selected_interceptor = null
 	return true
+
+## The player a pending intercept prompt was addressed to, or null.
+func get_pending_intercept_prompt_player(prompt_id: int) -> Player:
+	if prompt_id < 0:
+		return null
+	var entry := _get_pending_ui_interaction_by_id(prompt_id)
+	if entry.is_empty() or str(entry.get("type", "")) != "intercept":
+		return null
+	return entry.get("player", null) as Player
+
+## Live view of a player's pending intercept prompt for state snapshots. The
+## interceptor list is recomputed from the current board, so a client never
+## offers a creature that left the field after the prompt was queued.
+func get_pending_intercept_prompt_data(player: Player) -> Dictionary:
+	var entry := _find_pending_intercept_entry(player)
+	if entry.is_empty():
+		return {}
+	var prompt_data: Dictionary = (entry.get("data", {}) as Dictionary).duplicate(true)
+	prompt_data["_prompt_id"] = int(entry.get("prompt_id", -1))
+	var live_uids: Array[String] = []
+	var resolved := _resolve_intercept_prompt_attack(entry)
+	if resolved.attacker != null and resolved.target != null:
+		for interceptor in _get_possible_interceptors(resolved.attacker as Card, resolved.target):
+			live_uids.append(interceptor.uid)
+	prompt_data["interceptor_uids"] = live_uids
+	return prompt_data
+
+func _find_pending_intercept_entry(player: Player = null) -> Dictionary:
+	if game_manager == null:
+		return {}
+	for entry in _pending_ui_interactions:
+		if str(entry.get("type", "")) != "intercept":
+			continue
+		if player != null and entry.get("player", null) != player:
+			continue
+		if _is_stale_ui_interaction_for_current_turn(entry, game_manager.turn_number):
+			continue
+		return entry
+	return {}
+
+## Re-sends a player's still-pending intercept prompt with the live interceptor
+## list. Callers emit their move_failed first: reliable transport then delivers
+## the rejection ahead of this prompt, so a client clears its stale prompt
+## before the authoritative one is restored.
+func _resync_pending_intercept_prompt(player: Player) -> void:
+	if game_manager == null:
+		return
+	var entry := _find_pending_intercept_entry(player)
+	if entry.is_empty():
+		_request_ui_refresh()
+		return
+	var prompt_player := entry.get("player", null) as Player
+	var player_idx := game_manager.players.find(prompt_player)
+	var prompt_data := get_pending_intercept_prompt_data(prompt_player)
+	if prompt_player == null or player_idx < 0 or prompt_data.is_empty():
+		_request_ui_refresh()
+		return
+	_log_authoritative_flow_state("intercept_prompt:resync player=%s prompt_id=%d interceptors=%d" % [
+		_get_player_debug_label(prompt_player),
+		int(entry.get("prompt_id", -1)),
+		(prompt_data.get("interceptor_uids", []) as Array).size(),
+	])
+	request_ui_interaction.emit(player_idx, "intercept", prompt_data)
+
+## Validates an intercept answer against the live board before the prompt is
+## consumed, so a stale prompt can never strand the match. A prompt whose
+## attack is gone is discarded and the flow resumes; a choice nobody can make
+## any more falls back to "no intercept" when nothing else can intercept,
+## and is otherwise rejected and re-offered with the legal options.
+func _prepare_intercept_decision(command: Dictionary, prompt_id: int) -> Dictionary:
+	var outcome := {"ok": false, "discarded": false, "forced_pass": false}
+	var entry := _get_pending_ui_interaction_by_id(prompt_id)
+	if entry.is_empty() or str(entry.get("type", "")) != "intercept":
+		move_failed.emit("intercept_decision: no attack is waiting for interception")
+		return outcome
+	if selected_attacker == null or pending_attack_target == null:
+		var resolved := _resolve_intercept_prompt_attack(entry)
+		var restored_attacker: Card = resolved.attacker
+		var restored_target = resolved.target
+		# A live declaration always keeps its attack state until the intercept is
+		# answered. If the state is gone the attacker already committed (the attack
+		# is on the stack or its action is spent) or left the field, so this prompt
+		# is a leftover; answering it would declare the attack a second time.
+		var attack_already_committed := restored_attacker == null
+		if restored_attacker != null and not restored_attacker.can_take_major_creature_action():
+			attack_already_committed = true
+		for stack_action in game_manager.action_stack:
+			if stack_action is CardAction \
+					and stack_action.type == CardAction.Type.ATTACK \
+					and stack_action.attacker == restored_attacker:
+				attack_already_committed = true
+				break
+		if attack_already_committed \
+				or restored_target == null \
+				or restored_attacker.current_zone == null \
+				or not restored_attacker.current_zone.is_board_zone():
+			_discard_dead_intercept_prompt(entry)
+			outcome["discarded"] = true
+			return outcome
+		selected_attacker = restored_attacker
+		pending_attack_target = restored_target
+		selected_interceptor = null
+	var int_uid := str(command.get("interceptor_uid", "")).strip_edges()
+	if int_uid.is_empty():
+		outcome["ok"] = true
+		return outcome
+	var possible_interceptors := _get_possible_interceptors(selected_attacker, pending_attack_target)
+	var interceptor := game_manager.get_card_by_uid(int_uid)
+	if interceptor != null and interceptor in possible_interceptors:
+		outcome["ok"] = true
+		return outcome
+	if possible_interceptors.is_empty():
+		# Nothing can intercept any more, so the attack simply continues unintercepted.
+		_log_authoritative_flow_state("intercept_decision:forced_pass prompt_id=%d" % prompt_id)
+		game_manager.note_player_feedback("Nothing can intercept %s any more; the attack continues." % (
+			selected_attacker.get_public_combat_log_display_name()
+		))
+		outcome["ok"] = true
+		outcome["forced_pass"] = true
+		return outcome
+	move_failed.emit("intercept_decision: invalid interceptor")
+	_resync_pending_intercept_prompt(entry.get("player", null) as Player)
+	return outcome
+
+func _discard_dead_intercept_prompt(entry: Dictionary) -> void:
+	var prompt_id := int(entry.get("prompt_id", -1))
+	_log_authoritative_flow_state("intercept_decision:discard_dead_prompt prompt_id=%d player=%s" % [
+		prompt_id,
+		_get_player_debug_label(entry.get("player", null) as Player),
+	])
+	# The answer arrives with the attack state already cleared, so nothing else
+	# references this attack; dropping the prompt lets the flow resume.
+	_consume_pending_ui_interaction_by_id(prompt_id)
+	_clear_pending_attack_state()
+	_request_ui_refresh()
 
 func _resume_authoritative_flow_after_prompt_command() -> void:
 	_prune_stale_ui_interactions_for_current_turn()
@@ -3392,6 +3543,10 @@ func _offer_newly_eligible_interceptors(action: CardAction) -> bool:
 		return false
 	if action.attacker == null or action.target == null or not game_manager.action_stack.has(action):
 		return false
+	# An attack that can only fizzle has nothing to intercept; prompting for it
+	# would just re-offer the same dead window after every answer.
+	if _get_active_attackers(action).is_empty():
+		return false
 	if _pending_intercept_stack_action == action:
 		return true
 	var possible_interceptors := _get_possible_interceptors(action.attacker, action.target)
@@ -4628,7 +4783,15 @@ func _send_rejection_to_sender(sender_info: Dictionary, reason: String) -> void:
 	var peer_id := int(sender_info.get("peer_id", -1))
 	if peer_id <= 1:
 		return
-	network_manager.broadcast_event_to_peer(peer_id, "command_rejected", {"reason": reason})
+	# command_type lets a client tell a rejected prompt answer from an
+	# unrelated rejection, so only the answered prompt is cleared.
+	network_manager.broadcast_event_to_peer(peer_id, "command_rejected", {
+		"reason": reason,
+		"command_type": _active_command_type,
+	})
+
+func get_active_command_type() -> String:
+	return _active_command_type
 
 func _validate_sender_authority(command: Dictionary, sender_info: Dictionary) -> String:
 	if sender_info.is_empty():
@@ -4909,6 +5072,8 @@ func process_command(command: Dictionary, sender_info: Dictionary = {}) -> bool:
 	var authority_error := _validate_sender_authority(command, sender_info)
 	if not authority_error.is_empty():
 		move_failed.emit(authority_error)
+		if _active_command_type == "intercept_decision":
+			_resync_pending_intercept_prompt(_resolve_sender_player(sender_info))
 		_active_command_sender_info.clear()
 		_active_command_type = ""
 		_active_command_pending_prompt_id = -1
@@ -4941,25 +5106,39 @@ func process_command(command: Dictionary, sender_info: Dictionary = {}) -> bool:
 	var pending_prompt_error := str(pending_prompt_validation.get("error", ""))
 	if not pending_prompt_error.is_empty():
 		move_failed.emit(pending_prompt_error)
+		if _active_command_type == "intercept_decision":
+			# The client clears a rejected intercept prompt; re-send the authoritative
+			# one (if any) behind the rejection so the defender is never left without it.
+			_resync_pending_intercept_prompt(_resolve_sender_player(sender_info))
 		_active_command_sender_info.clear()
 		_active_command_type = ""
 		_active_command_pending_prompt_id = -1
 		return false
 	var pending_prompt_id := int(pending_prompt_validation.get("prompt_id", -1))
 	_active_command_pending_prompt_id = pending_prompt_id
+	var intercept_prompt_discarded := false
+	var effective_command := command
 	# Attack resolution refreshes and advances priority re-entrantly. Consume the
 	# intercept prompt first so that refresh cannot offer the answered prompt again.
+	# The answer is validated before that consumption so a stale prompt or a
+	# vanished interceptor cannot strand the attack.
 	if _active_command_type == "intercept_decision" and pending_prompt_id >= 0:
-		if (selected_attacker == null or pending_attack_target == null) \
-				and not _restore_pending_attack_state_from_intercept_prompt(pending_prompt_id):
-			move_failed.emit("intercept_decision: no attack is waiting for interception")
+		var intercept_outcome := _prepare_intercept_decision(command, pending_prompt_id)
+		if bool(intercept_outcome.get("discarded", false)):
+			intercept_prompt_discarded = true
+			_active_command_pending_prompt_id = -1
+		elif not bool(intercept_outcome.get("ok", false)):
 			_active_command_sender_info.clear()
 			_active_command_type = ""
 			_active_command_pending_prompt_id = -1
 			return false
-		_consume_pending_ui_interaction_by_id(pending_prompt_id)
-		_active_command_pending_prompt_id = -1
-	var result := _process_command_impl(command)
+		else:
+			if bool(intercept_outcome.get("forced_pass", false)):
+				effective_command = command.duplicate()
+				effective_command["interceptor_uid"] = ""
+			_consume_pending_ui_interaction_by_id(pending_prompt_id)
+			_active_command_pending_prompt_id = -1
+	var result := intercept_prompt_discarded or _process_command_impl(effective_command)
 	_log_authoritative_flow_state("command:processed type=%s result=%s prompt_id=%d" % [
 		_active_command_type,
 		str(result),
@@ -5014,6 +5193,46 @@ func _accept_redundant_priority_pass(command: Dictionary, sender_info: Dictionar
 	_log_authoritative_flow_state("command:redundant_priority_pass_accepted")
 	_request_ui_refresh()
 	return true
+
+## Pre-conditions for an enemy steal/destroy that was answered with an
+## interceptor. Mirrors the checks creature_pick_up_equipment and
+## creature_destroy_equipment apply on the unintercepted path, because the
+## intercepted branch commits combat directly instead of going through them.
+## Returns "" when the action may be resolved as intercepted combat.
+func _validate_intercepted_equipment_action(actor: Card, equipment: Card, action: String, acting_player: Player) -> String:
+	if game_manager == null:
+		return "The match is not ready."
+	if game_manager.is_game_over:
+		return "The game is already over."
+	if actor == null or equipment == null:
+		return "equip_action: invalid card or equipment"
+	if action not in ["steal", "destroy"]:
+		return "Only stealing or destroying enemy equipment can be intercepted."
+	if actor.card_type != Card.CardType.CREATURE:
+		return actor.card_name + " cannot use equipment."
+	if acting_player != null and actor.get_controller() != acting_player:
+		return "Unauthorized equipment action."
+	if equipment.card_type != Card.CardType.EQUIPMENT or equipment.equipped_on != null:
+		return equipment.card_name + " is no longer unequipped equipment."
+	var equip_zone := equipment.current_zone
+	if equip_zone == null or not equip_zone.is_board_zone():
+		return equipment.card_name + " is no longer on the field."
+	if equip_zone.zone_owner == actor.get_controller():
+		return "Only enemy equipment actions can be intercepted."
+	if not actor.can_take_major_creature_action():
+		return actor.card_name + " cannot spend a major action to " + action + " equipment."
+	if action == "steal":
+		if not actor.can_receive_equipment():
+			return actor.card_name + " cannot carry equipment right now."
+		if not equipment.can_equip_to(actor):
+			return equipment.card_name + " can't be equipped to " + actor.card_name + "."
+	var in_range := equip_zone in game_manager.get_reachable_board_zones(actor)
+	if not in_range and (actor.current_zone == null or actor.current_zone.zone_type != Zone.ZoneType.FRONTLINE):
+		return actor.card_name + " must be on the frontline to " + action + " that equipment from range."
+	var mana_action_name := "pick up equipment" if action == "steal" else "destroy equipment"
+	if not game_manager.can_pay_creature_action_mana_cost(actor, mana_action_name):
+		return actor.card_name + " cannot pay for that equipment action."
+	return ""
 
 func _process_command_impl(command: Dictionary) -> bool:
 	var acting_player := _get_command_actor(_active_command_sender_info)
@@ -5147,9 +5366,16 @@ func _process_command_impl(command: Dictionary) -> bool:
 			var equipment_interceptor_uid := str(command.get("interceptor_uid", ""))
 			if not equipment_interceptor_uid.is_empty():
 				var equipment_interceptor := game_manager.get_card_by_uid(equipment_interceptor_uid)
-				if action not in ["steal", "destroy"] \
-						or equipment_interceptor == null \
-						or equipment_interceptor not in _get_possible_interceptors(card, equipment):
+				if equipment_interceptor == null:
+					move_failed.emit("equip_action: interceptor not found")
+					return false
+				# The attacker's client chooses the interceptor, so the server must
+				# confirm the action was legal to attempt before committing combat.
+				var intercepted_failure := _validate_intercepted_equipment_action(card, equipment, action, acting_player)
+				if not intercepted_failure.is_empty():
+					move_failed.emit(intercepted_failure)
+					return false
+				if equipment_interceptor not in _get_possible_interceptors(card, equipment):
 					move_failed.emit("equip_action: invalid interceptor")
 					return false
 				equipment_interceptor.spend_major_creature_action()
@@ -5714,7 +5940,10 @@ func _process_command_impl(command: Dictionary) -> bool:
 					return false
 				god_resolution_text = "%s uses %s." % [god_card.card_name, command["ability"]]
 			var is_champions_call_command: bool = god_card is GodCard \
-				and god_card.has_champions_call() and god_card.is_champions_call_command(command)
+				and target_uid.is_empty() and god_card.has_champions_call() and god_card.is_champions_call_command(command)
+			if is_champions_call_command and not god_card.can_use_champions_call(game_manager):
+				move_failed.emit(god_card.get_champions_call_failure_reason(game_manager))
+				return false
 			var is_necoc_yaotl_summon: bool = god_card is TezcatlipocaTheSmokingMirror \
 				and target_uid.is_empty() and god_card.can_resolve_necoc_yaotl_summon(game_manager)
 			if god_card.targets and target == null and psychopompus == null \

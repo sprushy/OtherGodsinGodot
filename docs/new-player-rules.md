@@ -123,7 +123,7 @@ Iron has three divisions, from III to I. Bronze, Silver, Gold, Diamond, and Asce
 
 Win a match to earn one star. Starting with your third consecutive win, wins through Gold earn two stars. A loss or draw ends the streak. You keep all your stars in Iron and Bronze. Starting in Silver, a loss costs one star, with rank floors at Divisions V and III and a Divine floor at zero stars. Draws leave your stars unchanged. Bo3 wins and losses count double for stars.
 
-Seasons turn over on the first day of each month at midnight UTC. Each ladder starts at the lowest division of the league below your season peak for that format, with one additional league of decay per month away and Iron III as the minimum. Check your current rank, season peak, and last star change in the multiplayer profile panel.
+Seasons advance on the first day of each month at midnight UTC and label the current season on your profile. They do not reset rank: your stars, peak, and win streak carry across the boundary, so nobody loses rank for being away. Check your current rank, peak, and last star change in the multiplayer profile panel.
 
 ## 6. Understand The Battlefield
 
@@ -275,7 +275,7 @@ Your God often has a passive identity and sometimes an activated ability.
 
 God abilities can shape the entire deck. A God that rewards Warriors wants many Warriors. A God that unlocks a special Active God wants a deck that can pay or enable that plan.
 
-If your God has Champion's Call, it can summon that God's matching Active God. Shelving cards from your hand can help pay toward that summon cost when the ability says so. Halve the Follower damage dealt by the Active God summoned this way.
+If your God has Champion's Call, it can summon that God's matching Active God. This counts as your normal summon for the turn. Shelving cards from your hand can help pay toward that summon cost when the ability says so. Halve the Follower damage dealt by the Active God summoned this way.
 
 ## 17. Attack Basics
 

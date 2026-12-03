@@ -125,7 +125,7 @@ const RANKED_RULES_TOOLTIP := "Both players must sign in for a rated match to co
 	+ "From your third consecutive win through Gold, wins earn two stars. " \
 	+ "Losses cost one star starting in Silver, with floors at Divisions V and III. " \
 	+ "Bo3 wins and losses count double for stars. " \
-	+ "Ranks reset monthly based on your season peak."
+	+ "Seasons advance monthly, but your stars and peak carry over."
 const LOCAL_BOT_MATCH_MIN_AVAILABLE_BYTES := 2 * 1024 * 1024 * 1024
 const LOCAL_BOT_MATCH_MEMORY_PER_WORKER := 1024 * 1024 * 1024
 const LOCAL_BOT_MATCH_RESERVED_CORES := 3

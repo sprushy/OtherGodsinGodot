@@ -5,6 +5,8 @@ const ACTIVE_GOD_DECK_ROLE_ALLOWED := "allowed"
 const ACTIVE_GOD_DECK_ROLE_RESERVED := "reserved"
 const ACTIVE_GOD_DECK_ROLE_ILLEGAL := "illegal"
 const CHAMPIONS_CALL_SHELVE_MANA_VALUE := 4
+const CHAMPIONS_CALL_TURN_SUMMON_TEXT := "This counts as your normal summon for the turn."
+const CHAMPIONS_CALL_TURN_SUMMON_USED := "You have already used your normal summon for this turn."
 
 func _init() -> void:
 	super._init()
@@ -121,6 +123,8 @@ func get_reserved_active_god_candidate() -> ActiveGodCard:
 func can_use_champions_call(game_manager: GameManager) -> bool:
 	if not can_use_god_power(game_manager):
 		return false
+	if card_owner.has_summoned_this_turn:
+		return false
 	var manifestation := get_champions_call_candidate(true)
 	if manifestation == null:
 		return false
@@ -137,6 +141,8 @@ func get_champions_call_failure_reason(game_manager: GameManager) -> String:
 		if card_owner != game_manager.current_player:
 			return "It is not " + card_name + "'s turn to act."
 		return card_name + " cannot use Champion's Call right now."
+	if card_owner.has_summoned_this_turn:
+		return CHAMPIONS_CALL_TURN_SUMMON_USED
 	var manifestation := get_champions_call_candidate(true)
 	if manifestation == null:
 		return card_name + " found no matching Active God to summon."
@@ -208,8 +214,8 @@ func resolve_champions_call(
 	summon_zone: Zone = null,
 	summon_mode_name: String = "aggressive"
 ) -> String:
-	if game_manager == null or card_owner == null:
-		return card_name + " cannot use Champion's Call right now."
+	if not can_use_god_power(game_manager) or card_owner.has_summoned_this_turn:
+		return get_champions_call_failure_reason(game_manager)
 	var manifestation := get_champions_call_candidate(true) as ActiveGodCard
 	if manifestation == null:
 		return card_name + " found no matching Active God to summon."
@@ -251,7 +257,7 @@ func resolve_champions_call(
 		false,
 		self,
 		false,
-		false,
+		true,
 		true,
 		true
 	)

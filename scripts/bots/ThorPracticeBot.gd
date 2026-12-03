@@ -3095,6 +3095,9 @@ func _projected_champions_call(removed: Array) -> Dictionary:
 	var restriction: Dictionary = game_manager.attack_restrictions.get(opponent, {})
 	if not restriction.is_empty() and restriction.get("source") not in removed:
 		return {}
+	if game_manager._any_active_structure_forces_defensive_summon(removed) \
+			and not game_manager._any_active_structure_forces_aggressive_summon(removed):
+		return {}
 	var zone: Zone = null
 	for lane in opponent.frontline_zones:
 		if lane.cards.all(func(card: Card) -> bool: return card in removed):
@@ -3124,7 +3127,6 @@ func _projected_champions_call(removed: Array) -> Dictionary:
 	var mana_left := maxi(with_mana - cash_with_mana, with_draw - cash_with_draw)
 	if mana_left < 0:
 		return {}
-	# A defensive-only summon can switch stance with its fresh minor action.
 	attacker.current_zone = zone
 	attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
 	attacker.summoned_by_champions_call = true
@@ -6971,9 +6973,8 @@ func _projected_opponent_combat_setups(removed: Array, budget: int, draw_budget:
 		var champions_call := _projected_champions_call(removed)
 		var manifestation := champions_call.get("attacker") as Card
 		if manifestation != null:
-			manifestation.current_zone = god_lane
 			god_summons.append({"attacker": manifestation, "discard": 0, "shelve_cost": champions_call["summon_cost"],
-				"mana_cost": 0, "manifestation": true})
+				"mana_cost": 0, "uses_turn_summon": true})
 			attackers.append(manifestation)
 
 	for draw: bool in [false, true]:
@@ -6988,13 +6989,14 @@ func _projected_opponent_combat_setups(removed: Array, budget: int, draw_budget:
 			var available_discards := hand_size - int(recruit != null)
 			for ability in god_summons:
 				var god_recruit := ability["attacker"] as Card
-				if god_recruit != null and ((recruit != null and lanes.size() < 2) \
+				var uses_turn_summon := bool(ability.get("uses_turn_summon", false))
+				if god_recruit != null and ((recruit != null and (lanes.size() < 2 or uses_turn_summon)) \
 						or ability["discard"] > available_discards or (draw and ability.get("from_top", false))):
 					continue
 				var cost := int(summon["cost"]) + int(ability.get("mana_cost", 0)) \
 						+ maxi(0, int(ability["shelve_cost"]) \
 						- available_discards * GodCard.CHAMPIONS_CALL_SHELVE_MANA_VALUE)
-				if god_recruit != null and forced_defensive:
+				if god_recruit != null and forced_defensive and not uses_turn_summon:
 					cost += game_manager.get_creature_action_mana_cost(god_recruit, "change stance")
 				if cost <= money:
 					var summoned: Array[Card] = []
