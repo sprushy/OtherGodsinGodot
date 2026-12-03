@@ -216,7 +216,7 @@ func _bot_pool(best_of: int) -> RankedBotDeckPoolScript:
 
 func _bot_pool_state_path(best_of: int) -> String:
 	var name := "bot_pool_state_bo3" if best_of == 3 else "bot_pool_state"
-	return name + ("_season_2.json" if _ranked_season_cutover_unix > 0.0 else ".json")
+	return name + ("_season_2_open_roster.json" if _ranked_season_cutover_unix > 0.0 else ".json")
 
 func _configure_ranked_season() -> void:
 	var path := ServerPathsScript.get_server_data_file_path(RankedSeasonRolloverScript.STORE_FILE)
@@ -2791,7 +2791,7 @@ func _build_full_ladder_for_best_of(best_of: int) -> Array[Dictionary]:
 			if not bot_id_str.is_empty() and seen_bot_ids.has(bot_id_str):
 				continue
 			var bot_owner_name := str(bot.get("owner_name", "")).strip_edges()
-			if not bot_owner_name.is_empty():
+			if not bot_owner_name.is_empty() and _ranked_season_cutover_unix <= 0.0:
 				var bot_fp := _owner_bot_fingerprint(bot_pool, bot_id_str)
 				var owner_key := "%s:%s" % [bot_owner_name, bot_fp]
 				if seen_owner_fps.has(owner_key):
@@ -2804,6 +2804,11 @@ func _build_full_ladder_for_best_of(best_of: int) -> Array[Dictionary]:
 	var unique_ladder: Array[Dictionary] = []
 	var seen_display_names: Dictionary = {}
 	for row in ladder:
+		if _ranked_season_cutover_unix > 0.0 and bool(row.get("is_bot", false)):
+			# Bot IDs already removed duplicate rows. Distinct qualifying
+			# decks can share a name when the established pool is full.
+			unique_ladder.append(row)
+			continue
 		var display_name := str(row.get("name", "")).strip_edges().to_lower()
 		if not display_name.is_empty() and seen_display_names.has(display_name):
 			continue
@@ -3938,9 +3943,6 @@ func _launch_bot_self_play(best_of: int = 1) -> void:
 	_refresh_ranked_bot_deck_pool()
 	var format := 3 if int(best_of) == 3 else 1
 	var pair := _bot_pool(format).select_self_play_pair(_busy_bot_list_ids(), _bot_deck_rng)
-	if pair.is_empty() and _ranked_season_cutover_unix > 0.0:
-		_log_bot_self_play_block("No ranked Season 2 bot pair is available.")
-		return
 	var first := _build_fresh_bot_deck_submission({}, format) if pair.is_empty() else _validate_server_bot_deck(pair[0])
 	var second := _build_fresh_bot_deck_submission({str(first.get("god_name", "")): 1}, format) if pair.is_empty() else _validate_server_bot_deck(pair[1])
 	if first.is_empty() or second.is_empty() or not RankedBotDeckPoolScript.can_self_play_pair(first, second):

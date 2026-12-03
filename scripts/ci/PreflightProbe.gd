@@ -1282,10 +1282,11 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 		return
 	var allowed_names: Array = RankedBotDeckPoolScript.NAME_POOLS["Thor"]
 	# Top four in Bo1 are 0–3, top four in Bo3 are 2–5. Add the best
-	# ratio with 21 games, then fill by the 2.5:1 rule. Two qualifiers
-	# share the challenger slot in order of their Season 1 rank.
+	# ratio with 21 games and all qualifiers under the 2.5:1 rule.
 	var expected := ["test_0", "test_1", "test_2", "test_3", "test_4", "test_5", "test_6", "test_7",
-		"test_10", "test_11", community_id, "unplayed_community"]
+		community_id, "unplayed_community"]
+	for index in range(10, 25):
+		expected.append("test_%d" % index)
 	for format in [1, 3]:
 		var pool := bo1 if format == 1 else bo3
 		pool.start_ranked_season(saved_rosters[str(format)])
@@ -1302,9 +1303,9 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 		actual.sort()
 		expected.sort()
 		if actual != expected:
-			failures.append("Season rollover did not fill ten permanent slots by qualification priority")
-		if god_summary["challenger"].get("list_id") != "test_12" or not pool.get_deck_details("test_13").is_empty():
-			failures.append("Season rollover did not keep excess qualifiers in a single challenger queue")
+			failures.append("Season rollover excluded qualifying starters")
+		if not god_summary["challenger"].is_empty():
+			failures.append("Season rollover put qualifying starters into the challenger slot")
 		var qualified := pool.get_deck_details("test_0")
 		var held := pool.select_deck({}, RandomNumberGenerator.new(), 0, true)
 		var archived := pool.get_deck_details("test_9", true)
@@ -1320,18 +1321,23 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 		pool.refresh([])
 		if pool.get_deck_details("test_0") != qualified:
 			failures.append("Bot season replay did not restore its saved starting rank and archived record")
-		var more_trials: Array[Dictionary] = [_bot_pool_result("season_2_trial", "test_12", {}, "loss", true)]
-		pool.refresh(more_trials)
-		if pool.get_ladder_summary()["gods"][0]["challenger"].get("list_id") != "test_13":
-			failures.append("The next qualified bot did not take the challenger slot after a trial")
-		var remaining_trials: int = pool._by_god["Thor"]["pending"].size() + 1
-		for trial_index in range(remaining_trials):
-			var challenger: Dictionary = pool.get_ladder_summary()["gods"][0]["challenger"]
-			if challenger.is_empty() or challenger["name"].trim_prefix("Thor: ") not in allowed_names:
-				failures.append("A qualified bot lost its challenger turn or could not reuse an available canonical name")
-				break
-			more_trials.append(_bot_pool_result("season_trial_%d" % trial_index, challenger["list_id"], {}, "loss", true))
-			pool.refresh(more_trials)
+		var capped_pool := RankedBotDeckPoolScript.new()
+		var smaller_roster: Dictionary = saved_rosters[str(format)].duplicate(true)
+		var incumbents: Array = smaller_roster["Thor"]["lists"].slice(0, 9)
+		for incumbent: Dictionary in incumbents:
+			incumbent["wins"] = 3
+			incumbent["stars"] = 24
+		smaller_roster["Thor"]["lists"] = incumbents
+		capped_pool.start_ranked_season(smaller_roster)
+		capped_pool.sync_community_bots(submissions)
+		var new_results: Array[Dictionary] = [_bot_pool_result("tenth", "", {"New deck": 40}, "win")]
+		new_results.append(_bot_pool_result("tenth_second_win", "tenth", {}, "win"))
+		new_results.append(_bot_pool_result("tenth_third_win", "tenth", {}, "win"))
+		new_results.append(_bot_pool_result("eleventh", "", {"Challenger deck": 40}, "win"))
+		capped_pool.refresh(new_results)
+		var capped_summary: Dictionary = capped_pool.get_ladder_summary()["gods"][0]
+		if capped_summary["lists"].size() != 12 or capped_summary["challenger"].get("list_id") != "eleventh":
+			failures.append("A new eleventh system bot did not take the challenger slot after rollover")
 		var shard_dir := store_dir.path_join(rollover.ROSTER_DIRECTORY).path_join(str(format))
 		DirAccess.remove_absolute(shard_dir.path_join("Thor".sha256_text() + ".json"))
 		DirAccess.remove_absolute(shard_dir)

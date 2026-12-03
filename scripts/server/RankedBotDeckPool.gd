@@ -206,10 +206,19 @@ func start_ranked_season(roster: Dictionary) -> void:
 	_fixed_season_roster = true
 	_by_god = roster.duplicate(true)
 	for pool: Dictionary in _by_god.values():
+		# Older rollover snapshots staged some qualifiers as trial entrants.
+		# Put all qualifying Season 1 decks on the starting ladder.
+		if not pool["challenger"].is_empty():
+			pool["lists"].append(pool["challenger"])
+			pool["challenger"] = {}
+			pool["quarantined_id"] = ""
+		pool["lists"].append_array(pool["pending"])
+		pool["pending"] = []
 		for list: Dictionary in pool["lists"]:
-			if not bool(list.get("is_community_bot", false)):
+			var god := display_god_name(list["god_name"])
+			var canonical: Array = NAME_POOLS.get(god, [])
+			if not bool(list.get("is_community_bot", false)) and list["deck_name"].trim_prefix(god + ": ") not in canonical:
 				_ensure_season_name(pool, list)
-		_start_next_season_trial(pool)
 	_season_start = _by_god.duplicate(true)
 	_replayed_match_count = 0
 	_last_replayed_id = ""
@@ -263,20 +272,6 @@ func _add_season_community_bots() -> void:
 		pool["lists"].append(_new_community_list(list_id, submission))
 		_state_changed = true
 
-func _apply_season_result(result: Dictionary, list_id: String) -> void:
-	var pool: Dictionary = _by_god.get(result["god_name"], {})
-	var challenger: Dictionary = pool.get("challenger", {})
-	if challenger.get("list_id", "") == list_id and not challenger.is_empty():
-		_update_record(challenger, result["result"], int(result.get("best_of", 1)))
-		if _get_played_match_count(challenger) >= int(challenger["trial_target_games"]):
-			_resolve_trial(pool)
-		return
-	for location in ["lists", "quarantined_lists", "inactive_lists"]:
-		for list: Dictionary in pool.get(location, []):
-			if list["list_id"] == list_id:
-				_update_record(list, result["result"], int(result.get("best_of", 1)))
-				return
-
 func _start_next_season_trial(pool: Dictionary) -> void:
 	if pool["challenger"].is_empty() and not pool["pending"].is_empty():
 		_start_trial(pool, pool["pending"].pop_front())
@@ -300,6 +295,10 @@ func _ensure_season_name(pool: Dictionary, deck: Dictionary) -> void:
 		available.append(canonical)
 	if not available.is_empty():
 		deck["deck_name"] = available.front()
+	else:
+		var pool_names: Array = NAME_POOLS.get(god, [])
+		if not pool_names.is_empty():
+			deck["deck_name"] = "%s: %s" % [god, pool_names[posmod(str(deck["list_id"]).hash(), pool_names.size())]]
 
 func _ensure_unique_deck_names() -> void:
 	var decks: Array[Dictionary] = []
@@ -1012,7 +1011,7 @@ func _release_weak_matchmaking_list(pool: Dictionary, list: Dictionary) -> void:
 	for active: Dictionary in lists:
 		if active["list_id"] == list_id:
 			return
-	if not list.get("excluded_from_matchmaking", false) and lists.size() < LISTS_PER_GOD \
+	if not list.get("excluded_from_matchmaking", false) and _regular_list_count(lists) < LISTS_PER_GOD \
 			and _get_played_match_count(list) > 0 and not _should_retire_early(list):
 		_audit_active_list(list)
 		lists.append(list)
@@ -1154,7 +1153,7 @@ func rank_underrepresented_gods(god_names: Array[String], rng: RandomNumberGener
 	var candidates: Array[Dictionary] = []
 	for god_name in god_names:
 		var pool: Dictionary = _by_god.get(god_name, {})
-		var count := (pool.get("lists", []) as Array).size() + int(reserved.get(god_name, 0))
+		var count := _regular_list_count(pool.get("lists", [])) + int(reserved.get(god_name, 0))
 		if count >= LISTS_PER_GOD:
 			continue
 		candidates.append({"name": god_name, "count": count, "tie": rng.randf()})
@@ -1362,9 +1361,6 @@ func _apply_result(result: Dictionary) -> void:
 	# retroactively on the next full replay.
 	if outcome == "loss" and not bool(result.get("is_self_play", false)):
 		return
-	if _fixed_season_roster:
-		_apply_season_result(result, list_id)
-		return
 	var pool: Dictionary = _by_god.get_or_add(god_name, _new_god_pool())
 	var lists: Array = pool["lists"]
 	var challenger: Dictionary = pool["challenger"]
@@ -1382,11 +1378,11 @@ func _apply_result(result: Dictionary) -> void:
 				if list.get("fingerprint", "") != new_fingerprint:
 					list["fingerprint"] = new_fingerprint
 				_update_record(list, outcome, best_of)
+				if list_id == pool["quarantined_id"] and not challenger.is_empty():
+					challenger["trial_target_games"] = maxi(1, _get_played_match_count(list)) if _fixed_season_roster else _get_played_match_count(list)
+					return
 				if _is_quarantined_list(pool, list_id):
 					_maybe_release_quarantined(pool, list)
-				if list_id == pool["quarantined_id"] and not challenger.is_empty():
-					challenger["trial_target_games"] = _get_played_match_count(list)
-					return
 				if _should_retire_early(list):
 					_eliminated_bot_match_ids[str(result.get("match_id", ""))] = true
 					_retire_list(pool, list)
@@ -1399,18 +1395,21 @@ func _apply_result(result: Dictionary) -> void:
 				if held.get("fingerprint", "") != held_fingerprint:
 					held["fingerprint"] = held_fingerprint
 				_update_record(held, outcome, best_of)
-				_maybe_release_quarantined(pool, held)
+				if not _fixed_season_roster or not held.has("season_1"):
+					_maybe_release_quarantined(pool, held)
 				return
 		var inactive: Array = pool.get("inactive_lists", [])
 		for archived: Dictionary in inactive:
 			if archived["list_id"] == list_id:
 				_update_record(archived, outcome, best_of)
-				if outcome == "win" and not archived.get("excluded_from_matchmaking", false) \
+				if not _fixed_season_roster and outcome == "win" and not archived.get("excluded_from_matchmaking", false) \
 						and lists.size() < LISTS_PER_GOD and _quarantine_release_due(archived):
 					_audit_active_list(archived)
 					lists.append(archived)
 					inactive.erase(archived)
 				return
+		if _fixed_season_roster:
+			return
 		if submission.is_empty() and _eliminated_bot_match_ids.has(str(result.get("match_id", ""))):
 			# A match already in flight can finish after its list was retired.
 			return
@@ -1540,7 +1539,7 @@ func _apply_result(result: Dictionary) -> void:
 				pool["challenger"] = {}
 		_clear_quarantine_flags(pool, displaced_id)
 		_archive_list(pool, displaced)
-	if lists.size() < LISTS_PER_GOD:
+	if _regular_list_count(lists) < LISTS_PER_GOD:
 		_name_list(new_list, lists)
 		lists.append(new_list)
 		return
@@ -1579,6 +1578,8 @@ func _update_record(list: Dictionary, outcome: String, best_of: int = 1) -> void
 		list, outcome, RankedProgressionScript.star_multiplier_for_format(best_of))
 
 func _should_retire_early(list: Dictionary) -> bool:
+	if _fixed_season_roster and (list.has("season_1") or bool(list.get("is_community_bot", false))):
+		return false
 	var games_played := _get_played_match_count(list)
 	if games_played <= 0 or games_played > EARLY_RETIREMENT_GAMES:
 		return false
@@ -1641,7 +1642,7 @@ func _remove_ladder_list(pool: Dictionary, list: Dictionary) -> void:
 			lists.append(challenger)
 			pool["challenger"] = {}
 	if pool["challenger"].is_empty() and not pool["pending"].is_empty():
-		if lists.size() < LISTS_PER_GOD:
+		if _regular_list_count(lists) < LISTS_PER_GOD:
 			var pending: Dictionary = pool["pending"].pop_front()
 			_name_list(pending, lists)
 			lists.append(pending)
@@ -1703,6 +1704,9 @@ func _fingerprint(deck: Dictionary) -> String:
 
 func _name_list(list: Dictionary, other_lists: Array) -> void:
 	if bool(list.get("is_community_bot", false)):
+		return
+	if _fixed_season_roster:
+		_ensure_season_name(_by_god[list["god_name"]], list)
 		return
 	var name_key := _deck_name_key(list)
 	if not name_key.is_empty() and _assigned_names_by_deck.has(name_key):
@@ -2017,6 +2021,15 @@ func _side_has_no_entries(identity: Dictionary, pool) -> bool:
 
 func _new_god_pool() -> Dictionary:
 	return {"lists": [], "challenger": {}, "pending": [], "quarantined_id": "", "quarantined_ids": [], "quarantined_lists": [], "inactive_lists": []}
+
+func _regular_list_count(lists: Array) -> int:
+	if not _fixed_season_roster:
+		return lists.size()
+	var count := 0
+	for list: Dictionary in lists:
+		if not bool(list.get("is_community_bot", false)):
+			count += 1
+	return count
 
 func _mirror_ladder_entry(target, source_entry: Dictionary, deck_name: String) -> bool:
 	var list_id := str(source_entry.get("list_id", "")).strip_edges()

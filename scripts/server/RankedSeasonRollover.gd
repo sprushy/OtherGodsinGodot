@@ -179,6 +179,15 @@ static func _assign_names(keys: Array, decks: Dictionary) -> Dictionary:
 				names[key] = canonical
 				used[canonical.to_lower()] = true
 				break
+	for key: String in keys:
+		if names.has(key):
+			continue
+		var god := BotPool.display_god_name(decks[key]["god_name"])
+		var pool: Array = BotPool.NAME_POOLS.get(god, [])
+		if not pool.is_empty():
+			# More bots can qualify than there are names. Reuse an established
+			# name while preserving each bot's separate deck and ladder ID.
+			names[key] = "%s: %s" % [god, pool[posmod(key.hash(), pool.size())]]
 	return names
 
 static func _make_roster(
@@ -199,7 +208,6 @@ static func _make_roster(
 	for key: String in candidates:
 		if not selected.has(key):
 			keys.append(key)
-	var regular_count_by_god := {}
 	for key: String in keys:
 		var candidate: Dictionary = candidates.get(key, {})
 		var source: Dictionary = candidate.get("deck", decks[key])
@@ -218,15 +226,7 @@ static func _make_roster(
 					held["deck_name"] = names[key]
 			else:
 				deck["deck_name"] = names.get(key, deck["deck_name"])
-				var god_name: String = deck["god_name"]
-				var regular_count := int(regular_count_by_god.get(god_name, 0))
-				if key.begins_with("community|"):
-					god_pool["lists"].append(deck)
-				elif regular_count < BotPool.LISTS_PER_GOD:
-					god_pool["lists"].append(deck)
-					regular_count_by_god[god_name] = regular_count + 1
-				else:
-					god_pool["pending"].append(deck)
+				god_pool["lists"].append(deck)
 		elif held.is_empty():
 			god_pool["inactive_lists"].append(deck)
 	return roster
