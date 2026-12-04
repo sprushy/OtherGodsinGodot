@@ -135,6 +135,7 @@ func run() -> bool:
 	_check_bot_turn_line_projection(failures)
 	_check_bot_askelladen_combat_lookahead(failures)
 	_check_bot_grindylow_combat_lookahead(failures)
+	_check_bot_minotaur_stun_attack(failures)
 	_check_bot_grindylow_reveal_target(failures)
 	_check_bot_manannan_rearms_grindylow(failures)
 	_check_bot_banked_reveal_planning(failures)
@@ -4097,6 +4098,62 @@ func _check_bot_grindylow_combat_lookahead(failures: PackedStringArray) -> void:
 	player.move_card(grindylow, player.hand_zone)
 	if not bot._take_main_phase_action() or not grindylow.is_stealth:
 		failures.append("Bot did not bank Grindylow's Drown Below against Lamashatu")
+	bot.detach()
+
+
+func _check_bot_minotaur_stun_attack(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 6
+	game._upkeep_resolved_turn = game.turn_number
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var serpent := TheWhiteSerpent.new()
+	serpent.card_owner = player
+	serpent.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[0].add_card(serpent)
+	var minotaur := MinotaurFootsoldier.new()
+	minotaur.card_owner = player
+	player.hand_zone.add_card(minotaur)
+	var grindylow := Grindylow.new()
+	grindylow.card_owner = opponent
+	grindylow.is_face_down = true
+	grindylow.is_stealth = true
+	grindylow.creature_mode = Card.CreatureMode.DEFENSIVE
+	opponent.frontline_zones[0].add_card(grindylow)
+
+	var lane := player.frontline_zones[1]
+	var attack := bot._plan_combat(bot._get_summon_attack_candidates(minotaur, lane, player.mana))
+	grindylow.resilience = 100
+	var against_unknown_wall := bot._plan_combat(bot._get_summon_attack_candidates(minotaur, lane, player.mana))
+	grindylow.resilience = 12
+	if attack.get("target") != grindylow or attack != against_unknown_wall:
+		failures.append("Bot did not plan Minotaur Stun from public Stealth information")
+	minotaur.is_muted = true
+	var muted_attacks := bot._get_summon_attack_candidates(minotaur, lane, player.mana)
+	if muted_attacks.any(func(candidate: Dictionary) -> bool: return candidate["target"] == grindylow):
+		failures.append("Bot credited Stun to a muted Minotaur Footsoldier")
+	minotaur.is_muted = false
+
+	if not bot._take_main_phase_action() or minotaur.current_zone not in player.frontline_zones \
+			or minotaur.creature_mode != Card.CreatureMode.AGGRESSIVE or minotaur.is_stealth:
+		failures.append("Bot did not summon Minotaur Footsoldier aggressively before attacking Stealth")
+	else:
+		for _step in range(8):
+			manager.advance_priority()
+		if not bot._take_main_phase_action():
+			failures.append("Bot did not attack the Stealth creature after summoning Minotaur Footsoldier")
+		else:
+			for _step in range(8):
+				manager.advance_priority()
+			if grindylow.current_zone != opponent.graveyard_zone or serpent.has_attacked_this_turn \
+					or not minotaur.has_attacked_this_turn or serpent.current_zone != player.frontline_zones[0]:
+				failures.append("Bot did not use Stun to clear Grindylow and preserve The White Serpent's attack")
 	bot.detach()
 
 

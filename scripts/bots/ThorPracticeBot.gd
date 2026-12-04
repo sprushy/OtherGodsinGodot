@@ -26,6 +26,8 @@ const CALL_VALKYRIE_LOW_HAND_LIMIT := 2
 const CALL_VALKYRIE_SMALL_UPGRADE_MARGIN := 200
 const CALL_VALKYRIE_LARGE_UPGRADE_MARGIN := 500
 const ECON_CARD_VALUE := 5000
+# Use a common risk for unidentified Stealth creatures regardless of their actual card.
+const UNKNOWN_STEALTH_REVEAL_RISK := 0.30
 const VEIL_CONCEALMENT_VALUE := 1200
 const SINGLE_TARGET_REMOVAL_HOLD_VALUE := 1000
 const COMBAT_ATTACK_SEARCH_WIDTH := 64
@@ -3171,7 +3173,8 @@ func _estimate_projected_summon_casualty_cost(
 		# path below correctly gets no credit.
 		if stealth and (creature is Grindylow or creature is MasmassuPriest) \
 				and not creature.abilities_suppressed_by_effects() \
-				and not creature.has_veil_of_night():
+				and not creature.has_veil_of_night() \
+				and _get_combat_stun_source(attacker, target, null, null, removed) == null:
 			var reveal_target := _choose_combat_reveal_removal(
 				creature, _get_reveal_removal_targets(creature), action, result["casualties"]
 			)
@@ -5370,7 +5373,8 @@ func _unidentified_combat_trick_risk(candidate: Dictionary, hidden_tricks: int) 
 	if hidden_tricks == 0 or speed > 6:
 		return 0.0
 	var replies: Dictionary = candidate["replies"]
-	var creature_combat := candidate["target"] is CreatureCard or replies.keys().any(
+	var target = candidate["target"]
+	var creature_combat: bool = (target is Card and target.is_creature_card()) or replies.keys().any(
 		func(reply: Card) -> bool: return reply.card_type == Card.CardType.CREATURE
 	)
 	var single_risk := 0.36 if creature_combat else 0.24
@@ -7758,7 +7762,9 @@ func _forecast_incoming_combat(
 	var damage := _forecast_raw_follower_damage(action, result, defender, "bot")
 	var self_damage := _forecast_raw_follower_damage(action, result, defender, "opponent")
 	if (defender is MasmassuPriest or defender is Grindylow) and (projected_stealth or defender.is_stealth) \
-			and not defender.has_veil_of_night():
+			and not defender.has_veil_of_night() \
+			and _get_combat_stun_source(action.attacker, projected_defender if projected_defender != null else defender,
+				action.united_front_partner, null, removed) == null:
 		var targets := _get_reveal_removal_targets(defender)
 		var target := _choose_combat_reveal_removal(defender, targets, action, result["casualties"] + removed, this_turn)
 		if target != null:
@@ -7804,7 +7810,7 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 	if only_target == null:
 		for card in game_manager.get_field_cards(opponent):
 			if card.card_type in [Card.CardType.CREATURE, Card.CardType.STRUCTURE] \
-					and (CardStrategy.visible(self, card) or card.get_revealed_combat_resilience() >= 0):
+					and (CardStrategy.visible(self, card) or card.get_revealed_combat_resilience() >= 0 or card.is_stealth):
 				targets.append(card)
 	var attacker_form := shifted_form if shifted_form != null and attacker == modified_card else attacker
 	if projected_zone != null:
@@ -7835,7 +7841,12 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 	var structures := game_manager._get_active_structures()
 	var opposing_creatures := _get_board_creatures(opponent)
 	for target in targets:
+		var stun_source: Card = null
 		if target is Card:
+			if target.is_stealth and not CardStrategy.visible(self, target) and target.get_revealed_combat_resilience() < 0:
+				stun_source = _get_combat_stun_source(attacker, target, partner, declared_form)
+				if stun_source == null:
+					continue
 			if not projected_summon and (attacker_form.current_zone == null or not attacker_form.current_zone.is_board_zone() \
 					or target.current_zone == null or not target.current_zone.is_board_zone()):
 				continue
@@ -7857,7 +7868,17 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 		action.united_front_partner = partner
 		action.attack_speed_override = attack_speed
 		action.target = target
-		var base := _estimate_projected_attack_economy(action, stats)
+		var base: Dictionary
+		if stun_source != null:
+			var strength := _get_vision_adjusted_strength_vs_defense(attacker_form, stats.get(attacker, Vector3i.ZERO).x) \
+				+ _get_vision_adjusted_strength_vs_defense(partner_form, stats.get(partner, Vector3i.ZERO).x)
+			if CardStrategy.estimate_defensive_kill_chance(strength) < 0.5:
+				continue
+			# Price the attempt without assuming that it removes the hidden creature.
+			base = _estimate_raw_attack_economy(null, {})
+			base["unknown_stealth_trade"] = _score_unknown_stealth_trade(attacker, target, strength, true)
+		else:
+			base = _estimate_projected_attack_economy(action, stats, true, -1, false, false, null, declared_form)
 		if _attack_only_loses_own_creatures(base, attacker, partner):
 			continue
 		var replies := {}
@@ -7874,7 +7895,7 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 					continue
 				interceptors.append(defender)
 				action.interceptor = defender
-				replies[defender] = _estimate_projected_attack_economy(action, stats)
+				replies[defender] = _estimate_projected_attack_economy(action, stats, true, -1, false, false, null, declared_form)
 		# A prepared response can fire against the original target or the chosen interceptor.
 		action.attacker = attacker_form
 		for defender: Card in [null] + interceptors:
@@ -7888,6 +7909,7 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 		candidates.append({
 			"attacker": attacker, "partner": partner, "target": target, "base": base, "replies": replies,
 			"barriers": barriers, "speed": attack_speed,
+			"stun_source": stun_source,
 			"mana_cost": game_manager.get_creature_action_mana_cost(attacker, "attack"),
 		})
 	return candidates
@@ -8456,9 +8478,11 @@ func _extend_combat_line(line: Dictionary, attack: Dictionary, occupied_zone: Zo
 	var target = attack["target"]
 	var blocked: Array = line["blocked"]
 	var spent_attackers: Array = line["attackers"]
+	var stun_source := attack.get("stun_source") as Card
 	if mana < 0 or attacker in blocked or attacker in spent_attackers \
 			or (partner != null and (partner in blocked or partner in spent_attackers)) \
-			or (target is Card and target in blocked):
+			or (target is Card and target in blocked) \
+			or (stun_source != null and stun_source in blocked):
 		return {}
 	var removed: Array = line["removed"]
 	var spent_hexes: Array = line["spent_hexes"]
@@ -8659,7 +8683,8 @@ func _is_removed_combat_card(value, removed: Array) -> bool:
 	return false
 
 func _has_projected_attack_reply(candidate: Dictionary, removed: Array) -> bool:
-	return candidate["replies"].keys().any(func(card: Card) -> bool: return card not in removed)
+	return candidate.get("stun_source") != null \
+		or candidate["replies"].keys().any(func(card: Card) -> bool: return card not in removed)
 
 func _choose_interceptor(data: Dictionary) -> String:
 	var attacker := game_manager.get_card_by_uid(str(data.get("attacker_uid", "")))
@@ -9878,7 +9903,8 @@ func _get_best_stealth_attack(attackers: Array[Card], opposing_creatures: Array[
 	var best_score := -1000000
 	var attacks: Array[Dictionary] = []
 	for target in opposing_creatures:
-		if target == null or not (target.is_stealth or target.is_face_down) or target.get_revealed_combat_resilience() >= 0:
+		if target == null or not (target.is_stealth or target.is_face_down) or CardStrategy.visible(self, target) \
+				or target.get_revealed_combat_resilience() >= 0:
 			continue
 		if attacks.is_empty():
 			attacks = _get_combat_candidates()
@@ -9913,14 +9939,50 @@ func _score_stealth_attack_line(attacker: Card, target: Card, attacks: Array[Dic
 	var kill_chance := CardStrategy.estimate_defensive_kill_chance(strength)
 	var cost := game_manager.get_creature_action_mana_cost(attacker, "attack")
 	var opened := _plan_combat(attacks, [target], attacker, cost)
-	var held := _plan_combat(attacks, [], attacker, cost)
+	# A failed hit spends the attack even if the target stays on the board.
+	# Keep it from being scored as a second blind attack in this continuation.
+	var other_attacks := attacks.filter(func(candidate: Dictionary) -> bool: return candidate["target"] != target)
+	var held := _plan_combat(other_attacks, [], attacker, cost)
+	var stun := _get_combat_stun_source(attacker, target, match_manager._get_declared_attack_partner(attacker))
+	var trade := _score_unknown_stealth_trade(attacker, target, strength, stun != null, reward)
+	return trade + roundi(lerpf(float(held.get("score", 0)), float(opened.get("score", 0)), kill_chance)) - cost * _mana_rate()
+
+func _score_unknown_stealth_trade(attacker: Card, target: Card, strength: int, stuns: bool, reward: int = 0) -> int:
+	var kill_chance := CardStrategy.estimate_defensive_kill_chance(strength)
 	var damage_on_miss := maxi(0, 24 - strength - bot_player.guard)
 	var miss_cost := _score_follower_loss(bot_player, damage_on_miss) if game_manager.can_player_lose_followers_now(bot_player) else 0
 	if game_manager._has_ferocious_defence(opponent):
 		miss_cost += _get_card_economic_value(attacker)
-	var hit := ECON_CARD_VALUE + reward + int(opened.get("score", 0))
-	var miss := int(held.get("score", 0)) - miss_cost
-	return roundi(lerpf(miss, hit, kill_chance)) - cost * _mana_rate()
+	var reveal_risk := 0
+	if not stuns and target.will_reveal_in_combat() and not game_manager.has_turn_destruction_ward(bot_player):
+		reveal_risk = roundi(UNKNOWN_STEALTH_REVEAL_RISK * _get_card_economic_value(attacker))
+	return roundi(lerpf(-miss_cost, ECON_CARD_VALUE + reward, kill_chance)) - reveal_risk
+
+func _get_combat_stun_source(
+	attacker: Card, defender: Card, partner: Card = null, projected_attacker: Card = null, removed: Array = []
+) -> Card:
+	if attacker == null or defender == null or not defender.is_creature_card() or defender.is_god \
+			or not (defender.is_stealth or defender.is_sleeping):
+		return null
+	var known_defender := CardStrategy.visible(self, defender)
+	if not defender.is_stealth and not (known_defender and defender.is_sleeping):
+		return null
+	var lead := projected_attacker if projected_attacker != null else attacker
+	var controller := lead.get_controller()
+	if controller == null or not ((CardStrategy.visible(self, lead) and lead.has_type("Bovine")) \
+			or (CardStrategy.visible(self, partner) and partner.has_type("Bovine"))):
+		return null
+	for source in _get_board_creatures(controller):
+		if source == attacker and projected_attacker != null:
+			continue
+		if source not in removed and source is MinotaurFootsoldier and CardStrategy.visible(self, source) \
+				and not source.abilities_suppressed() and (not known_defender or not game_manager.is_immune_to_source(defender, source)):
+			return source
+	if projected_attacker != null and attacker not in removed and lead is MinotaurFootsoldier \
+			and CardStrategy.visible(self, lead) and not lead.abilities_suppressed() and not attacker.abilities_suppressed_by_effects() \
+			and (not known_defender or not game_manager.is_immune_to_source(defender, lead)):
+		return attacker
+	return null
 
 func _get_best_safe_followers_attack(attackers: Array[Card]) -> Dictionary:
 	if opponent == null or game_manager == null or match_manager == null:
@@ -11307,7 +11369,8 @@ func _estimate_attack_economy(action: CardAction, modified_card: Card, str_delta
 
 func _estimate_projected_attack_economy(
 	action: CardAction, stats: Dictionary, include_retreat: bool = true, projected_defender_mode: int = -1,
-	projected_defender_stealth: bool = false, reverse_follower_damage: bool = false, projected_defender: Card = null
+	projected_defender_stealth: bool = false, reverse_follower_damage: bool = false, projected_defender: Card = null,
+	projected_attacker: Card = null
 ) -> Dictionary:
 	reverse_follower_damage = reverse_follower_damage or _is_priority_combat_reflected(action)
 	action = _live_united_front_attack(action)
@@ -11349,6 +11412,28 @@ func _estimate_projected_attack_economy(
 		result = _estimate_retreat_economy(action, result, stats)
 	if action != null and action.type == CardAction.Type.ATTACK:
 		_add_deck_combat_rewards(action, result)
+		var stunned := _get_combat_stun_source(action.attacker, projected_defender if projected_defender != null else defender,
+			action.united_front_partner, projected_attacker) != null
+		if not stunned and CardStrategy.visible(self, defender) and defender.get_controller() == opponent \
+				and (defender is Grindylow or defender is MasmassuPriest) and defender.will_reveal_in_combat() \
+				and not defender.abilities_suppressed_by_effects():
+			var victims := _get_reveal_removal_targets(defender)
+			if projected_attacker != null and projected_attacker != action.attacker and action.attacker not in victims:
+				victims.append(action.attacker)
+			var worst_target: Card = null
+			var worst_value := 0
+			for victim in victims:
+				if victim.get_controller() != bot_player or victim in result["casualties"]:
+					continue
+				var form := projected_attacker if victim == action.attacker and projected_attacker != null else victim
+				if not CardStrategy.can_remove_from_board(self, defender, form, true):
+					continue
+				var value := _get_card_economic_value(victim)
+				if value > worst_value:
+					worst_target = victim
+					worst_value = value
+			if worst_target != null:
+				_add_destroyed_card_to_economy(result, worst_target, worst_value)
 		for combatant: Card in [action.attacker, action.united_front_partner, defender]:
 			if combatant == null or combatant.get_controller() != bot_player \
 					or not (combatant.is_stealth or (combatant == defender and projected_defender_stealth)):
@@ -11368,6 +11453,8 @@ func _estimate_projected_attack_economy(
 					result["concealment_value"] = int(result.get("concealment_value", 0)) + VEIL_CONCEALMENT_VALUE
 				continue
 			if combatant.abilities_suppressed_by_effects():
+				continue
+			if combatant == defender and stunned:
 				continue
 			if combatant == defender and (combatant is MasmassuPriest or combatant is Grindylow):
 				var targets := _get_reveal_removal_targets(combatant)
@@ -12284,6 +12371,7 @@ func _score_attack_economy(result: Dictionary, line: Dictionary = {}) -> int:
 	score -= int(result.get("guanyu_counter_risk", 0))
 	score += int(result.get("guanyu_counter_break", 0))
 	score += int(result.get("reveal_bonus", 0))
+	score += int(result.get("unknown_stealth_trade", 0))
 	score += int(result.get("concealment_value", 0))
 	# Mummu, Active God's Entropy replaces a plain graveyard death with a
 	# prime draw-lock or a shelve denial, priced from the bot's perspective.
