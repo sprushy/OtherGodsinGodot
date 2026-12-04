@@ -157,6 +157,7 @@ func run() -> bool:
 	_check_bot_disable_overlap(failures)
 	_check_bot_defender_target_value(failures)
 	_check_bot_hermes_speed(failures)
+	_check_bot_dawn_dispatch_speed(failures)
 	_check_bot_deceptive_speed_intercept(failures)
 	_check_aspect_shift(failures)
 	_check_bot_aspect_shift(failures)
@@ -4187,6 +4188,23 @@ func _check_bot_grindylow_combat_lookahead(failures: PackedStringArray) -> void:
 	if danger >= player.followers or immediate.get("target") != opponent or not forecast.is_empty():
 		failures.append("Bot failed to see that Gidim Ensi's sleep turns Grindylow's poke into a lethal reply")
 
+	var psychopompos := HermesPsychopompus.new()
+	psychopompos.card_owner = player
+	player.god_zone.add_card(psychopompos)
+	var buried_ghost := Edimmu.new()
+	buried_ghost.card_owner = player
+	player.graveyard_zone.add_card(buried_ghost)
+	var previous_mana := player.mana
+	player.mana = 8
+	var reply := bot._forecast_opponent_turn({}, false, {}, true)
+	var combat_forecast := {"danger": reply.x, "counterattack_baseline": reply.y}
+	var baseline := bot._plan_combat(attacks, [], null, 0, null, player.mana, [], null, combat_forecast)
+	if not bot._plan_hermes_speed(attacks, baseline, player.mana, combat_forecast).is_empty():
+		failures.append("Wings of the Departed spent mana on Grindylow even though Gidim Ensi's lethal reply was unchanged")
+	player.mana = previous_mana
+	player.graveyard_zone.remove_card(buried_ghost)
+	player.god_zone.remove_card(psychopompos)
+
 	player.move_card(grindylow, player.hand_zone)
 	if not bot._take_main_phase_action() or not grindylow.is_stealth:
 		failures.append("Bot did not bank Grindylow's Drown Below against Lamashatu")
@@ -5771,7 +5789,7 @@ func _check_bot_hermes_speed(failures: PackedStringArray) -> void:
 
 	attacker.speed = 2
 	opponent.followers = 15
-	for _ghost_index in range(2):
+	for _ghost_index in range(3):
 		var buried_ghost := Edimmu.new()
 		buried_ghost.card_owner = player
 		player.graveyard_zone.add_card(buried_ghost)
@@ -5781,6 +5799,54 @@ func _check_bot_hermes_speed(failures: PackedStringArray) -> void:
 		manager.advance_priority()
 	if attacker.get_effective_speed() != 4 or player.mana != 1:
 		failures.append("Wings of the Departed did not give the bot's attacker the required +2 Speed for 2 mana")
+	bot.detach()
+
+func _check_bot_dawn_dispatch_speed(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 2
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = Hermes.ACTIVATION_COST
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var hermes := Hermes.new()
+	hermes.card_owner = player
+	player.god_zone.add_card(hermes)
+	var apprentice := TelchineApprentice.new()
+	apprentice.card_owner = player
+	apprentice.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[0].add_card(apprentice)
+	var blocker := Aurboda.new()
+	blocker.card_owner = opponent
+	blocker.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(blocker)
+	var attacks := bot._get_combat_candidates()
+	var boost := bot._plan_hermes_speed(attacks, bot._plan_combat(attacks))
+	if boost.get("command", {}).get("target_uid") != apprentice.uid:
+		failures.append("Hermes did not boost Telchine Apprentice to bypass Aurboða's intercept")
+
+	opponent.move_card(blocker, opponent.graveyard_zone)
+	game.turn_number = 6
+	game._upkeep_resolved_turn = game.turn_number
+	opponent.followers = 69
+	for unit: Card in [Asaruludu.new(), RoboticFootsoldier.new()]:
+		unit.card_owner = player
+		unit.creature_mode = Card.CreatureMode.AGGRESSIVE
+		player.frontline_zones[1 if unit is Asaruludu else 2].add_card(unit)
+	var trap := Smite.new()
+	trap.card_owner = opponent
+	trap.is_face_down = true
+	trap.is_prepared = true
+	opponent.reserve_zones[0].add_card(trap)
+	game.prepared_hexes[trap] = game.turn_number - 1
+	if not bot._take_main_phase_action() or game.action_stack.is_empty() \
+			or game.action_stack.back().type != CardAction.Type.ATTACK or player.mana != Hermes.ACTIVATION_COST:
+		failures.append("Hermes did not open with an attack and keep his mana against an empty frontline")
 	bot.detach()
 
 func _check_aspect_shift(failures: PackedStringArray) -> void:

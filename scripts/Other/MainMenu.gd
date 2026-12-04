@@ -3,6 +3,7 @@ extends Control
 const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
 const LobbyClientScript = preload("res://scripts/client/LobbyClient.gd")
 const AppReleaseInfoScript = preload("res://scripts/client/AppReleaseInfo.gd")
+const DesktopDelta = preload("res://scripts/client/DesktopDelta.gd")
 const MacOSSelfUpdaterScript = preload("res://scripts/client/MacOSSelfUpdater.gd")
 const AndroidSelfUpdaterScript = preload("res://scripts/client/AndroidSelfUpdater.gd")
 const DeckCatalogUtilsScript = preload("res://scripts/core/DeckCatalogUtils.gd")
@@ -421,6 +422,8 @@ var _update_check_request: HTTPRequest = null
 var _update_prompt_overlay: Control = null
 var _pending_update_release_version: String = ""
 var _pending_update_release_url: String = AppReleaseInfoScript.RELEASES_PAGE_URL
+var _desktop_delta: Dictionary = {}
+var _full_update_download: Dictionary = {}
 var _pending_update_download_url: String = ""
 var _pending_update_download_size: int = 0
 var _pending_update_download_sha256: String = ""
@@ -549,6 +552,8 @@ func _ready() -> void:
 	if menu_container != null:
 		UIFontScript.apply_default_font(menu_container)
 	_apply_multiplayer_screen_default_font()
+	if OS.get_name() in ["Windows", "macOS"] and _release_updates_enabled():
+		DesktopDelta.cleanup_abandoned_downloads()
 	if OS.get_name() == "Windows":
 		call_deferred("_cleanup_windows_update_artifacts")
 	add_to_group("music_controls")
@@ -5798,6 +5803,8 @@ func _begin_required_update(
 	if not _release_updates_enabled():
 		_complete_startup_prompts()
 		return
+	if _is_auto_updating:
+		return
 	# Lobby recovery can discover a new build while the current game is still
 	# running. Keep its release metadata and wait until the player leaves it.
 	if _should_defer_required_update():
@@ -5868,13 +5875,10 @@ func _show_update_prompt(
 		and _startup_loading_bar != null \
 		and is_instance_valid(_startup_loading_bar)
 	if _update_uses_startup_loading_bar:
-		var update_size_message := ""
-		if download_size > 0:
-			update_size_message = " (%.1f MB)" % (float(download_size) / BYTES_PER_MIB)
 		_set_update_download_progress(0.0)
 		_set_update_download_status(
-			"Updating Other Gods to %s%s.\nKeep Other Gods open; it will restart automatically."
-			% [latest_version, update_size_message]
+			"Updating Other Gods to %s.\nKeep Other Gods open; it will restart automatically."
+			% latest_version
 		)
 		return
 
@@ -5932,7 +5936,7 @@ func _show_update_prompt(
 	var body_label := Label.new()
 	if auto_update:
 		var size_message := ""
-		if download_size > 0:
+		if download_size > 0 and OS.get_name() == "Android":
 			size_message = " The download is %.1f MB." % (float(download_size) / BYTES_PER_MIB)
 		var install_instructions := "Keep Other Gods open; it will restart automatically."
 		if OS.get_name() == "Android":
@@ -6021,6 +6025,8 @@ func _dismiss_update_prompt() -> void:
 	_update_support_button = null
 	_update_button_row = null
 	_update_download_status_label = null
+	_desktop_delta = {}
+	_full_update_download = {}
 	_pending_update_download_url = ""
 	_pending_update_download_size = 0
 	_pending_update_download_sha256 = ""
@@ -6061,7 +6067,7 @@ func _on_update_prompt_support_pressed() -> void:
 	else:
 		status_label.text = "Couldn't open the update log folder automatically."
 
-func _on_update_prompt_auto_update_pressed() -> void:
+func _on_update_prompt_auto_update_pressed(try_delta: bool = true) -> void:
 	if not _release_updates_enabled():
 		_dismiss_update_prompt()
 		_complete_startup_prompts()
@@ -6096,15 +6102,34 @@ func _on_update_prompt_auto_update_pressed() -> void:
 		% [_pending_update_release_version, size_message, download_instructions]
 	)
 
-	var preflight_failure := _check_update_download_preflight()
-	if not preflight_failure.is_empty():
-		_on_auto_update_failed(preflight_failure)
-		return
 	if OS.get_name() == "macOS":
 		var placement_failure: String = MacOSSelfUpdaterScript.get_placement_error()
 		if not placement_failure.is_empty():
 			_on_auto_update_failed(placement_failure)
 			return
+	if try_delta and OS.get_name() in ["Windows", "macOS"]:
+		_set_update_download_status("Checking for a smaller update...")
+		var delta: Dictionary = await DesktopDelta.discover(self, OS.get_name().to_lower(),
+			AppReleaseInfoScript.get_current_version(), _pending_update_release_version, _pending_update_download_size)
+		if not _is_auto_updating:
+			return
+		if not delta.is_empty():
+			var prefix := OS.get_user_data_dir().path_join(DesktopDelta.SCRATCH_PREFIX + str(OS.get_process_id()))
+			_desktop_delta = delta
+			_desktop_delta.patch_path = prefix + ".delta"
+			_desktop_delta.archive_path = prefix + ".zip"
+			_full_update_download = {
+				"url": _pending_update_download_url, "size": _pending_update_download_size,
+				"sha256": _pending_update_download_sha256,
+			}
+			_pending_update_download_url = delta.url
+			_pending_update_download_size = int(delta["size"])
+			_pending_update_download_sha256 = delta.sha256
+			_write_update_log("delta_selected base=%s bytes=%d" % [delta.base, int(delta["size"])])
+	var preflight_failure := _check_update_download_preflight()
+	if not preflight_failure.is_empty():
+		_on_auto_update_failed(preflight_failure)
+		return
 	if _pending_update_download_sha256.is_empty():
 		if _pending_update_download_sha256_url.is_empty():
 			_on_auto_update_failed(
@@ -6221,7 +6246,9 @@ func _check_update_download_preflight() -> String:
 	if user_dir != null:
 		available_bytes = user_dir.get_space_left()
 	var required_bytes := UPDATE_DOWNLOAD_MINIMUM_FREE_MARGIN_BYTES
-	if _pending_update_download_size > 0:
+	if not _desktop_delta.is_empty():
+		required_bytes += int(_desktop_delta.archive_size) * 2 + _pending_update_download_size
+	elif _pending_update_download_size > 0:
 		required_bytes += _pending_update_download_size * 2
 	_write_update_log(
 		"download_preflight_ok available_bytes=%d required_bytes=%d path=%s"
@@ -6242,6 +6269,8 @@ func _begin_auto_update_download() -> void:
 	_update_download_request = null
 	_update_download_attempt += 1
 	var zip_path := OS.get_user_data_dir() + "/update_download.zip"
+	if not _desktop_delta.is_empty():
+		zip_path = _desktop_delta.patch_path
 	if OS.get_name() == "Android":
 		zip_path = AndroidSelfUpdaterScript.DOWNLOAD_PATH
 		if FileAccess.file_exists(zip_path):
@@ -6324,6 +6353,9 @@ func _retry_auto_update_download_or_fail(message: String, skip_builtin_retries: 
 	if _update_download_request != null and is_instance_valid(_update_download_request):
 		_update_download_request.queue_free()
 	_update_download_request = null
+	if not _desktop_delta.is_empty():
+		_on_auto_update_failed(message)
+		return
 	if skip_builtin_retries or _update_download_attempt >= UPDATE_DOWNLOAD_MAX_ATTEMPTS:
 		if OS.get_name() == "Windows" and not _update_curl_fallback_started:
 			_begin_curl_fallback_download(message, "windows_curl")
@@ -6550,6 +6582,22 @@ func _apply_update_and_restart(zip_path: String) -> void:
 		_dismiss_update_prompt()
 		_complete_startup_prompts()
 		return
+	if not _desktop_delta.is_empty():
+		_set_update_download_status("Rebuilding the update from your installed game...")
+		var output_path := str(_desktop_delta.archive_path)
+		var executable := OS.get_executable_path()
+		var root := executable.get_base_dir()
+		if OS.get_name() == "macOS":
+			root = MacOSSelfUpdaterScript.get_app_bundle_path(executable)
+			executable = ""
+		var verified := await DesktopDelta.reconstruct(get_tree(), zip_path, output_path, root, executable,
+			int(_desktop_delta.archive_size), str(_desktop_delta.archive_sha256))
+		DirAccess.remove_absolute(zip_path)
+		if not verified:
+			_on_auto_update_failed("Could not reconstruct the verified release from this installation.")
+			return
+		zip_path = output_path
+		_write_update_log("delta_reconstructed bytes=%d" % int(_desktop_delta.archive_size))
 	if OS.get_name() == "Android":
 		_set_update_download_progress(1.0)
 		_set_update_download_status("Verifying Android update and opening the installer...")
@@ -7069,6 +7117,17 @@ func _present_android_install_result(result: Dictionary) -> void:
 
 func _on_auto_update_failed(message: String) -> void:
 	_is_auto_updating = false
+	if not _desktop_delta.is_empty():
+		_write_update_log("delta_fallback_to_full reason=%s" % message)
+		_pending_update_download_url = _full_update_download.url
+		_pending_update_download_size = int(_full_update_download["size"])
+		_pending_update_download_sha256 = _full_update_download.sha256
+		DirAccess.remove_absolute(_desktop_delta.archive_path)
+		DirAccess.remove_absolute(_desktop_delta.patch_path)
+		_desktop_delta = {}
+		_full_update_download = {}
+		_on_update_prompt_auto_update_pressed(false)
+		return
 	_write_update_log(
 		"update_failed version=%s message=%s"
 		% [_pending_update_release_version, message]

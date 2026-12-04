@@ -1,13 +1,23 @@
 # macOS Auto-Update
 
 macOS release builds use the built-in bundle updater. When the shared GitHub
-release check or connected server reports a newer version, the app downloads
-`OtherGods-macos.zip`, verifies its SHA-256 checksum, stages the complete `.app`
+release check or connected server reports a newer version, the app obtains a verified
+release archive, stages the complete `.app`
 with `ditto`, and checks its identifier, version, executable, and macOS signature.
 Only then does the game close. A separate helper replaces the bundle in its
 existing location and reopens it. If replacement or reopening fails, the helper
 restores the previous app and records the reason in `update.log` and
 `update_failure.txt` in the Godot user data folder.
+
+The first delta-capable release publishes a block index alongside the full ZIP.
+Later tags can publish smaller download packages for up to three recent indexed
+versions. The client looks up `OtherGods-macos-from-<installed-tag>.delta.json`
+on the required tag and verifies the patch checksum. It reuses matching bytes
+from files inside the installed bundle to reconstruct and SHA-256 verify a
+staging ZIP. That archive carries the target release's file modes, symlinks,
+and signature data. The existing `ditto` and `codesign` checks run before
+replacement. Missing or unusable patches fall back to `OtherGods-macos.zip`.
+Both transfer paths work without Sparkle keys.
 
 The app placement is checked before the download, and after the built-in
 downloader exhausts its retries macOS uses `/usr/bin/curl` as a fallback. The

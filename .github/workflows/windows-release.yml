@@ -83,6 +83,9 @@ jobs:
           godot --headless --path . --editor --import
           godot --headless --path . --script scripts/tests/script_parse_sweep_test.gd
 
+      - name: Test Windows delta updates
+        run: python3 scripts/tests/desktop_delta_test.py DesktopDeltaTest.test_windows
+
       - name: Export Windows build
         run: |
           mkdir -p .exports/windows .exports/server dist
@@ -152,6 +155,12 @@ jobs:
             exit 1
           fi
 
+      - name: Build Windows incremental updates
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/build_desktop_deltas.py dist/OtherGods-windows.zip windows "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -159,6 +168,8 @@ jobs:
           path: |
             dist/OtherGods-windows.zip
             dist/OtherGods-windows.zip.sha256
+            dist/OtherGods-windows-index-v1.json.gz
+            dist/OtherGods-windows-from-*.delta*
             dist/OtherGodsServer-windows.zip
             dist/OtherGodsServer-windows.zip.sha256
 
@@ -299,6 +310,9 @@ jobs:
           mkdir -p .exports/macos dist
           godot --headless --path . --export-release "macOS" .exports/macos/OtherGods-macos.zip
 
+      - name: Test signed macOS delta updates
+        run: python3 scripts/tests/desktop_delta_test.py DesktopDeltaTest.test_macos
+
       - name: Configure macOS Developer ID certificate
         shell: bash
         env:
@@ -432,6 +446,12 @@ jobs:
               dist/macos
             test -s dist/macos/appcast.xml
           fi
+
+      - name: Build macOS incremental updates
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/build_desktop_deltas.py dist/macos/OtherGods-macos.zip macos "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
 
       - name: Upload macOS workflow artifact
         uses: actions/upload-artifact@v4
@@ -760,6 +780,8 @@ jobs:
           files: |
             dist/windows/OtherGods-windows.zip
             dist/windows/OtherGods-windows.zip.sha256
+            dist/windows/OtherGods-windows-index-v1.json.gz
+            dist/windows/OtherGods-windows-from-*.delta*
             dist/windows/OtherGodsServer-windows.zip
             dist/windows/OtherGodsServer-windows.zip.sha256
             dist/macos/*

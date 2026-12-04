@@ -1174,19 +1174,20 @@ func _choose_main_phase_action() -> bool:
 	var attacks := _get_combat_candidates(mana_budget)
 	var reply := _forecast_opponent_turn({}, false, {}, true)
 	var danger := reply.x
-	var combat := _plan_combat(attacks, [], null, 0, null, mana_budget, [], null, {
+	var combat_forecast := {
 		"danger": danger, "unspent_brew": mana_budget - bot_player.mana, "counterattack_baseline": reply.y,
-	})
+	}
+	var combat := _plan_combat(attacks, [], null, 0, null, mana_budget, [], null, combat_forecast)
 	var risky_lethal := bool(combat.get("risky_lethal", false))
 	if bool(combat.get("lethal", false)) and not risky_lethal and _submit_attack_line(combat, true, mana_budget):
 		return true
 
 	var hidden_tricks := _get_unidentified_combat_tricks().size()
 	var equipment := _plan_combat_equipment(mana_budget, hidden_tricks)
-	var hermes_plan := _plan_hermes_speed(attacks, combat, mana_budget)
+	var hermes_plan := _plan_hermes_speed(attacks, combat, mana_budget, combat_forecast)
 	if _brew_enables_spend(int(hermes_plan.get("mana_required", 0))):
 		hermes_plan["brew_setup"] = true
-	var aspect_shift := _plan_aspect_shift(attacks, combat, danger, hermes_plan, mana_budget)
+	var aspect_shift := _plan_aspect_shift(attacks, combat, danger, hermes_plan, mana_budget, combat_forecast)
 	var summon := _plan_creature_summon(danger, attacks, combat, [], 0, {"counterattack_baseline": reply.y})
 	var attack_setup: Dictionary = summon.get("attack_setup", {})
 	var summon_command: Dictionary = summon.get("command", {})
@@ -1667,21 +1668,21 @@ func _dellingr_card_can_answer_action(card: Card, action: CardAction) -> bool:
 		and card.has_method("can_respond_to_frontline_entry") \
 		and bool(card.call("can_respond_to_frontline_entry", action))
 
-func _plan_hermes_speed(attacks: Array[Dictionary], baseline: Dictionary, projected_mana: int = -1) -> Dictionary:
+func _plan_hermes_speed(attacks: Array[Dictionary], baseline: Dictionary, projected_mana: int = -1, forecast: Dictionary = {}) -> Dictionary:
 	if attacks.is_empty() or bool(baseline.get("lethal", false)):
 		return {}
 	var god := _find_player_god()
 	var mana_budget := bot_player.mana if projected_mana < 0 else projected_mana
 	if god is HermesPsychopompus:
-		return _plan_wings_of_the_departed(god, attacks, baseline, mana_budget) if god.can_use_god_power(game_manager) else {}
+		return _plan_wings_of_the_departed(god, attacks, baseline, mana_budget, 0, forecast) if god.can_use_god_power(game_manager) else {}
 	var hermes := god as Hermes
 	if hermes == null:
 		return {}
 	var can_activate := hermes.can_activate(game_manager) if projected_mana < 0 \
 		else hermes.can_plan_activation_after_upkeep(game_manager, projected_mana)
-	return _plan_deceptive_speed(hermes, attacks, baseline, mana_budget) if can_activate else {}
+	return _plan_deceptive_speed(hermes, attacks, baseline, mana_budget, 0, forecast) if can_activate else {}
 
-func _plan_deceptive_speed(hermes: Hermes, attacks: Array[Dictionary], baseline: Dictionary, mana_budget: int, setup_cost: int = 0) -> Dictionary:
+func _plan_deceptive_speed(hermes: Hermes, attacks: Array[Dictionary], baseline: Dictionary, mana_budget: int, setup_cost: int = 0, forecast: Dictionary = {}) -> Dictionary:
 	var best := {}
 	var cost := setup_cost + Hermes.ACTIVATION_COST
 	if cost > mana_budget or hermes._was_used_this_turn(game_manager):
@@ -1693,15 +1694,15 @@ func _plan_deceptive_speed(hermes: Hermes, attacks: Array[Dictionary], baseline:
 				or target.get_effective_speed(Hermes.SPEED_BONUS) == target.get_effective_speed() \
 				or game_manager.is_immune_to_source(target, hermes) or game_manager.is_guardian_protected(target, hermes):
 			continue
-		var projected := _project_speed_boost_attacks(attacks, target, Hermes.SPEED_BONUS)
-		if projected.is_empty():
+		var line := _plan_speed_boosted_combat(attacks, target, Hermes.SPEED_BONUS, cost, mana_budget, forecast)
+		if line.is_empty():
 			continue
-		var line := _plan_combat(projected, [], null, cost, null, mana_budget)
 		var combat_score := int(line.get("score", 0))
 		var score := combat_score - baseline_score - penalty
 		var lethal := bool(line.get("lethal", false))
 		var mana_left := int(line.get("mana", mana_budget - cost))
 		var plan := {"score": score, "combat_score": combat_score, "lethal": lethal,
+			"risky_lethal": bool(line.get("risky_lethal", false)),
 			"mana": mana_left, "mana_required": int(line.get("mana_required", cost)),
 			"brew_setup": _brew_enables_spend(int(line.get("mana_required", cost))), "command": {
 				"type": "god_ability", "god_uid": hermes.uid, "target_uid": target.uid,
@@ -1709,6 +1710,27 @@ func _plan_deceptive_speed(hermes: Hermes, attacks: Array[Dictionary], baseline:
 		if _is_better_strategy_plan(plan, best):
 			best = plan
 	return best
+
+func _plan_speed_boosted_combat(attacks: Array[Dictionary], target: Card, speed_bonus: int, cost: int, mana_budget: int, forecast: Dictionary) -> Dictionary:
+	var projected := _project_speed_boost_attacks(attacks, target, speed_bonus)
+	if projected.is_empty() or not _speed_boost_changes_combat(attacks, projected):
+		return {}
+	var line := _plan_combat(projected, [], null, cost, null, mana_budget, [], null, forecast.duplicate())
+	return line if target in line.get("attackers", []) else {}
+
+func _speed_boost_changes_combat(attacks: Array[Dictionary], projected: Array[Dictionary]) -> bool:
+	if attacks.size() != projected.size():
+		return true
+	var originals := {}
+	for attack in attacks:
+		originals[[attack["attacker"], attack["target"]]] = attack
+	for attack in projected:
+		var original: Dictionary = originals.get([attack["attacker"], attack["target"]], {})
+		# A faster declaration alone is not a reason to pay. Compare the legal
+		# attacks, their outcomes, and the replies the bot can already model.
+		if original.is_empty() or original != attack.merged({"speed": original["speed"]}, true):
+			return true
+	return false
 
 func _project_speed_boost_attacks(attacks: Array[Dictionary], target: Card, speed_bonus: int) -> Array[Dictionary]:
 	var projected: Array[Dictionary] = []
@@ -1725,7 +1747,7 @@ func _project_speed_boost_attacks(attacks: Array[Dictionary], target: Card, spee
 		projected.clear()
 	return projected
 
-func _plan_wings_of_the_departed(god: HermesPsychopompus, attacks: Array[Dictionary], baseline: Dictionary, mana_budget: int, setup_cost: int = 0) -> Dictionary:
+func _plan_wings_of_the_departed(god: HermesPsychopompus, attacks: Array[Dictionary], baseline: Dictionary, mana_budget: int, setup_cost: int = 0, forecast: Dictionary = {}) -> Dictionary:
 	var best := {}
 	if attacks.is_empty() or mana_budget <= setup_cost:
 		return best
@@ -1744,14 +1766,16 @@ func _plan_wings_of_the_departed(god: HermesPsychopompus, attacks: Array[Diction
 			if speed_with_bonus == previous_speed:
 				continue
 			previous_speed = speed_with_bonus
-			var projected := _project_speed_boost_attacks(attacks, target, payment)
 			var cost := setup_cost + payment
-			var line := _plan_combat(projected, [], null, cost, null, mana_budget)
+			var line := _plan_speed_boosted_combat(attacks, target, payment, cost, mana_budget, forecast)
+			if line.is_empty():
+				continue
 			var combat_score := int(line.get("score", 0))
 			var score := combat_score - baseline_score - CardStrategy.mana_penalty(self, cost, mana_budget)
 			var mana_left := int(line.get("mana", mana_budget - cost))
 			var plan := {
 				"score": score, "combat_score": combat_score, "lethal": bool(line.get("lethal", false)),
+				"risky_lethal": bool(line.get("risky_lethal", false)),
 				"mana": mana_left, "mana_required": int(line.get("mana_required", cost)),
 				"brew_setup": _brew_enables_spend(int(line.get("mana_required", cost))),
 				"command": {"type": "god_ability", "god_uid": god.uid, "target_uid": target.uid,
@@ -1761,7 +1785,7 @@ func _plan_wings_of_the_departed(god: HermesPsychopompus, attacks: Array[Diction
 				best = plan
 	return best
 
-func _plan_aspect_shift(attacks: Array[Dictionary], combat: Dictionary, danger: int, current_speed_plan: Dictionary, mana_budget: int) -> Dictionary:
+func _plan_aspect_shift(attacks: Array[Dictionary], combat: Dictionary, danger: int, current_speed_plan: Dictionary, mana_budget: int, forecast: Dictionary = {}) -> Dictionary:
 	var best := {}
 	var god := _find_player_god()
 	if god == null or not god.can_use_god_power(game_manager) or bool(combat.get("lethal", false)):
@@ -1791,14 +1815,14 @@ func _plan_aspect_shift(attacks: Array[Dictionary], combat: Dictionary, danger: 
 			if hades_aspect == null:
 				continue
 			alternate_plan = _plan_call_of_the_crossing(hades_aspect, danger, attacks, combat, mana_budget, shift_cost)
-			var wings := _plan_wings_of_the_departed(hades_aspect, attacks, combat, mana_budget, shift_cost)
+			var wings := _plan_wings_of_the_departed(hades_aspect, attacks, combat, mana_budget, shift_cost, forecast)
 			if _is_better_strategy_plan(wings, alternate_plan):
 				alternate_plan = wings
 		else:
 			var normal_aspect := power.get_normal_aspect() as Hermes
 			if normal_aspect == null:
 				continue
-			alternate_plan = _plan_deceptive_speed(normal_aspect, attacks, combat, mana_budget, shift_cost)
+			alternate_plan = _plan_deceptive_speed(normal_aspect, attacks, combat, mana_budget, shift_cost, forecast)
 			if alternate_plan.is_empty():
 				continue
 			var summon := _plan_call_of_the_crossing(god as HermesPsychopompus, danger, attacks, combat, mana_budget)

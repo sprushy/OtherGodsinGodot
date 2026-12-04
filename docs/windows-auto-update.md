@@ -1,9 +1,29 @@
 # Windows Auto-Update
 
-The normal Windows update path downloads the release archive into Godot's
+The full Windows update path downloads the release archive into Godot's
 per-user data directory, verifies its size and SHA-256 digest from GitHub
 release metadata or the sibling `.sha256` release asset, extracts it to staging, and launches the staged `OtherGods.exe` in
 native updater mode.
+
+## Incremental downloads
+
+The first tagged build with delta support ships through the full ZIP and publishes
+its block index. Subsequent tags publish direct patches from up to three recent
+indexed releases when the patch is smaller than the full ZIP. The release workflow
+uses the final signed files and reads only the earlier indexes to generate patches.
+A player can skip an intermediate release.
+
+The client checks the target tag for `OtherGods-windows-from-<installed-tag>.delta.json`,
+verifies the advertised patch size and SHA-256, then rebuilds a staging ZIP using
+matching byte ranges from installed files, including the embedded game data in the
+executable. The descriptor supplies the expected size and SHA-256 of this
+uncompressed staging ZIP. The installer receives it after verification. This saves
+download bandwidth and still requires disk space for staging. A missing patch,
+failed download or mismatched reconstruction automatically uses the full release.
+The update log records `delta_selected`, `delta_reconstructed`, and the reason
+for `delta_fallback_to_full` when applicable.
+
+## Download and installation
 
 If Godot's downloader cannot start, resolve DNS, negotiate TLS, or write the
 download file, the app switches to Windows' signed `curl.exe` downloader. This
