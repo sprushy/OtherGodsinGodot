@@ -420,13 +420,16 @@ func _owns_pending_click_selection() -> bool:
 	var source: Card = match_manager.pending_click_selection_source
 	return source != null and source.get_controller() == bot_player
 
-# Mandatory self-raised selections resolve with the first valid target
-# (matching the engine's mandatory-selection policy); optional ones cancel
-# when no target remains, and mandatory ones with none fizzle safely via the
-# empty-target resolution path.
+# Mandatory removal reveals use the same policy as the server card prompts.
 func _resolve_own_click_selection(queue_retry: bool = true) -> void:
 	var targets: Array = match_manager.pending_click_selection_valid_targets
 	var target = targets[0] if not targets.is_empty() else null
+	var source := match_manager.pending_click_selection_source
+	if target != null and (source is Grindylow or source is MasmassuPriest):
+		var target_uids := targets.filter(func(card: Card) -> bool:
+			return not game_manager.is_guardian_protected(card, source)
+		).map(func(card: Card) -> String: return card.uid)
+		target = game_manager.get_card_by_uid(_choose_removal_reveal_target_uid(source, target_uids))
 	if target != null:
 		match_manager.confirm_click_selection(target)
 	elif match_manager.pending_click_selection_allows_cancel:
@@ -6039,6 +6042,12 @@ func _try_switch_to_defensive_mode() -> bool:
 func _plan_stance_setup(attacks: Array[Dictionary], baseline: Dictionary, danger: int, mana_budget: int) -> Dictionary:
 	var opposing := _get_board_creatures(opponent)
 	var best := {}
+	for creature in _get_board_creatures(bot_player):
+		if creature is Afanc:
+			var score := _get_afanc_defensive_reveal_score(creature)
+			if score > int(best.get("score", 0)):
+				best = {"score": score, "command": {"type": "change_mode",
+					"card_uid": creature.uid, "mode": Card.CreatureMode.DEFENSIVE}}
 	for lane in bot_player.frontline_zones:
 		for creature in lane.cards:
 			if creature.creature_mode == Card.CreatureMode.AGGRESSIVE:
@@ -6065,6 +6074,38 @@ func _plan_stance_setup(attacks: Array[Dictionary], baseline: Dictionary, danger
 			if _is_better_strategy_plan(plan, best):
 				best = plan
 	return best
+
+func _get_afanc_defensive_reveal_score(afanc: Afanc) -> int:
+	if not afanc.is_stealth or afanc.abilities_suppressed_by_effects() or afanc.is_sleeping or afanc.is_paralyzed() \
+			or not afanc.can_take_minor_creature_action() \
+			or not game_manager.can_pay_creature_action_mana_cost(afanc, "change stance"):
+		return 0
+	var payoff := 0
+	var removes_enemy := false
+	for target in _get_board_creatures(opponent):
+		if not CardStrategy.visible(self, target) or not afanc._can_poison_target(target, game_manager):
+			continue
+		if _afanc_poison_removes_target(afanc, target):
+			payoff += _get_card_economic_value(target)
+			removes_enemy = true
+		else:
+			@warning_ignore("integer_division")
+			payoff += ECON_CARD_VALUE / 3
+	if payoff <= 0 or (not removes_enemy and _stance_casualty_savings(afanc, Card.CreatureMode.AGGRESSIVE) >= 0):
+		return 0
+	var cost := game_manager.get_creature_action_mana_cost(afanc, "change stance")
+	if _get_direct_follower_damage(afanc) >= opponent.followers + opponent.guard \
+			and match_manager.can_attack(afanc) and cost + game_manager.get_creature_action_mana_cost(afanc, "attack") <= bot_player.mana:
+		var attacks := _get_attack_candidates(afanc, match_manager._get_declared_attack_partner(afanc), false, null, 0, null, {}, null, opponent)
+		if not attacks.is_empty() and _project_attack(attacks[0]).get("bot_wins", false):
+			return 0
+	return maxi(0, payoff - _estimate_banked_reveal_value(afanc) - cost * _mana_rate())
+
+func _afanc_poison_removes_target(afanc: Afanc, target: Card) -> bool:
+	return CardStrategy.visible(self, target) \
+		and target.get_unclamped_effective_resilience() <= MalinalxochitlAcolyte.POISON_RES_LOSS \
+		and afanc._can_poison_target(target, game_manager) \
+		and CardStrategy.can_remove_from_board(self, afanc, target, true, false)
 
 func _plan_defensive_stance(danger: int) -> Dictionary:
 	var best := {}
@@ -6123,11 +6164,14 @@ func _plan_call_of_the_crossing(god: HermesPsychopompus, danger: int, attacks: A
 				var new_attacks := _get_attack_candidates(ghost, null, true, null, 0, null, {}, lane)
 				line = _plan_combat(attacks + new_attacks, [], null, cost, lane, mana_budget, [], ghost)
 			var combat_score := int(line.get("score", 0))
+			var lethal := bool(line.get("lethal", false))
 			var brew_first := _brew_enables_spend(int(line.get("mana_required", cost)))
 			var safety_mana := mana_after_summon if brew_first else mini(mana_budget, bot_player.mana) - cost
 			var safety := _follower_safety_gain(danger, {"summon": ghost, "zone": lane, "defensive_summons": defensive}, safety_mana)
 			var score := value + safety + maxi(0, combat_score - baseline_score) + grave_fill
-			var plan := {"score": score, "combat_score": combat_score, "lethal": bool(line.get("lethal", false)),
+			if not lethal:
+				score -= _estimate_projected_summon_casualty_cost(ghost, lane, defensive, line.get("cleared", []), {}, false, safety_mana)
+			var plan := {"score": score, "combat_score": combat_score, "lethal": lethal,
 				"brew_setup": brew_first, "command": {
 				"type": "god_ability", "god_uid": god.uid, "ability": HermesPsychopompus.CALL_OF_THE_CROSSING,
 				"ghost_uid": ghost.uid, "zone_type": lane.zone_type, "zone_index": lane.zone_index,
@@ -7754,7 +7798,7 @@ func _get_combat_candidates(projected_mana: int = -1) -> Array[Dictionary]:
 			candidates.append_array(_get_attack_candidates(attacker, match_manager._get_declared_attack_partner(attacker)))
 	return candidates
 
-func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: bool = false, modified_card: Card = null, speed_delta: int = 0, shifted_form: Card = null, projected_stats: Dictionary = {}, projected_zone: Zone = null, only_target: Card = null) -> Array[Dictionary]:
+func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: bool = false, modified_card: Card = null, speed_delta: int = 0, shifted_form: Card = null, projected_stats: Dictionary = {}, projected_zone: Zone = null, only_target: Variant = null) -> Array[Dictionary]:
 	var candidates: Array[Dictionary] = []
 	var targets: Array = [only_target] if only_target != null else [opponent]
 	if only_target == null:
@@ -7795,6 +7839,9 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 			if not projected_summon and (attacker_form.current_zone == null or not attacker_form.current_zone.is_board_zone() \
 					or target.current_zone == null or not target.current_zone.is_board_zone()):
 				continue
+			if attacker is Afanc and attacker.is_stealth and not attacker.abilities_suppressed_by_effects() \
+					and _afanc_poison_removes_target(attacker, target):
+				continue
 			if not game_manager.can_cards_engage_each_other(attacker_form, target, false):
 				continue
 		var barriers: Array[Card] = []
@@ -7811,6 +7858,8 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 		action.attack_speed_override = attack_speed
 		action.target = target
 		var base := _estimate_projected_attack_economy(action, stats)
+		if _attack_only_loses_own_creatures(base, attacker, partner):
+			continue
 		var replies := {}
 		var interceptors: Array[Card] = []
 		if not attacker_form.prevents_interception():
@@ -7842,6 +7891,20 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 			"mana_cost": game_manager.get_creature_action_mana_cost(attacker, "attack"),
 		})
 	return candidates
+
+func _attack_only_loses_own_creatures(outcome: Dictionary, attacker: Card, partner: Card) -> bool:
+	var casualties: Array = outcome.get("casualties", [])
+	var returning: Array = outcome.get("returning_casualties", [])
+	var loses_attacker := casualties.any(func(card: Card) -> bool:
+		return card in [attacker, partner] and card not in returning and not CardStrategy.expires_after_combat(card)
+	)
+	# Losing an attacker should not earn safety credit merely by taking away a
+	# future combat target. Supported attacks are evaluated with their buffs.
+	return loses_attacker and casualties.all(func(card: Card) -> bool: return card.get_controller() == bot_player) \
+		and int(outcome.get("opponent_followers_lost", 0)) <= 0 and int(outcome.get("bot_followers_gained", 0)) <= 0 \
+		and int(outcome.get("opponent_guard_spent", 0)) <= 0 \
+		and int(outcome.get("reveal_bonus", 0)) <= 0 and int(outcome.get("deck_reward", 0)) <= 0 \
+		and int(outcome.get("heroic_stand_reward", 0)) <= 0 and int(outcome.get("mummu_entropy_value", 0)) <= 0
 
 func _could_hidden_creature_intercept(defender: Card, target) -> bool:
 	if defender == target or defender.is_sleeping or defender.is_paralyzed() or defender.has_status_effect("cannot_intercept"):
@@ -8218,11 +8281,10 @@ func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed:
 	var search_width := CROWDED_COMBAT_SEARCH_WIDTH if crowded else COMBAT_ATTACK_SEARCH_WIDTH
 	var available_mana := (bot_player.mana if projected_mana < 0 else projected_mana) - mana_spent
 	var enslave_targets := _get_projected_violent_delights_targets(available_mana)
-	# The opponent Aphrodite's Violent Delights is standing danger when her
-	# upkeep-funded turn can pay for it: a combat line that kills her unlock
-	# enabler or trades away her kill/enslave pool denies that swing.
-	var standing_enslave_exposure := _opponent_aphrodite_enslave_exposure(removed)
 	var forecast_replies := int(forecast.get("danger", -1)) >= 0
+	# The reply forecast already prices the opponent's Violent Delights.
+	# Use the standalone denial credit for searches without that forecast.
+	var standing_enslave_exposure := 0 if forecast_replies else _opponent_aphrodite_enslave_exposure(removed)
 	var gidim_ensi: Array[Card] = []
 	if forecast_replies:
 		gidim_ensi = _get_board_creatures(opponent).filter(func(card: Card) -> bool:
@@ -8289,12 +8351,12 @@ func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed:
 				if depth == 0 and not extended["terminal"] and not enslave_targets.is_empty() \
 						and int(extended["mana"]) >= AphroditeAreia.ACTIVATION_COST:
 					capture = _score_violent_delights_attack(attack, enslave_targets, removed, occupied_zone)
-				# Compare the capture with continuing combat from this same attack.
-				var loss_set: Array = extended["removed"]
-				if not denial_cache.has(loss_set):
-					denial_cache[loss_set] = _opponent_aphrodite_denial_gain(loss_set, standing_enslave_exposure)
-				var denial := int(denial_cache[loss_set])
-				var credit := capture + denial
+				var credit := capture
+				if standing_enslave_exposure > 0 and not extended["terminal"]:
+					var loss_set: Array = extended["removed"]
+					if not denial_cache.has(loss_set):
+						denial_cache[loss_set] = _opponent_aphrodite_denial_gain(loss_set, standing_enslave_exposure)
+					credit += int(denial_cache[loss_set])
 				if lethal_rank > best_lethal_rank or (lethal_rank == best_lethal_rank and score + credit > best_score):
 					best_score = score + credit
 					best_lethal_rank = lethal_rank
@@ -10118,6 +10180,10 @@ func _get_mode_switch_score(creature: Card, opposing_creatures: Array[Card]) -> 
 		return -1
 	if not game_manager.can_pay_creature_action_mana_cost(creature, "change stance"):
 		return -1
+	if _should_hold_removal_reveal(creature):
+		return -1
+	if creature is Afanc and _get_afanc_defensive_reveal_score(creature) > 0:
+		return -1
 	var borrowed := game_manager.is_temporarily_controlled(creature)
 	var added_casualty_cost := -_stance_casualty_savings(creature, Card.CreatureMode.AGGRESSIVE)
 	# Going aggressive also exposes the creature to a plausible enemy summon
@@ -10741,6 +10807,10 @@ func _get_attack_ready_creatures(projected_mana: int = -1) -> Array[Card]:
 			if game_manager.get_creature_action_mana_cost(card, "attack") > mana:
 				continue
 			if not card.can_take_major_creature_action():
+				continue
+			if _should_hold_removal_reveal(card):
+				continue
+			if card is Afanc and _get_afanc_defensive_reveal_score(card) > 0:
 				continue
 			ready_creatures.append(card)
 	return ready_creatures
@@ -11474,6 +11544,11 @@ func _get_reveal_removal_targets(source: Card) -> Array[Card]:
 		return (source as MasmassuPriest).get_valid_targets(game_manager)
 	return (source as Grindylow).get_valid_targets(game_manager)
 
+func _should_hold_removal_reveal(source: Card) -> bool:
+	return source.is_stealth and (source is Grindylow or source is MasmassuPriest) \
+		and not source.abilities_suppressed_by_effects() \
+		and _choose_combat_reveal_removal(source, _get_reveal_removal_targets(source)) == null
+
 func _choose_combat_reveal_removal(
 	source: Card, targets: Array[Card], action: CardAction = null, excluded: Array = [], this_turn: bool = false
 ) -> Card:
@@ -11484,9 +11559,7 @@ func _choose_combat_reveal_removal(
 	for target in targets:
 		if target == null or target.get_controller() != opponent or target in excluded:
 			continue
-		if CardStrategy.visible(self, target) \
-				and (game_manager.is_immune_to_source(target, source) or game_manager.is_guardian_protected(target, source) \
-				or CardStrategy.destruction_guard(target) or game_manager.has_turn_destruction_ward(opponent)):
+		if not CardStrategy.can_remove_from_board(self, source, target, true):
 			continue
 		var score := CardStrategy.value(self, target) + _reveal_removal_mana_value(source, target)
 		# Solo combat is already committed. Removing its attacker still allows that
@@ -11539,9 +11612,31 @@ func _choose_removal_reveal_target_uid(source: Card, target_uids: Array) -> Stri
 		else:
 			action = null
 	if action == null and game_manager.current_player == bot_player:
-		return _choose_impact_removal_target(source, target_uids)
-	var target := _choose_combat_reveal_removal(source, targets, action, excluded, true)
-	return target.uid if target != null else ""
+		var enemies := targets.filter(func(card: Card) -> bool: return card.get_controller() == opponent)
+		if not enemies.is_empty():
+			var chosen_uid := _choose_impact_removal_target(source, enemies.map(func(card: Card) -> String: return card.uid))
+			if chosen_uid != "":
+				return chosen_uid
+	else:
+		var target := _choose_combat_reveal_removal(source, targets, action, excluded, true)
+		if target != null:
+			return target.uid
+	# A blank answer would make MatchManager pick the first legal creature.
+	# Use an enemy even if combat will already destroy it. If only friendly
+	# targets remain, aim for a protected body or minimize the extra loss.
+	var fallback: Card = null
+	var best_score := -INF
+	for target in targets:
+		var removable := CardStrategy.can_remove_from_board(self, source, target, true)
+		var score := 0
+		if target.get_controller() == opponent:
+			score = 1 + (CardStrategy.value(self, target) if removable and target not in excluded else 0)
+		elif removable and target not in excluded and _get_card_loss_owner(target) == bot_player:
+			score = -_get_card_economic_value(target)
+		if score > best_score or (score == best_score and fallback == source):
+			fallback = target
+			best_score = score
+	return fallback.uid if fallback != null else ""
 
 func _choose_impact_removal_target(source: Card, target_uids: Array, demon: Card = null) -> String:
 	if source == null:

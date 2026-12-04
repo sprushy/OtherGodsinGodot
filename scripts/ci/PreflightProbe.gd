@@ -138,6 +138,8 @@ func run() -> bool:
 	_check_bot_grindylow_reveal_target(failures)
 	_check_bot_manannan_rearms_grindylow(failures)
 	_check_bot_banked_reveal_planning(failures)
+	_check_bot_afanc_defensive_reveal(failures)
+	_check_bot_edimmu_attack_against_enslaved_ghost(failures)
 	_check_bot_opponent_turn_lookahead(failures)
 	_check_bot_counterattack_lookahead(failures)
 	_check_bot_equipment_forecast(failures)
@@ -160,6 +162,7 @@ func run() -> bool:
 	_check_aphrodite_aspect_shift(failures)
 	_check_skotia_stealth_stone_monkey(failures)
 	_check_bot_violent_delights_upkeep(failures)
+	_check_bot_violent_delights_denial(failures)
 	_check_bot_shift_and_extraction(failures)
 	_check_bot_combat_buff_value(failures)
 	_check_bot_combat_response_trades(failures)
@@ -4140,6 +4143,37 @@ func _check_bot_grindylow_reveal_target(failures: PackedStringArray) -> void:
 	choice = BotCardPromptPolicy.build_command(bot, "masmassu_priest_reveal", prompt)
 	if choice.get("target_uid") != priest.uid:
 		failures.append("Grindylow credited Gallu with a reserve move after it spent its minor action")
+
+	opponent.frontline_zones[1].remove_card(priest)
+	opponent.reserve_zones[2].remove_card(gallu)
+	grindylow.creature_mode = Card.CreatureMode.AGGRESSIVE
+	grindylow.strength = lailoken.get_effective_strength() + 1
+	prompt["target_uids"] = [grindylow.uid, lailoken.uid]
+	choice = BotCardPromptPolicy.build_command(bot, "masmassu_priest_reveal", prompt)
+	if choice.get("target_uid") != lailoken.uid:
+		failures.append("Grindylow left a mandatory target blank when its only enemy was already a combat casualty")
+
+	manager.pending_combat_reveal_linger_action = null
+	game.current_player = player
+	game.other_player = opponent
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = 10
+	grindylow.creature_mode = Card.CreatureMode.DEFENSIVE
+	grindylow.is_stealth = true
+	grindylow.is_face_down = true
+	if grindylow not in bot._get_attack_ready_creatures():
+		failures.append("Bot held Grindylow in Stealth despite having an enemy creature to drown")
+	opponent.frontline_zones[0].remove_card(lailoken)
+	if grindylow in bot._get_attack_ready_creatures() or bot._get_mode_switch_score(grindylow, []) >= 0:
+		failures.append("Bot volunteered to reveal Grindylow with only friendly targets")
+
+	var expendable := CreatureCard.new()
+	expendable.card_owner = player
+	player.reserve_zones[0].add_card(expendable)
+	prompt["target_uids"] = [grindylow.uid, expendable.uid]
+	choice = BotCardPromptPolicy.build_command(bot, "masmassu_priest_reveal", prompt)
+	if choice.get("target_uid") != expendable.uid:
+		failures.append("Grindylow failed to choose the least costly friendly creature on a forced reveal")
 	bot.detach()
 
 
@@ -4244,6 +4278,104 @@ func _check_bot_banked_reveal_planning(failures: PackedStringArray) -> void:
 	opponent.frontline_zones[0].add_card(enemy_lailoken)
 	if BotCardStrategyScript.shroud_gain(bot, shroud) != 0:
 		failures.append("Bot gave Shroud asymmetric credit for equivalent Magic Drain payoffs")
+	bot.detach()
+
+
+func _check_bot_afanc_defensive_reveal(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 10
+	game._upkeep_resolved_turn = game.turn_number
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+
+	var afanc := Afanc.new()
+	afanc.card_owner = player
+	afanc.creature_mode = Card.CreatureMode.DEFENSIVE
+	afanc.is_stealth = true
+	afanc.is_face_down = true
+	player.frontline_zones[0].add_card(afanc)
+	var priest := MasmassuPriest.new()
+	priest.card_owner = opponent
+	opponent.frontline_zones[0].add_card(priest)
+	var gallu := Gallu.new()
+	gallu.card_owner = opponent
+	gallu.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[1].add_card(gallu)
+	var attacks := bot._get_combat_candidates()
+	if attacks.any(func(attack: Dictionary) -> bool: return attack["attacker"] == afanc):
+		failures.append("Bot planned an Aggressive attack before Afanc's Poison could resolve safely")
+	if not bot._get_attack_candidates(afanc, null, false, null, 0, null, {}, null, priest).is_empty():
+		failures.append("Bot kept an attack against the Priest that Afanc's Reveal immediately kills")
+	var plan := bot._plan_stance_setup(attacks, {}, 0, player.mana)
+	var command: Dictionary = plan.get("command", {})
+	if command.get("card_uid") != afanc.uid or command.get("mode") != Card.CreatureMode.DEFENSIVE:
+		failures.append("Bot missed Afanc's Defensive reveal against the Priest and Gallu")
+	elif not bot._submit_strategy_plan(plan):
+		failures.append("Bot could not submit Afanc's Defensive reveal")
+	else:
+		for _step in range(8):
+			manager.advance_priority()
+		if afanc.is_stealth or afanc.creature_mode != Card.CreatureMode.DEFENSIVE \
+				or priest.current_zone != opponent.graveyard_zone or not gallu.has_status_effect("poison"):
+			failures.append("Afanc's Defensive reveal did not resolve Toxic Emergence")
+	bot.detach()
+
+
+func _check_bot_edimmu_attack_against_enslaved_ghost(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 12
+	game._upkeep_resolved_turn = game.turn_number
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+
+	var edimmu := Edimmu.new()
+	edimmu.card_owner = player
+	edimmu.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[0].add_card(edimmu)
+	var aphrodite := AphroditeAreia.new()
+	aphrodite.card_owner = opponent
+	opponent.god_zone.add_card(aphrodite)
+	var ghost := TheChainedGhostOfAthens.new()
+	ghost.card_owner = player
+	ghost.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[1].add_card(ghost)
+	if not game.enslave_creature(ghost, opponent, aphrodite):
+		failures.append("Fixture could not enslave the Chained Ghost with Aphrodite")
+	var losing_attacks := bot._get_attack_candidates(edimmu, null, false, null, 0, null, {}, null, ghost)
+	if not losing_attacks.is_empty():
+		failures.append("Bot planned to lose Edimmu and four Followers into the enslaved Chained Ghost")
+	var winning_attacks := bot._get_attack_candidates(edimmu, null, false, null, 0, null, {edimmu: Vector3i(5, 0, 0)}, null, ghost)
+	if winning_attacks.is_empty() or ghost not in winning_attacks[0]["base"]["casualties"]:
+		failures.append("Bot skipped a buffed Edimmu attack that could kill the enslaved Chained Ghost")
+
+	var crossing := HermesPsychopompus.new()
+	crossing.card_owner = player
+	player.god_zone.add_card(crossing)
+	player.mana = 5
+	var discard := CreatureCard.new()
+	discard.card_owner = player
+	player.hand_zone.add_card(discard)
+	player.move_card(edimmu, player.deck_zone)
+	var danger := bot._forecast_incoming_follower_loss()
+	if not bot._plan_call_of_the_crossing(crossing, danger, [], {}, player.mana).is_empty():
+		failures.append("Bot paid for Edimmu when the enslaved Chained Ghost could immediately kill it")
+	player.move_card(ghost, player.graveyard_zone)
+	danger = bot._forecast_incoming_follower_loss()
+	var safe_summon := bot._plan_call_of_the_crossing(crossing, danger, [], {}, player.mana)
+	if safe_summon.get("command", {}).get("ghost_uid") != edimmu.uid:
+		failures.append("Bot skipped a profitable Edimmu summon after the Chained Ghost left play")
 	bot.detach()
 
 
@@ -6040,6 +6172,57 @@ func _check_bot_violent_delights_upkeep(failures: PackedStringArray) -> void:
 		manager.advance_priority()
 	if captive.get_controller() != player or not captive.is_enslaved() or player.mana != 0:
 		failures.append("Violent Delights did not capture the chosen creature for its mana cost")
+
+func _check_bot_violent_delights_denial(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 3
+	game._upkeep_resolved_turn = game.turn_number
+	opponent.mana = AphroditeAreia.ACTIVATION_COST
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+
+	var aphrodite := AphroditeAreia.new()
+	aphrodite.card_owner = opponent
+	opponent.god_zone.add_card(aphrodite)
+	var attacker := CreatureCard.new()
+	attacker.card_owner = player
+	attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+	attacker.strength = 140
+	player.frontline_zones[0].add_card(attacker)
+	var vulnerable := CreatureCard.new()
+	vulnerable.card_owner = player
+	vulnerable.creature_mode = Card.CreatureMode.AGGRESSIVE
+	vulnerable.strength = 100
+	player.frontline_zones[1].add_card(vulnerable)
+	var enabler := CreatureCard.new()
+	enabler.card_owner = opponent
+	enabler.creature_mode = Card.CreatureMode.DEFENSIVE
+	enabler.strength = 120
+	enabler.resilience = 10
+	opponent.frontline_zones[0].add_card(enabler)
+
+	var attacks := bot._get_attack_candidates(attacker, null, false, null, 0, null, {}, null, enabler)
+	var exposure := bot._opponent_aphrodite_enslave_exposure()
+	var denial := bot._opponent_aphrodite_denial_gain([enabler], exposure)
+	if attacks.is_empty() or denial <= 0 or bot._opponent_aphrodite_enslave_exposure([enabler]) != 0:
+		failures.append("Fixture did not produce an attack that removes the Violent Delights enabler")
+	else:
+		var combat_score := bot._score_attack_economy(attacks[0]["base"]) - int(attacks[0]["mana_cost"]) * bot._mana_rate()
+		var danger := bot._forecast_incoming_follower_loss()
+		var safety := bot._follower_safety_gain(danger, {"removed": [enabler], "committed_attackers": [attacker]}, player.mana)
+		var reply_plan := bot._plan_combat(attacks, [], null, 0, null, player.mana, [], null, {"danger": danger})
+		if int(reply_plan.get("score", 0)) != combat_score + safety:
+			failures.append("Combat counted standalone Violent Delights denial on top of reply safety")
+		if int(bot._plan_combat(attacks).get("score", 0)) != combat_score + denial:
+			failures.append("Combat without a reply forecast missed the Violent Delights denial credit")
+	bot.detach()
+
 
 func _check_bot_shift_and_extraction(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
