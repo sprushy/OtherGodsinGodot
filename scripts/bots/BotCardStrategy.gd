@@ -1178,7 +1178,7 @@ static func target_score(bot, card: Card, target: Card, action: CardAction = nul
 			return steal
 		"ConjureEidolon":
 			var spell := card as ConjureEidolon
-			if not own or not spell.is_valid_target(target, bot.game_manager) or spell.get_open_summon_zone() == null:
+			if not visible(bot, target) or not spell.is_valid_target(target, bot.game_manager) or spell.get_open_summon_zone() == null:
 				return BAD
 			return value(bot, spell.create_eidolon(target))
 		"Absence":

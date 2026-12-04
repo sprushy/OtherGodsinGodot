@@ -1859,6 +1859,9 @@ func get_max_minor_creature_actions_before_major() -> int:
 func can_take_minor_creature_action_after_major() -> bool:
 	return false
 
+func is_in_attacking_stance() -> bool:
+	return creature_mode == CreatureMode.AGGRESSIVE and not is_face_down and not is_stealth
+
 func can_take_major_creature_action() -> bool:
 	return not creature_major_action_used
 

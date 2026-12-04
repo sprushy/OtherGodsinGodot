@@ -235,7 +235,7 @@ Some cards grant extra actions or use special action rules. The card text wins w
 
 ## 13. Learn The Three Creature Stances
 
-Aggressive is the attacking stance. A Frontline Creature usually must be Aggressive to declare an attack. Aggressive Frontline Creatures can also intercept attacks aimed at Followers.
+Aggressive is the attacking stance. A Frontline Creature must be face-up and Aggressive to declare an attack. Aggressive Frontline Creatures can also intercept attacks aimed at Followers.
 
 Defensive is the blocking stance. Defensive Creatures use RES when attacked, and a face-up Defensive Creature can intercept regardless of Speed.
 
@@ -287,7 +287,7 @@ To attack:
 4. The opponent may respond or intercept if able.
 5. The attack resolves if it is not stopped.
 
-An attacker must be a Creature you control, in your Frontline, in Aggressive stance, able to spend a Major Action, not Sleeping, not blocked by a cannot-attack status, and not summoned after the first resolved attack of the turn. The game also blocks all attacks on turn 1.
+An attacker must be a face-up Creature you control, in your Frontline, in Aggressive stance, able to spend a Major Action, not Sleeping, not blocked by a cannot-attack status, and not summoned after the first resolved attack of the turn. A Stealthed Creature must switch to Aggressive before attacking. Dragging it onto a target changes its stance first, then declares the attack if it is still legal. The game also blocks all attacks on turn 1.
 
 Legal targets usually include:
 

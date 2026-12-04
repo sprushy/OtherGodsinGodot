@@ -4332,8 +4332,11 @@ func _check_bot_grindylow_reveal_target(failures: PackedStringArray) -> void:
 	grindylow.creature_mode = Card.CreatureMode.DEFENSIVE
 	grindylow.is_stealth = true
 	grindylow.is_face_down = true
-	if grindylow not in bot._get_attack_ready_creatures():
-		failures.append("Bot held Grindylow in Stealth despite having an enemy creature to drown")
+	var reveal_plan := bot._plan_stance_setup([], {}, 0, player.mana)
+	var reveal_command: Dictionary = reveal_plan.get("command", {})
+	if grindylow in bot._get_attack_ready_creatures() or reveal_command.get("type") != "change_mode" \
+			or reveal_command.get("card_uid") != grindylow.uid:
+		failures.append("Bot did not plan a separate stance change to reveal Grindylow with an enemy creature to drown")
 	opponent.frontline_zones[0].remove_card(lailoken)
 	if grindylow in bot._get_attack_ready_creatures() or bot._get_mode_switch_score(grindylow, []) >= 0:
 		failures.append("Bot volunteered to reveal Grindylow with only friendly targets")
@@ -5115,7 +5118,7 @@ func _check_bot_conjure_eidolon(failures: PackedStringArray) -> void:
 	game.turn_number = 3
 	game._upkeep_resolved_turn = game.turn_number
 	player.mana = 3
-	opponent.followers = 20
+	opponent.followers = 24
 	var manager := _new_fixture_match(game)
 	var bot := _new_fixture_bot()
 	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
@@ -5128,28 +5131,47 @@ func _check_bot_conjure_eidolon(failures: PackedStringArray) -> void:
 	weak.creature_major_action_used = true
 	player.reserve_zones[0].add_card(weak)
 	weak.add_buff("Fixture buff", 30, 0, 0)
-	var strong := CreatureCard.new()
-	strong.card_owner = player
-	strong.card_name = "Fixture Warrior"
-	strong.card_types = ["Warrior"]
-	strong.strength = 21
-	strong.creature_major_action_used = true
-	player.reserve_zones[1].add_card(strong)
 	var spirit := CreatureCard.new()
 	spirit.card_owner = player
+	spirit.card_name = "Fixture Spirit"
 	spirit.card_types = ["Spirit"]
-	spirit.strength = 40
+	spirit.strength = 21
 	spirit.creature_major_action_used = true
-	player.reserve_zones[2].add_card(spirit)
+	player.reserve_zones[1].add_card(spirit)
+	var enemy_spirit := CreatureCard.new()
+	enemy_spirit.card_owner = opponent
+	enemy_spirit.card_name = "Enemy Spirit"
+	enemy_spirit.card_types = ["Spirit"]
+	enemy_spirit.strength = 25
+	enemy_spirit.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.reserve_zones[0].add_card(enemy_spirit)
+	var hidden_enemy := CreatureCard.new()
+	hidden_enemy.card_owner = opponent
+	hidden_enemy.card_name = "Hidden Enemy"
+	hidden_enemy.strength = 50
+	hidden_enemy.is_stealth = true
+	hidden_enemy.is_face_down = true
+	hidden_enemy.creature_mode = Card.CreatureMode.DEFENSIVE
+	opponent.reserve_zones[1].add_card(hidden_enemy)
+	if not spell.is_valid_target(spirit, game) or not spell.is_valid_target(enemy_spirit, game):
+		failures.append("Conjure Eidolon did not allow friendly Spirit or enemy creature targets")
+	elif BotCardStrategyScript.target_score(bot, spell, enemy_spirit) <= 0 \
+			or BotCardStrategyScript.target_score(bot, spell, hidden_enemy) != BotCardStrategyScript.BAD:
+		failures.append("Bot card strategy mishandled Conjure Eidolon enemy target visibility")
+	elif bot._get_best_strategy_action([], {}).get("command", {}).get("target_uid") == hidden_enemy.uid:
+		failures.append("Bot peeked at a hidden enemy Stealth creature when planning Conjure Eidolon")
+	opponent.reserve_zones[1].remove_card(hidden_enemy)
 	var plan := bot._get_best_strategy_action([], {})
-	if not plan.get("lethal", false) or plan.get("command", {}).get("target_uid") != strong.uid:
-		failures.append("Bot did not choose the legal Eidolon copy with a lethal printed stat line")
+	if not plan.get("lethal", false) or plan.get("command", {}).get("target_uid") != enemy_spirit.uid:
+		failures.append("Bot did not choose the legal visible Eidolon copy with a lethal printed stat line")
 	elif bot._take_main_phase_action():
 		for _step in range(8):
 			manager.advance_priority()
 		var eidolon: Card = player.frontline_zones[0].cards.front() if not player.frontline_zones[0].cards.is_empty() else null
-		if eidolon == null or eidolon.card_name != strong.card_name + " Eidolon" or not eidolon.is_silenced():
+		if eidolon == null or eidolon.card_name != enemy_spirit.card_name + " Eidolon" or not eidolon.is_silenced():
 			failures.append("Bot did not resolve the planned Eidolon cast")
+		elif eidolon.card_types.count("Spirit") != 1:
+			failures.append("Eidolon duplicated the Spirit subtype on a Spirit source")
 		else:
 			opponent.followers = 100
 			var attack := CardAction.new()
@@ -5162,7 +5184,7 @@ func _check_bot_conjure_eidolon(failures: PackedStringArray) -> void:
 			if bot._take_main_phase_action():
 				for _step in range(8):
 					manager.advance_priority()
-			if opponent.followers != 100 - strong.strength or eidolon.current_zone != null:
+			if opponent.followers != 100 - enemy_spirit.strength or eidolon.current_zone != null:
 				failures.append("Bot did not follow through with the Eidolon's direct attack")
 	else:
 		failures.append("Bot did not cast Conjure Eidolon before combat")
@@ -6006,13 +6028,36 @@ func _check_aphrodite_aspect_shift(failures: PackedStringArray) -> void:
 	victim.resilience = 1
 	victim.creature_mode = Card.CreatureMode.DEFENSIVE
 	opponent.frontline_zones[1].add_card(victim)
+	if manager.can_attack(attacker) or manager.request_attack(attacker, victim) \
+			or not manager.can_attack_after_stance_change(attacker) or attacker in bot._get_attack_ready_creatures():
+		failures.append("A creature in Stealth was eligible to declare an attack")
 	game.creature_attack(attacker, victim)
-	# Attacking from stealth is the sequential line: the switch to Aggressive
-	# stance is a Minor Action that reveals the creature before combat, so the
-	# veil never conceals an attacker — only hidden defenders stay concealed.
-	if attacker.is_stealth or attacker.is_face_down or attacker.creature_mode != Card.CreatureMode.AGGRESSIVE \
-			or victim.current_zone != opponent.graveyard_zone:
-		failures.append("A stealth attack did not reveal through the Aggressive stance switch before combat")
+	if not attacker.is_stealth or not attacker.is_face_down or attacker.creature_mode != Card.CreatureMode.DEFENSIVE \
+			or attacker.creature_minor_actions_used != 0 or attacker.creature_major_action_used \
+			or victim.current_zone != opponent.frontline_zones[1]:
+		failures.append("An attack request from Stealth changed combat or spent actions")
+	var sender := {"player_index": 0}
+	if not manager.process_command({"type": "change_mode", "card_uid": attacker.uid, "mode": Card.CreatureMode.AGGRESSIVE}, sender) \
+			or not manager.can_attack(attacker):
+		failures.append("A creature could not declare an attack after separately switching from Stealth to Aggressive")
+	game.creature_attack(attacker, victim)
+	if attacker.is_stealth or attacker.is_face_down or attacker.creature_minor_actions_used != 1 \
+			or not attacker.creature_major_action_used or victim.current_zone != opponent.graveyard_zone:
+		failures.append("A face-up Aggressive creature did not complete its attack")
+	var gidim := GidimEnsi.new()
+	gidim.card_owner = player
+	gidim.is_stealth = true
+	gidim.is_face_down = true
+	gidim.creature_mode = Card.CreatureMode.DEFENSIVE
+	player.frontline_zones[1].add_card(gidim)
+	var followers_before := opponent.followers
+	var gidim_attack := {"type": "request_attack", "attacker_uid": gidim.uid, "target_id": "1"}
+	if manager.process_command(gidim_attack, sender) \
+			or not manager.process_command({"type": "change_mode", "card_uid": gidim.uid, "mode": Card.CreatureMode.AGGRESSIVE}, sender) \
+			or not gidim.has_status_effect("cannot_attack") or manager.process_command(gidim_attack, sender) \
+			or gidim.creature_minor_actions_used != 1 or gidim.creature_major_action_used or opponent.followers != followers_before:
+		failures.append("Gidim Ensi got an attack out of Stealth or after revealing its attack restriction")
+	player.frontline_zones[1].remove_card(gidim)
 	player.followers = 100
 	GameState.apply_to_manager(GameState.serialize(game), game)
 	danger = bot._forecast_incoming_follower_loss()

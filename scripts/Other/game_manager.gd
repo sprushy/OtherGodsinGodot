@@ -2374,12 +2374,8 @@ func creature_attack(attacker: Card, target) -> void:
 		note_player_feedback(attacker.card_name + " cannot attack from the reserve row; move it to the frontline first.")
 		return
 
-	var attacker_was_stealth := attacker.is_stealth
-	if attacker.creature_mode == Card.CreatureMode.DEFENSIVE and not attacker_was_stealth:
-		note_player_feedback(attacker.card_name + " cannot attack while in defensive stance.")
-		return
-	if attacker.is_face_down and not attacker_was_stealth:
-		note_player_feedback(attacker.card_name + " cannot attack while face down.")
+	if not attacker.is_in_attacking_stance():
+		note_player_feedback(attacker.card_name + " must be face-up and Aggressive to attack.")
 		return
 	if not can_pay_creature_action_mana_cost(attacker, "attack"):
 		note_player_feedback(attacker.card_name + " cannot attack because its controller cannot pay the action cost.")
@@ -2387,13 +2383,6 @@ func creature_attack(attacker: Card, target) -> void:
 	if not pay_creature_action_mana_cost(attacker, "attack"):
 		return
 
-	# Attacking from stealth is the sequential line: the switch to Aggressive
-	# stance is a Minor Action (and reveals the creature, firing its Reveal
-	# triggers), then the attack itself spends the Major Action. The veil's
-	# combat concealment never applies because the reveal happens outside combat.
-	if attacker.is_stealth and not creature_change_mode(attacker, Card.CreatureMode.AGGRESSIVE):
-		note_player_feedback(attacker.card_name + " cannot switch to Aggressive stance to attack right now.")
-		return
 	var united_front_partner: Card = null
 	if attacker.has_method("get_united_front_partner_for_attack"):
 		united_front_partner = attacker.get_united_front_partner_for_attack(self)
@@ -3492,8 +3481,7 @@ func _can_continue_declared_attack(attacker: Card) -> bool:
 		and attacker.card_type == Card.CardType.CREATURE \
 		and attacker.current_zone != null \
 		and attacker.current_zone.zone_type == Zone.ZoneType.FRONTLINE \
-		and attacker.creature_mode == Card.CreatureMode.AGGRESSIVE \
-		and (not attacker.is_face_down or attacker.is_stealth)
+		and attacker.is_in_attacking_stance()
 func add_to_stack(action: CardAction) -> void:
 	action_stack.append(action)
 

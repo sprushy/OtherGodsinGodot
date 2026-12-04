@@ -7565,7 +7565,7 @@ func _can_attack_preview_attacker_declare(attacker: Card) -> bool:
 		return false
 	if match_manager.can_attack(attacker):
 		return true
-	return _bdrag_active and attacker == _bdrag_card and _can_auto_switch_defensive_drag_attacker(attacker)
+	return _bdrag_active and attacker == _bdrag_card and _can_auto_switch_drag_attacker(attacker)
 
 func _can_attack_preview_target(attacker: Card, attack_target) -> bool:
 	if game_manager == null or attacker == null or attack_target == null:
@@ -10671,7 +10671,7 @@ func _can_board_drag_attack_followers(target_player: Player) -> bool:
 		return false
 	if _bdrag_card.get_controller() != game_manager.current_player:
 		return false
-	if not match_manager.can_attack(_bdrag_card) and not _can_auto_switch_defensive_drag_attacker(_bdrag_card):
+	if not match_manager.can_attack(_bdrag_card) and not _can_auto_switch_drag_attacker(_bdrag_card):
 		return false
 	var allied_attackers: Array = []
 	var united_front_partner := _get_declared_attack_partner(_bdrag_card)
@@ -10693,7 +10693,7 @@ func _can_board_drag_attack_target(attack_target) -> bool:
 		return false
 	if not _is_direct_attack_target_card(target_card):
 		return false
-	if not match_manager.can_attack(_bdrag_card) and not _can_auto_switch_defensive_drag_attacker(_bdrag_card):
+	if not match_manager.can_attack(_bdrag_card) and not _can_auto_switch_drag_attacker(_bdrag_card):
 		return false
 	return game_manager.can_cards_engage_each_other(_bdrag_card, target_card)
 
@@ -24053,7 +24053,7 @@ func _execute_board_drag_drop(card: Card, from_zone: Zone, target_zone: Zone, dr
 		_set_action_label_text("That target can no longer be attacked.")
 		return
 	if not match_manager.can_attack(card):
-		if _try_auto_switch_defensive_drag_attack(card, drag_attack_target):
+		if _try_auto_switch_drag_attack(card, drag_attack_target):
 			return
 		_set_action_label_text(match_manager.get_attack_invalid_reason(card))
 		return
@@ -24156,7 +24156,7 @@ func _is_pending_board_drag_attack_waiting_for_network_reveal(attacker: Card) ->
 		return false
 	if not _is_networked_client or attacker == null:
 		return false
-	if attacker.creature_mode == Card.CreatureMode.AGGRESSIVE and not attacker.is_stealth:
+	if attacker.is_in_attacking_stance():
 		return false
 	var queued_msec := int(_pending_board_drag_attack_after_reveal.get("queued_msec", Time.get_ticks_msec()))
 	return Time.get_ticks_msec() - queued_msec < 3000
@@ -24268,35 +24268,11 @@ func _sync_pending_board_drag_attack_after_reveal() -> void:
 		_set_action_label_text("Could not submit that attack.")
 		update_ui()
 
-func _can_auto_switch_defensive_drag_attacker(card: Card) -> bool:
-	if card == null or game_manager == null or match_manager == null or game_input == null:
-		return false
-	if card.card_type != Card.CardType.CREATURE:
-		return false
-	if card.creature_mode != Card.CreatureMode.DEFENSIVE or card.is_stealth:
-		return false
-	if card.get_controller() != game_manager.current_player:
-		return false
-	if not card.can_take_major_creature_action() or not card.can_take_minor_creature_action_spending_minor():
-		return false
-	if not _creature_can_change_stance(card):
-		return false
-	if game_manager.has_method("can_pay_creature_action_mana_cost") \
-			and not game_manager.can_pay_creature_action_mana_cost(card, "change stance"):
-		return false
-	var original_mode: Card.CreatureMode = card.creature_mode
-	# The stance flip below is a legality probe restored before returning.
-	# Suppress its visual-state notifications so drag-move evaluations do not
-	# schedule zone UI rebuilds against the drag system's own node churn.
-	card.set_visual_state_notifications_suppressed(true)
-	card.creature_mode = Card.CreatureMode.AGGRESSIVE
-	var can_attack_after_switch := match_manager.can_attack(card)
-	card.creature_mode = original_mode
-	card.set_visual_state_notifications_suppressed(false)
-	return can_attack_after_switch
+func _can_auto_switch_drag_attacker(card: Card) -> bool:
+	return match_manager != null and game_input != null and match_manager.can_attack_after_stance_change(card)
 
-func _try_auto_switch_defensive_drag_attack(card: Card, attack_target) -> bool:
-	if not _can_auto_switch_defensive_drag_attacker(card):
+func _try_auto_switch_drag_attack(card: Card, attack_target) -> bool:
+	if not _can_auto_switch_drag_attacker(card):
 		return false
 	if attack_target is Card:
 		var target_card := attack_target as Card
@@ -24324,8 +24300,7 @@ func _try_auto_switch_defensive_drag_attack(card: Card, attack_target) -> bool:
 		_set_action_label_text(card.card_name + " could not switch stance right now.")
 		update_ui()
 		return true
-	var action_label_text := card.card_name + " revealed and prepares to attack." if was_stealth else card.card_name + " switched stance and prepares to attack."
-	_set_action_label_text(action_label_text)
+	_set_action_label_text(card.card_name + (" is revealing for the attack." if was_stealth else " is switching stance for the attack."))
 	update_ui()
 	_sync_pending_board_drag_attack_after_reveal()
 	return true
@@ -24775,8 +24750,7 @@ func _can_continue_declared_attack(attacker: Card) -> bool:
 		and attacker.card_type == Card.CardType.CREATURE \
 		and attacker.current_zone != null \
 		and attacker.current_zone.zone_type == Zone.ZoneType.FRONTLINE \
-		and attacker.creature_mode == Card.CreatureMode.AGGRESSIVE \
-		and (not attacker.is_face_down or attacker.is_stealth)
+		and attacker.is_in_attacking_stance()
 func _is_real_network_host() -> bool:
 	return headless_match_host != null \
 		and headless_match_host.should_route_prompts_via_network() \

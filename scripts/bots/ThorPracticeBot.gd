@@ -2666,7 +2666,7 @@ func _plan_necoc_yaotl_completion(
 	return best
 
 func _get_necoc_yaotl_capture_attacks(recruit: Card) -> Array[Dictionary]:
-	if recruit.current_zone.zone_type != Zone.ZoneType.FRONTLINE or not _can_attack_after_priority(recruit) \
+	if recruit.current_zone.zone_type != Zone.ZoneType.FRONTLINE or not _can_attack_after_priority(recruit, true) \
 			or game_manager.attack_restrictions.has(bot_player):
 		return []
 	var stance_cost := 0
@@ -3584,7 +3584,7 @@ func _get_creature_attackers_next_turn(target: Card, removed: Array) -> Array[Ca
 				or (target != null and not game_manager.can_cards_engage_each_other(attacker, target)):
 			continue
 		if attacker.current_zone in opponent.frontline_zones or game_manager.is_temporarily_controlled(attacker):
-			if attacker.creature_mode != Card.CreatureMode.AGGRESSIVE and not attacker.is_stealth:
+			if not attacker.is_in_attacking_stance():
 				# A defensive frontline body flips stance as a minor action and
 				# still keeps its major action for the swing, so it is a real
 				# next-turn attacker whenever the flip fits the budget.
@@ -4633,6 +4633,8 @@ func _plan_conjure_eidolon(spell: ConjureEidolon, attacks: Array[Dictionary], ba
 	var baseline_score := int(baseline.get("score", 0))
 	var refund := _immortal_techniques_refund_gain(spell)
 	for target in spell.get_valid_targets(game_manager):
+		if not CardStrategy.visible(self, target):
+			continue
 		var eidolon := spell.create_eidolon(target)
 		var summon_cost := game_manager.get_creature_summon_mana_cost(bot_player, eidolon, spell, true)
 		var cost := cast_cost + summon_cost
@@ -6136,7 +6138,7 @@ func _plan_stance_setup(attacks: Array[Dictionary], baseline: Dictionary, danger
 				continue
 			var cost := game_manager.get_creature_action_mana_cost(creature, "change stance")
 			var projected := attacks.duplicate()
-			if _can_attack_after_priority(creature):
+			if _can_attack_after_priority(creature, true):
 				var partner := match_manager._get_declared_attack_partner(creature)
 				projected.append_array(_get_attack_candidates(creature, partner, false, null, 0, null, {}, lane))
 			var change := {"stance": creature, "defensive": false}
@@ -6171,7 +6173,9 @@ func _get_afanc_defensive_reveal_score(afanc: Afanc) -> int:
 		return 0
 	var cost := game_manager.get_creature_action_mana_cost(afanc, "change stance")
 	if _get_direct_follower_damage(afanc) >= opponent.followers + opponent.guard \
-			and match_manager.can_attack(afanc) and cost + game_manager.get_creature_action_mana_cost(afanc, "attack") <= bot_player.mana:
+			and afanc.current_zone in bot_player.frontline_zones and _can_attack_after_priority(afanc, true) \
+			and not game_manager.attack_restrictions.has(bot_player) \
+			and cost + game_manager.get_creature_action_mana_cost(afanc, "attack") <= bot_player.mana:
 		var attacks := _get_attack_candidates(afanc, match_manager._get_declared_attack_partner(afanc), false, null, 0, null, {}, null, opponent)
 		if not attacks.is_empty() and _project_attack(attacks[0]).get("bot_wins", false):
 			return 0
@@ -7124,8 +7128,7 @@ func _single_creature_removal_discount(source: Card, removed: Array) -> int:
 	var best := 0
 	for attacker in _get_board_creatures(bot_player):
 		if attacker.get_controller() != bot_player or attacker.current_zone not in bot_player.frontline_zones or attacker.is_petrified() \
-				or (attacker.creature_mode != Card.CreatureMode.AGGRESSIVE and not attacker.is_stealth) \
-				or (attacker.is_face_down and not attacker.is_stealth):
+				or not attacker.is_in_attacking_stance():
 			continue
 		if this_turn and not _can_attack_after_priority(attacker):
 			continue
@@ -7173,15 +7176,17 @@ func _has_clean_removal_attack(attacker: Card, target: Card, summon_zone: Zone =
 		)
 	return false
 
-func _can_attack_after_priority(attacker: Card) -> bool:
-	# MatchManager.can_attack also checks whether priority is still resolving.
-	# A stealth attacker pays the sequential line: the change to Aggressive
-	# stance is a Minor Action before the attack's Major Action.
+func _can_attack_after_priority(attacker: Card, after_stance_change: bool = false) -> bool:
+	# Some plans score a separate stance change before the attack.
+	if not attacker.is_in_attacking_stance():
+		if not after_stance_change or not attacker.can_take_minor_creature_action_spending_minor() \
+				or (attacker.is_face_down and not attacker.is_stealth):
+			return false
+		if attacker is GidimEnsi and not attacker.abilities_suppressed_by_effects():
+			return false
 	return game_manager.turn_number > 1 and attacker.can_take_major_creature_action() \
-		and (not attacker.is_stealth or attacker.can_take_minor_creature_action()) \
 		and not attacker.summoned_after_first_attack_this_turn and not game_manager.is_first_turn_attack_blocked_by_weather(attacker) \
-		and not attacker.is_sleeping and not attacker.is_paralyzed() and not attacker.has_status_effect("cannot_attack") \
-		and (not attacker.is_face_down or attacker.is_stealth)
+		and not attacker.is_sleeping and not attacker.is_paralyzed() and not attacker.has_status_effect("cannot_attack")
 
 func _current_turn_removal_safety(removed: Array) -> int:
 	var before := _forecast_incoming_follower_loss({}, true)
@@ -7503,7 +7508,7 @@ func _forecast_opponent_turn(change: Dictionary, this_turn: bool, recruits: Dict
 	var mana_left := maxi(0, int(change.get("mana_left", bot_player.mana)))
 	for attacker in attackers:
 		var attack_zone := destination if attacker == moved else attacker.current_zone
-		var attacker_aggressive := attacker.creature_mode == Card.CreatureMode.AGGRESSIVE or attacker.is_stealth
+		var attacker_aggressive := attacker.is_in_attacking_stance()
 		# A defensive frontline creature flips stance as a minor action and
 		# keeps its major action for the attack, so it can still threaten the
 		# followers next turn. The flip's mana is charged into the attack cost
@@ -10173,7 +10178,7 @@ func _forecast_stat_combat_gain(recipient: Card, before: Dictionary, after: Dict
 			continue
 		if turn_offset == 0 and _has_committed_attack(attacker):
 			continue
-		if turn_offset > 0 and ((attacker.creature_mode != Card.CreatureMode.AGGRESSIVE and not attacker.is_stealth) \
+		if turn_offset > 0 and (not attacker.is_in_attacking_stance() \
 				or _status_persists_to_next_turn(attacker, "sleep", [], turn_offset) \
 				or _status_persists_to_next_turn(attacker, "cannot_attack", [], turn_offset)):
 			continue
@@ -10284,8 +10289,6 @@ func _score_followers_attack(attacker: Card) -> int:
 	action.target = opponent
 	var score := _score_attack_economy(_estimate_attack_economy(action, null, 0, 0))
 	score += attacker.get_effective_speed() * 25
-	if attacker.is_stealth:
-		score += 400
 	return score
 
 func _get_best_mode_switch_candidate() -> Card:
@@ -10320,6 +10323,8 @@ func _get_mode_switch_score(creature: Card, opposing_creatures: Array[Card]) -> 
 	if creature == null or creature.card_type != Card.CardType.CREATURE:
 		return -1
 	if creature.creature_mode != Card.CreatureMode.DEFENSIVE:
+		return -1
+	if creature is GidimEnsi and not creature.abilities_suppressed_by_effects():
 		return -1
 	if creature.is_sleeping or creature.has_status_effect("cannot_attack") or not creature.can_take_minor_creature_action_spending_minor():
 		return -1
@@ -10943,7 +10948,7 @@ func _get_attack_ready_creatures(projected_mana: int = -1) -> Array[Card]:
 		for card in zone.cards:
 			if card == null or card.card_type != Card.CardType.CREATURE or card.get_controller() != bot_player:
 				continue
-			if card.creature_mode != Card.CreatureMode.AGGRESSIVE and not card.is_stealth:
+			if not card.is_in_attacking_stance():
 				continue
 			if card.is_sleeping or not card.get_status_effect("cannot_attack").is_empty():
 				continue
@@ -10954,10 +10959,6 @@ func _get_attack_ready_creatures(projected_mana: int = -1) -> Array[Card]:
 			if game_manager.get_creature_action_mana_cost(card, "attack") > mana:
 				continue
 			if not card.can_take_major_creature_action():
-				continue
-			if _should_hold_removal_reveal(card):
-				continue
-			if card is Afanc and _get_afanc_defensive_reveal_score(card) > 0:
 				continue
 			ready_creatures.append(card)
 	return ready_creatures
@@ -11524,9 +11525,8 @@ func _estimate_projected_attack_economy(
 					or not (combatant.is_stealth or (combatant == defender and projected_defender_stealth)):
 				continue
 			if combatant.has_veil_of_night() and combatant != defender:
-				# The sequential stealth attack switched this attacker to
-				# Aggressive stance before combat, so it is revealed and its
-				# Reveal trigger fired like any reveal — no concealment credit.
+				# A planned stance change reveals the attacker before combat,
+				# so count its Reveal trigger and drop the concealment credit.
 				if combatant.abilities_suppressed_by_effects():
 					continue
 				result["reveal_bonus"] = int(result.get("reveal_bonus", 0)) \
@@ -11749,18 +11749,16 @@ func _can_make_followup_followers_attack(attacker: Card, removed: Array, this_tu
 		return false
 	if not this_turn:
 		return attacker.current_zone in opponent.frontline_zones \
-			and (attacker.creature_mode == Card.CreatureMode.AGGRESSIVE or attacker.is_stealth) \
+			and attacker.is_in_attacking_stance() \
 			and not attacker.is_sleeping and not attacker.has_status_effect("cannot_attack")
-	if not _can_attack_after_priority(attacker) or attacker.is_petrified() \
+	if not _can_attack_after_priority(attacker, true) or attacker.is_petrified() \
 			or not match_manager.get_player_attack_restriction_reason(opponent).is_empty() \
 			or not game_manager.can_player_lose_followers_now(bot_player):
 		return false
 	if attacker.current_zone in opponent.reserve_zones:
 		return _can_advance_from_reserve(attacker, opponent.mana, removed, true)
 	var cost := game_manager.get_creature_action_mana_cost(attacker, "attack")
-	if attacker.creature_mode != Card.CreatureMode.AGGRESSIVE:
-		if not attacker.can_take_minor_creature_action_spending_minor():
-			return false
+	if not attacker.is_in_attacking_stance():
 		cost += game_manager.get_creature_action_mana_cost(attacker, "change stance")
 	return attacker.current_zone in opponent.frontline_zones and cost <= opponent.mana
 

@@ -3,7 +3,6 @@ import json
 import os
 import plistlib
 import random
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,9 +32,16 @@ class DesktopDeltaTest(unittest.TestCase):
                     executable = root / "Contents/MacOS/Game"
                     executable.parent.mkdir()
                     if sys.platform == "darwin":
-                        shutil.copy2("/usr/bin/true", executable)
+                        subprocess.run(
+                            ["clang", "-x", "c", "-", "-o", str(executable)],
+                            input="int main(void) { return 0; }",
+                            text=True,
+                            check=True,
+                            capture_output=True,
+                        )
                     else:
                         executable.write_bytes(b"fixture executable")
+                    executable.chmod(0o755)
                     (root / "Contents/Info.plist").write_bytes(plistlib.dumps({
                         "CFBundleIdentifier": "com.sprushy.othergods.test", "CFBundleExecutable": "Game",
                         "CFBundlePackageType": "APPL", "CFBundleVersion": str(version),

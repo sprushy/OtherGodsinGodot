@@ -2822,9 +2822,7 @@ func _is_attacker_still_on_frontline(attacker: Card) -> bool:
 		and attacker.current_zone.zone_type == Zone.ZoneType.FRONTLINE
 
 func _can_continue_declared_attack(attacker: Card) -> bool:
-	return _is_attacker_still_on_frontline(attacker) \
-		and attacker.creature_mode == Card.CreatureMode.AGGRESSIVE \
-		and (not attacker.is_face_down or attacker.is_stealth)
+	return _is_attacker_still_on_frontline(attacker) and attacker.is_in_attacking_stance()
 
 func _get_declared_attack_fizzle_reason(attacker: Card, attacking_player: Player) -> String:
 	if attacker == null or not is_instance_valid(attacker):
@@ -4302,7 +4300,17 @@ func _offer_pending_attack_intercept_prompt(possible_interceptors: Array[Card]) 
 # --- Attack Management ---
 
 func can_attack(card: Card) -> bool:
-	if card == null or game_manager == null:
+	return card != null and card.is_in_attacking_stance() and _can_begin_attack(card)
+
+func can_attack_after_stance_change(card: Card) -> bool:
+	# Preview the two commands without applying the stance change or its Reveal effects.
+	return card != null and (card.is_stealth or (not card.is_face_down and card.creature_mode == Card.CreatureMode.DEFENSIVE)) \
+		and _can_begin_attack(card) \
+		and card.can_take_minor_creature_action_spending_minor() \
+		and game_manager.can_pay_creature_action_mana_cost(card, "change stance")
+
+func _can_begin_attack(card: Card) -> bool:
+	if game_manager == null:
 		return false
 	if is_targeting_active() or _has_pending_reveal_target_ui_interaction():
 		return false
@@ -4319,8 +4327,6 @@ func can_attack(card: Card) -> bool:
 		and not card.is_paralyzed()
 		and not card.has_status_effect("cannot_attack")
 		and game_manager.turn_number > 1
-		and (card.creature_mode == Card.CreatureMode.AGGRESSIVE or card.is_stealth)
-		and not (card.is_face_down and not card.is_stealth)
 		and card.current_zone != null
 		and card.current_zone.zone_type == Zone.ZoneType.FRONTLINE
 		and not game_manager.attack_restrictions.has(card.get_controller())
@@ -4371,10 +4377,12 @@ func get_attack_invalid_reason(card: Card) -> String:
 		return "It is not " + card.card_name + "'s controller's turn."
 	if game_manager.turn_number <= 1:
 		return "Cannot attack on the first turn!"
-	if card.creature_mode != Card.CreatureMode.AGGRESSIVE and not card.is_stealth:
-		return card.card_name + " is in defensive stance and cannot attack."
-	if card.is_face_down and not card.is_stealth:
+	if card.is_stealth:
+		return card.card_name + " must switch to Aggressive before attacking."
+	if card.is_face_down:
 		return card.card_name + " is face down and cannot attack."
+	if card.creature_mode != Card.CreatureMode.AGGRESSIVE:
+		return card.card_name + " is in defensive stance and cannot attack."
 	if card.current_zone == null or card.current_zone.zone_type != Zone.ZoneType.FRONTLINE:
 		return card.card_name + " cannot attack from the back row."
 	
@@ -4445,16 +4453,6 @@ func request_attack(attacker, target) -> bool:
 			allied_attackers.append(united_front_partner)
 		if game_manager.is_followers_attack_blocked_by_active_structure(attacker_card, target_obj, allied_attackers):
 			move_failed.emit(attacker_card.card_name + " cannot attack " + target_obj.player_name + "'s followers.")
-			return false
-
-	if attacker_card.is_stealth:
-		# Attacking from stealth is the sequential line: the switch to
-		# Aggressive stance is a Minor Action (and reveals the creature,
-		# firing its Reveal triggers), then the attack spends the Major
-		# Action. The veil's combat concealment never applies because the
-		# reveal happens outside combat.
-		if not game_manager.creature_change_mode(attacker_card, Card.CreatureMode.AGGRESSIVE):
-			move_failed.emit(attacker_card.card_name + " cannot switch stance to attack right now.")
 			return false
 
 	selected_attacker = attacker_card
@@ -5750,7 +5748,7 @@ func _process_command_impl(command: Dictionary) -> bool:
 				move_failed.emit(spell_guardian_reason)
 				return false
 			if spell is ConjureEidolon and not (spell as ConjureEidolon).is_valid_target(spell_target, game_manager):
-				move_failed.emit("Conjure Eidolon requires a non-Spirit creature you control as a legal target.")
+				move_failed.emit("Conjure Eidolon requires a creature on the field as a legal target.")
 				return false
 			var spell_ward_block_reason := game_manager.get_turn_destruction_ward_activation_block_reason(spell, spell_target)
 			if spell_ward_block_reason != "":

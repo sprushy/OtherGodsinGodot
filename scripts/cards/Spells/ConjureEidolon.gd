@@ -11,27 +11,29 @@ func _init() -> void:
 	targets = true
 	artist = "User provided"
 	art_path = "res://images/card_art/spells/conjure_eidolon.png"
-	ability_text = "Summon a token copy of a non-Spirit creature you control. [b]Silence[/b] it and add [b]Spirit[/b] to its types. Destroy it after it participates in combat."
+	ability_text = "Summon a token copy of a creature. [b]Silence[/b] it and add [b]Spirit[/b] to its types. Destroy it after it participates in combat."
 
 func get_valid_targets(game_manager: GameManager) -> Array[Card]:
 	var valid_targets: Array[Card] = []
-	if get_open_summon_zone() == null:
+	if game_manager == null or get_open_summon_zone() == null:
 		return valid_targets
-	for zone in card_owner.frontline_zones + card_owner.reserve_zones:
-		for card in zone.cards:
-			if is_valid_target(card, game_manager):
-				valid_targets.append(card)
+	for player in game_manager.players:
+		if player == null:
+			continue
+		for zone in player.frontline_zones + player.reserve_zones:
+			for card in zone.cards:
+				if is_valid_target(card, game_manager):
+					valid_targets.append(card)
 	return valid_targets
 
 func is_valid_target(target: Card, game_manager: GameManager) -> bool:
 	return target != null \
+		and game_manager != null \
 		and card_owner != null \
 		and target.card_type == Card.CardType.CREATURE \
 		and not target.is_god \
 		and target.current_zone != null \
 		and target.current_zone.is_board_zone() \
-		and target.get_controller() == card_owner \
-		and not target.has_type("Spirit") \
 		and not game_manager.is_immune_to_source(target, self)
 
 func can_be_played(game_manager: GameManager, player: Player) -> bool:
@@ -44,7 +46,7 @@ func get_play_failure_reason(game_manager: GameManager, player: Player) -> Strin
 	if get_open_summon_zone() == null:
 		return card_name + " needs an open zone for the Eidolon."
 	if get_valid_targets(game_manager).is_empty():
-		return card_name + " needs a non-Spirit creature you control."
+		return card_name + " needs a creature on the field."
 	return ""
 
 func resolve(game_manager: GameManager, target = null) -> void:

@@ -106,7 +106,7 @@ func _can_join_united_front(card: Card) -> bool:
 		return false
 	if card.is_sleeping:
 		return false
-	if card.creature_mode != Card.CreatureMode.AGGRESSIVE:
+	if not card.is_in_attacking_stance():
 		return false
 	if not card.can_take_major_creature_action():
 		return false
