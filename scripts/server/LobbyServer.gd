@@ -574,6 +574,15 @@ func _handle_request(peer_id: int, message: Dictionary) -> void:
 				_send_error_to_peer(peer_id, LobbyProtocolScript.OBSERVE_ROOM_AUTH_ERROR)
 				return
 			_observe_room_for_session(str(observe_session.get("session_id", "")), str(payload.get("room_id", "")))
+		LobbyProtocolScript.OBSERVE_BOT_MATCH:
+			var observe_bot_session: Dictionary = _get_session_for_peer(peer_id)
+			if observe_bot_session.is_empty():
+				_send_error_to_peer(peer_id, LobbyProtocolScript.OBSERVE_ROOM_AUTH_ERROR)
+				return
+			_observe_local_bot_match(
+				str(observe_bot_session.get("session_id", "")),
+				str(payload.get("match_id", "")).strip_edges()
+			)
 		LobbyProtocolScript.REQUEST_NEXT:
 			_handle_request_next(peer_id, str(payload["match_id"]).strip_edges())
 		LobbyProtocolScript.LEAVE_ROOM:
@@ -1494,9 +1503,10 @@ func _handle_request_bot_work(peer_id: int, payload: Dictionary = {}) -> void:
 				deck["bot_stars"] = deck["stars"]
 				deck["bot_win_streak"] = int(deck.get("win_streak", 0))
 			var job_id := _generate_id(32)
-			_client_bot_jobs[job_id] = {
+			var host_session_id := str(session.get("session_id", ""))
+			var job := {
 				"account_id": str(session["account_id"]),
-				"session_id": str(session.get("session_id", "")),
+				"session_id": host_session_id,
 				"deck_a": deck_a,
 				"deck_b": deck_b,
 				"expires_unix": int(Time.get_unix_time_from_system()) + 600,
@@ -1504,6 +1514,8 @@ func _handle_request_bot_work(peer_id: int, payload: Dictionary = {}) -> void:
 				"league_match": true,
 				"best_of": best_of,
 			}
+			job.merge(_build_bot_work_spectate_fields(job_id, host_session_id, deck_a, deck_b))
+			_client_bot_jobs[job_id] = job
 			_send_to_peer(peer_id, LobbyProtocolScript.BOT_WORK_ASSIGNMENT, {
 				"job_id": job_id,
 				"decks": [deck_a, deck_b],
@@ -1619,9 +1631,10 @@ func _handle_request_bot_work(peer_id: int, payload: Dictionary = {}) -> void:
 		if not deck.has("bot_name") or str(deck["bot_name"]).is_empty():
 			deck["bot_name"] = str(deck.get("deck_name", ""))
 	var job_id := _generate_id(32)
-	_client_bot_jobs[job_id] = {
+	var host_session_id := str(session.get("session_id", ""))
+	var job := {
 		"account_id": str(session["account_id"]),
-		"session_id": str(session.get("session_id", "")),
+		"session_id": host_session_id,
 		"deck_a": deck_a,
 		"deck_b": deck_b,
 		"best_of": best_of,
@@ -1629,6 +1642,8 @@ func _handle_request_bot_work(peer_id: int, payload: Dictionary = {}) -> void:
 		"status": "assigned",
 		"new_bot_evaluation": new_bots_only,
 	}
+	job.merge(_build_bot_work_spectate_fields(job_id, host_session_id, deck_a, deck_b))
+	_client_bot_jobs[job_id] = job
 	_send_to_peer(peer_id, LobbyProtocolScript.BOT_WORK_ASSIGNMENT, {
 		"job_id": job_id,
 		"decks": [deck_a, deck_b],
@@ -2211,11 +2226,25 @@ func _handle_report_bot_work_started(peer_id: int, payload: Dictionary) -> void:
 		job["started_unix"] = int(Time.get_unix_time_from_system())
 	if str(job.get("session_id", "")).is_empty():
 		job["session_id"] = str(session.get("session_id", ""))
+	if str(job.get("volunteer_session_id", "")).is_empty():
+		job["volunteer_session_id"] = str(session.get("session_id", ""))
 	job["status"] = "running"
 	# Hosts piggyback the match's current turn count on each lease heartbeat so
 	# the live list can show how far each game has progressed.
 	if payload.has("turn_count"):
 		job["turn_count"] = clampi(int(payload.get("turn_count", 0)), 0, 9999)
+	# A volunteer worker advertises whether others can watch it live. The
+	# spectate flags only need to arrive once; later lease refreshes may omit
+	# them without clearing a working advertisement.
+	var spectate_variant = payload.get("spectate", {})
+	if spectate_variant is Dictionary:
+		var spectate_info: Dictionary = spectate_variant
+		if spectate_info.has("spectatable"):
+			job["spectatable"] = bool(spectate_info.get("spectatable", false))
+		if spectate_info.has("via_punch"):
+			job["spectate_via_punch"] = bool(spectate_info.get("via_punch", false))
+		if spectate_info.has("relay_enabled"):
+			job["spectate_relay_enabled"] = bool(spectate_info.get("relay_enabled", false))
 	var heartbeat_unix := int(Time.get_unix_time_from_system())
 	job["heartbeat_unix"] = heartbeat_unix
 	job["expires_unix"] = heartbeat_unix + 90
@@ -2242,6 +2271,7 @@ func _expire_client_bot_jobs() -> void:
 		if not (job.get("tournament_match", {}) as Dictionary).is_empty():
 			_release_tournament_bot_job(job_id, job, "The local host stopped before reporting a result.")
 		else:
+			_cleanup_local_bot_spectate_state(job_id, job)
 			_client_bot_jobs.erase(job_id)
 	_broadcast_bot_match_history()
 
@@ -2262,6 +2292,7 @@ func _cancel_client_bot_jobs_for_session(session_id: String) -> void:
 		if not (job.get("tournament_match", {}) as Dictionary).is_empty():
 			_release_tournament_bot_job(job_id, job, "The local host disconnected.")
 		else:
+			_cleanup_local_bot_spectate_state(job_id, job)
 			_client_bot_jobs.erase(job_id)
 	_broadcast_bot_match_history()
 
@@ -2275,8 +2306,37 @@ func _handle_cancel_bot_work(peer_id: int, payload: Dictionary) -> void:
 	if not (job.get("tournament_match", {}) as Dictionary).is_empty():
 		_release_tournament_bot_job(job_id, job, "The local host canceled the match.")
 	else:
+		_cleanup_local_bot_spectate_state(job_id, job)
 		_client_bot_jobs.erase(job_id)
 	_broadcast_bot_match_history()
+
+## Display identity for one bot deck in a client-hosted worker match. The job's
+## deck submissions already carry the ladder stars, so spectators get the same
+## rank badge they see in the live list.
+func _get_bot_work_deck_identity(deck: Dictionary) -> Dictionary:
+	var stars := int(deck.get("bot_stars", deck.get("stars", 0)))
+	return {
+		"is_bot": true,
+		"player_name": str(deck.get("deck_name", "Bot")),
+		"rank_badge": {"rank_name": str(RankedProgressionScript.summarize_bot_stars(stars)["name"])},
+	}
+
+## Player seats and identities a volunteer worker uses for one job. The worker
+## builds the same BOT_LOCAL ids in MainMenu, so spectators resolve both slots
+## as server bots and see the whole board.
+func _build_bot_work_spectate_fields(job_id: String, host_session_id: String, first: Dictionary, second: Dictionary) -> Dictionary:
+	var first_id := "BOT_LOCAL_A_%s" % job_id
+	var second_id := "BOT_LOCAL_B_%s" % job_id
+	return {
+		"volunteer_session_id": host_session_id,
+		"player_session_ids": [first_id, second_id],
+		"decks_by_session": {first_id: first.duplicate(true), second_id: second.duplicate(true)},
+		"identity_by_session": {
+			first_id: _get_bot_work_deck_identity(first),
+			second_id: _get_bot_work_deck_identity(second),
+		},
+		"is_ranked": true,
+	}
 
 func _get_live_bot_work_matches() -> Array[Dictionary]:
 	var matches: Array[Dictionary] = []
@@ -2301,6 +2361,9 @@ func _get_live_bot_work_matches() -> Array[Dictionary]:
 			"played_unix": int(job.get("started_unix", now_unix)),
 			"status": "live",
 			"turn_count": maxi(0, int(job.get("turn_count", 0))),
+			# True when the host advertised a spectator endpoint (direct, punch,
+			# or relay) so the seek list can offer a Watch action for this match.
+			"spectatable": bool(job.get("spectatable", false)),
 			"players": [
 				{"name": str(first.get("deck_name", "Bot")), "result": "pending", "stars": first_stars,
 					"rank": str(RankedProgressionScript.summarize_bot_stars(first_stars)["name"])},
@@ -2538,6 +2601,7 @@ func _handle_submit_bot_work_result(peer_id: int, payload: Dictionary) -> void:
 			)
 			accepted = bool(result.get("success", false))
 		if accepted:
+			_cleanup_local_bot_spectate_state(job_id, _get_client_hosted_spectate_entry(job_id))
 			_client_bot_jobs.erase(job_id)
 			if not is_evaluation_match:
 				_invalidate_ladder_cache()
@@ -4237,11 +4301,16 @@ func _observe_room_for_session(session_id: String, room_id: String) -> void:
 
 func _get_client_hosted_spectate_entry(match_id: String) -> Dictionary:
 	var job: Dictionary = _client_bot_jobs.get(match_id, {})
-	var tournament_match: Dictionary = job.get("tournament_match", {})
-	if not tournament_match.is_empty():
-		var work: Dictionary = _tournament_bot_work_by_room_id.get(str(tournament_match.get("room_id", "")), {})
-		if str(work.get("job_id", "")) == match_id:
-			return work
+	if not job.is_empty():
+		var tournament_match: Dictionary = job.get("tournament_match", {})
+		if not tournament_match.is_empty():
+			var work: Dictionary = _tournament_bot_work_by_room_id.get(str(tournament_match.get("room_id", "")), {})
+			if str(work.get("job_id", "")) == match_id:
+				return work
+		else:
+			# Ordinary volunteer bot self-play: the job itself carries the
+			# spectate advertisement and approval state.
+			return job
 	return _local_bot_matches_by_id.get(match_id, {})
 
 func _get_spectate_host_session(entry: Dictionary) -> String:

@@ -591,6 +591,10 @@ func rejoin_room(room_id: String) -> void:
 func observe_room(room_id: String) -> void:
 	_send_request(LobbyProtocolScript.OBSERVE_ROOM, {"room_id": room_id.strip_edges().to_upper()})
 
+## Watch a volunteer-hosted bot match (client bot worker) by its job id.
+func observe_bot_match(match_id: String) -> void:
+	_send_request(LobbyProtocolScript.OBSERVE_BOT_MATCH, {"match_id": match_id.strip_edges()})
+
 func request_next(match_id: String) -> void:
 	if is_authenticated():
 		_send_request(LobbyProtocolScript.REQUEST_NEXT, {"match_id": match_id})
@@ -820,12 +824,15 @@ func request_dump_bot_deck_results() -> void:
 	if is_authenticated():
 		_send_request(LobbyProtocolScript.DUMP_BOT_DECK_RESULTS, {})
 
-func report_bot_work_started(job_id: String, turn_count: int = 0) -> void:
+func report_bot_work_started(job_id: String, turn_count: int = 0, spectate: Dictionary = {}) -> void:
 	if is_authenticated():
-		_send_request(LobbyProtocolScript.REPORT_BOT_WORK_STARTED, {
+		var payload := {
 			"job_id": job_id,
 			"turn_count": maxi(0, turn_count),
-		})
+		}
+		if not spectate.is_empty():
+			payload["spectate"] = spectate.duplicate(true)
+		_send_request(LobbyProtocolScript.REPORT_BOT_WORK_STARTED, payload)
 
 func cancel_bot_work(job_id: String) -> void:
 	if is_authenticated():

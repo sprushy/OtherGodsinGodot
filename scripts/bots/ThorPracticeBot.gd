@@ -26,6 +26,7 @@ const CALL_VALKYRIE_LOW_HAND_LIMIT := 2
 const CALL_VALKYRIE_SMALL_UPGRADE_MARGIN := 200
 const CALL_VALKYRIE_LARGE_UPGRADE_MARGIN := 500
 const ECON_CARD_VALUE := 5000
+const INTERCEPT_SCORE_MARGIN := 200
 # Use a common risk for unidentified Stealth creatures regardless of their actual card.
 const UNKNOWN_STEALTH_REVEAL_RISK := 0.30
 const VEIL_CONCEALMENT_VALUE := 1200
@@ -917,7 +918,54 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 			score -= _attack_punish_hold_charge(card, action, score)
 		if score > int(best["score"]):
 			best = {"score": score, "target": target}
+	if card is Hermes:
+		var intercept := _plan_deceptive_speed_intercept(card, action)
+		if int(intercept.get("score", CardStrategy.BAD)) > int(best["score"]):
+			return intercept
 	return best
+
+func _plan_deceptive_speed_intercept(hermes: Hermes, action: CardAction) -> Dictionary:
+	var projection := CardStrategy.combat_projection(self, action)
+	var attack := projection["attack"] as CardAction
+	if attack == null or attack.source_player != opponent or attack.target == null or attack.interceptor != null \
+			or not CardStrategy.combat_visible(self, attack) or match_manager._get_active_attackers(attack).is_empty():
+		return {}
+	var stats: Dictionary = projection["stats"]
+	var attacker := attack.attacker
+	var attack_speed := attacker.get_effective_speed(stats.get(attacker, Vector3i.ZERO).z)
+	var partner := attack.united_front_partner
+	if partner != null:
+		if not CardStrategy.visible(self, partner):
+			return {}
+		attack_speed = mini(attack_speed, partner.get_effective_speed(stats.get(partner, Vector3i.ZERO).z))
+	var baseline := _score_attack_economy(_estimate_projected_attack_economy(attack, stats))
+	var best_target: Card = null
+	var best_score := CardStrategy.BAD
+	for defender in _get_board_creatures(bot_player):
+		var current: Vector3i = stats.get(defender, Vector3i.ZERO)
+		if match_manager._can_intercept(defender, attacker, attack.target, defender, current.z, attack_speed):
+			attack.interceptor = defender
+			baseline = maxi(baseline, _score_attack_economy(_estimate_projected_attack_economy(attack, stats)))
+			attack.interceptor = null
+			continue
+		# The match only reopens interception if it can offer a new creature.
+		if defender.uid in attack.offered_interceptor_uids or not hermes.is_valid_activation_target(defender):
+			continue
+		var boost := CardStrategy.additive_combat_stats(self, hermes, defender)
+		if boost.z == 0 or not match_manager._can_intercept(defender, attacker, attack.target, defender, current.z + boost.z, attack_speed):
+			continue
+		var boosted_stats := stats.duplicate()
+		boosted_stats[defender] = current + boost
+		attack.interceptor = defender
+		var score := _score_attack_economy(_estimate_projected_attack_economy(attack, boosted_stats))
+		attack.interceptor = null
+		if score > best_score:
+			best_target = defender
+			best_score = score
+	if best_target == null:
+		return {}
+	var cost := CardStrategy.mana_penalty(self, Hermes.ACTIVATION_COST)
+	return {"target": best_target, "score": best_score - baseline - cost - INTERCEPT_SCORE_MARGIN}
 
 func _combat_trick_already_defends_attack(action: CardAction, victim: Card) -> bool:
 	if action == null or action != _attack_with_committed_combat_trick \
@@ -7841,12 +7889,7 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 	var structures := game_manager._get_active_structures()
 	var opposing_creatures := _get_board_creatures(opponent)
 	for target in targets:
-		var stun_source: Card = null
 		if target is Card:
-			if target.is_stealth and not CardStrategy.visible(self, target) and target.get_revealed_combat_resilience() < 0:
-				stun_source = _get_combat_stun_source(attacker, target, partner, declared_form)
-				if stun_source == null:
-					continue
 			if not projected_summon and (attacker_form.current_zone == null or not attacker_form.current_zone.is_board_zone() \
 					or target.current_zone == null or not target.current_zone.is_board_zone()):
 				continue
@@ -7868,15 +7911,19 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 		action.united_front_partner = partner
 		action.attack_speed_override = attack_speed
 		action.target = target
+		var stun_source: Card = null
 		var base: Dictionary
-		if stun_source != null:
+		if target is Card and target.is_stealth and not CardStrategy.visible(self, target) \
+				and target.get_revealed_combat_resilience() < 0:
 			var strength := _get_vision_adjusted_strength_vs_defense(attacker_form, stats.get(attacker, Vector3i.ZERO).x) \
 				+ _get_vision_adjusted_strength_vs_defense(partner_form, stats.get(partner, Vector3i.ZERO).x)
-			if CardStrategy.estimate_defensive_kill_chance(strength) < 0.5:
+			if CardStrategy.estimate_defensive_kill_chance(strength) < 0.5 \
+					or game_manager.is_warded_from_combat_destruction(target, declared_form):
 				continue
+			stun_source = _get_combat_stun_source(attacker, target, partner, declared_form)
 			# Price the attempt without assuming that it removes the hidden creature.
 			base = _estimate_raw_attack_economy(null, {})
-			base["unknown_stealth_trade"] = _score_unknown_stealth_trade(attacker, target, strength, true)
+			base["unknown_stealth_trade"] = _score_unknown_stealth_trade(attacker, target, strength, stun_source != null)
 		else:
 			base = _estimate_projected_attack_economy(action, stats, true, -1, false, false, null, declared_form)
 		if _attack_only_loses_own_creatures(base, attacker, partner):
@@ -7885,9 +7932,15 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 		var interceptors: Array[Card] = []
 		if not attacker_form.prevents_interception():
 			for defender in opposing_creatures:
+				var reply_stats := stats
 				if CardStrategy.visible(self, defender):
-					if not match_manager._can_intercept(defender, attacker_form, target, null, 0, attack_speed):
-						continue
+					var current: Vector3i = stats.get(defender, Vector3i.ZERO)
+					if not match_manager._can_intercept(defender, attacker_form, target, defender, current.z, attack_speed):
+						var boost := _opponent_hermes_intercept_bonus(defender, attacker_form, target, attack_speed, current.z)
+						if boost == 0:
+							continue
+						reply_stats = stats.duplicate()
+						reply_stats[defender] = current + Vector3i(0, 0, boost)
 				elif not _could_hidden_creature_intercept(defender, target):
 					continue
 				elif defender.get_revealed_combat_resilience() < 0:
@@ -7895,7 +7948,7 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 					continue
 				interceptors.append(defender)
 				action.interceptor = defender
-				replies[defender] = _estimate_projected_attack_economy(action, stats, true, -1, false, false, null, declared_form)
+				replies[defender] = _estimate_projected_attack_economy(action, reply_stats, true, -1, false, false, null, declared_form)
 		# A prepared response can fire against the original target or the chosen interceptor.
 		action.attacker = attacker_form
 		for defender: Card in [null] + interceptors:
@@ -8683,7 +8736,7 @@ func _is_removed_combat_card(value, removed: Array) -> bool:
 	return false
 
 func _has_projected_attack_reply(candidate: Dictionary, removed: Array) -> bool:
-	return candidate.get("stun_source") != null \
+	return candidate["base"].has("unknown_stealth_trade") \
 		or candidate["replies"].keys().any(func(card: Card) -> bool: return card not in removed)
 
 func _choose_interceptor(data: Dictionary) -> String:
@@ -8708,7 +8761,7 @@ func _choose_interceptor(data: Dictionary) -> String:
 	var best := ""
 	var unblocked := _score_interception(action, ward, ward_cost)
 	var best_survives := bool(unblocked["survives"])
-	var best_score := int(unblocked["score"]) + 200
+	var best_score := int(unblocked["score"]) + INTERCEPT_SCORE_MARGIN
 	for uid in data.get("interceptor_uids", []):
 		action.interceptor = game_manager.get_card_by_uid(str(uid))
 		if action.interceptor == null:
@@ -9585,7 +9638,7 @@ func _get_best_supported_attack(attackers: Array[Card], opposing_creatures: Arra
 				continue
 			if CardStrategy.counterstroke_can_answer(self, defender, attacker, null, true):
 				continue
-			if not match_manager._get_possible_interceptors(attacker, defender).is_empty():
+			if not _get_planned_interceptors(attacker, defender).is_empty():
 				continue
 			if _known_prepared_response_punishes_attack(attacker, defender):
 				continue
@@ -9759,7 +9812,7 @@ func _would_attacker_survive_battle(attacker: Card, target: Card) -> bool:
 func _is_attack_safe_from_interceptors(attacker: Card, target: Card) -> bool:
 	if match_manager == null or _is_blocked_by_revealed_stealth_resilience(attacker, target):
 		return false
-	for interceptor in match_manager._get_possible_interceptors(attacker, target):
+	for interceptor in _get_planned_interceptors(attacker, target):
 		if not CardStrategy.visible(self, interceptor):
 			continue
 		if _is_attack_target_tactically_bad(attacker, interceptor) or not _would_attacker_survive_battle(attacker, interceptor):
@@ -9837,7 +9890,7 @@ func _score_standard_attack_plan(attacker: Card, target: Card) -> int:
 	# refuses attacks a prepared answer punishes; this fallback scorer must
 	# agree with that verdict instead of valuing the declared target as if
 	# the attack must resolve.
-	var has_interceptors := not match_manager._get_possible_interceptors(attacker, target).is_empty()
+	var has_interceptors := not _get_planned_interceptors(attacker, target).is_empty()
 	var projected_score := -1000000
 	for candidate in _get_attack_candidates(attacker, partner):
 		if candidate.get("target", null) != target:
@@ -9900,7 +9953,7 @@ func _plan_scavenge_against_unknown_stealth() -> Dictionary:
 func _get_best_stealth_attack(attackers: Array[Card], opposing_creatures: Array[Card]) -> Dictionary:
 	var best_attacker: Card = null
 	var best_target: Card = null
-	var best_score := -1000000
+	var best_score := 0
 	var attacks: Array[Dictionary] = []
 	for target in opposing_creatures:
 		if target == null or not (target.is_stealth or target.is_face_down) or CardStrategy.visible(self, target) \
@@ -9909,13 +9962,13 @@ func _get_best_stealth_attack(attackers: Array[Card], opposing_creatures: Array[
 		if attacks.is_empty():
 			attacks = _get_combat_candidates()
 		for attacker in attackers:
-			if not _can_attack_creature(attacker, target):
+			if not _can_attack_creature(attacker, target) or game_manager.is_warded_from_combat_destruction(target, attacker):
 				continue
 			if _known_prepared_response_punishes_attack(attacker, target):
 				continue
 			if not _is_attack_safe_from_interceptors(attacker, target):
 				continue
-			var strength := _get_attack_strength_against_defense(attacker)
+			var strength := _get_blind_attack_strength(attacker)
 			var kill_chance := CardStrategy.estimate_defensive_kill_chance(strength)
 			# Only commit when the generic curve says the hit is more likely
 			# than not; a hidden statline must not leak a guaranteed verdict.
@@ -9935,17 +9988,23 @@ func _score_stealth_attack_line(attacker: Card, target: Card, attacks: Array[Dic
 	# Use the public reach curve for the hidden defender. On a kill, the
 	# remaining attackers can exploit the opening, so preserve the value
 	# of leaving a stronger attacker ready to follow through.
-	var strength := _get_attack_strength_against_defense(attacker)
+	var strength := _get_blind_attack_strength(attacker)
 	var kill_chance := CardStrategy.estimate_defensive_kill_chance(strength)
 	var cost := game_manager.get_creature_action_mana_cost(attacker, "attack")
-	var opened := _plan_combat(attacks, [target], attacker, cost)
+	var partner := match_manager._get_declared_attack_partner(attacker)
+	var committed_partner := [partner] if partner != null else []
+	var opened := _plan_combat(attacks, [target], attacker, cost, null, -1, committed_partner)
 	# A failed hit spends the attack even if the target stays on the board.
 	# Keep it from being scored as a second blind attack in this continuation.
 	var other_attacks := attacks.filter(func(candidate: Dictionary) -> bool: return candidate["target"] != target)
-	var held := _plan_combat(other_attacks, [], attacker, cost)
-	var stun := _get_combat_stun_source(attacker, target, match_manager._get_declared_attack_partner(attacker))
+	var held := _plan_combat(other_attacks, [], attacker, cost, null, -1, committed_partner)
+	var stun := _get_combat_stun_source(attacker, target, partner)
 	var trade := _score_unknown_stealth_trade(attacker, target, strength, stun != null, reward)
 	return trade + roundi(lerpf(float(held.get("score", 0)), float(opened.get("score", 0)), kill_chance)) - cost * _mana_rate()
+
+func _get_blind_attack_strength(attacker: Card) -> int:
+	var partner := match_manager._get_declared_attack_partner(attacker)
+	return _get_vision_adjusted_strength_vs_defense(attacker, 0) + _get_vision_adjusted_strength_vs_defense(partner, 0)
 
 func _score_unknown_stealth_trade(attacker: Card, target: Card, strength: int, stuns: bool, reward: int = 0) -> int:
 	var kill_chance := CardStrategy.estimate_defensive_kill_chance(strength)
@@ -10039,7 +10098,7 @@ func _can_attack_followers_safely(attacker: Card) -> bool:
 		return false
 	if game_manager.is_followers_attack_blocked_by_active_structure(attacker, opponent, []):
 		return false
-	return match_manager._get_possible_interceptors(attacker, opponent).is_empty()
+	return _get_planned_interceptors(attacker, opponent).is_empty()
 
 func _has_committed_attack(creature: Card) -> bool:
 	for action in game_manager.action_stack:
@@ -10174,7 +10233,9 @@ func _can_attack_followers_after_modifiers(attacker: Card, stats: Dictionary) ->
 	for interceptor in _get_board_creatures(opponent):
 		if not CardStrategy.visible(self, interceptor):
 			return false
-		if match_manager._can_intercept(interceptor, attacker, opponent, interceptor, stats.get(interceptor, Vector3i.ZERO).z, attack_speed):
+		var speed_delta: int = stats.get(interceptor, Vector3i.ZERO).z
+		if match_manager._can_intercept(interceptor, attacker, opponent, interceptor, speed_delta, attack_speed) \
+				or _opponent_hermes_intercept_bonus(interceptor, attacker, opponent, attack_speed, speed_delta) > 0:
 			return false
 	return true
 
@@ -12350,15 +12411,30 @@ func _opponent_hermes_speed_gain(creature: Card) -> int:
 	if creature.get_controller() != opponent or not creature.is_creature_card() \
 			or creature.is_face_down or creature.is_stealth:
 		return 0
-	var god := _find_opponent_god()
-	if not (god is Hermes) or god.is_muted or not CardStrategy.visible(self, god):
+	var god := _find_opponent_god() as Hermes
+	if god == null or not CardStrategy.visible(self, god) or god.get_controller() != opponent \
+			or not god._meets_deceptive_speed_requirements(game_manager, opponent.mana) \
+			or game_manager._has_pending_stack_action_for_card(god):
 		return 0
-	if god._last_used_turn == game_manager.turn_number or opponent.mana < Hermes.ACTIVATION_COST:
+	return CardStrategy.additive_combat_stats(self, god, creature).z
+
+func _opponent_hermes_intercept_bonus(defender: Card, attacker: Card, target, attack_speed: int, speed_delta: int = 0) -> int:
+	if defender == target or attack_speed > Hermes.ACTIVATION_SPEED:
 		return 0
-	for buff in creature.active_buffs:
-		if buff.get("effect_type") == Hermes.BUFF_EFFECT_TYPE:
-			return 0
-	return Hermes.SPEED_BONUS
+	var boost := _opponent_hermes_speed_gain(defender)
+	if boost > 0 and match_manager._can_intercept(defender, attacker, target, defender, speed_delta + boost, attack_speed):
+		return boost
+	return 0
+
+func _get_planned_interceptors(attacker: Card, target) -> Array[Card]:
+	var interceptors := match_manager._get_possible_interceptors(attacker, target)
+	if not (_find_opponent_god() is Hermes) or attacker.get_controller() != bot_player:
+		return interceptors
+	var attack_speed := match_manager._get_declared_attack_speed(attacker)
+	for defender in _get_board_creatures(opponent):
+		if defender not in interceptors and _opponent_hermes_intercept_bonus(defender, attacker, target, attack_speed) > 0:
+			interceptors.append(defender)
+	return interceptors
 
 func _score_attack_economy(result: Dictionary, line: Dictionary = {}) -> int:
 	var score := int(result.get("opponent_cards_lost", 0)) - int(result.get("bot_cards_lost", 0))

@@ -131,6 +131,12 @@ const LOCAL_BOT_MATCH_MEMORY_PER_WORKER := 1024 * 1024 * 1024
 const LOCAL_BOT_MATCH_RESERVED_CORES := 3
 const LOCAL_BOT_MATCH_CORES_PER_WORKER := 2
 const LOCAL_BOT_MATCH_MAX_WORKERS := 6
+## How many volunteer bot matches a signed-in client hosts by default (clamped
+## by the machine's own capacity).
+const DEFAULT_BOT_MATCH_HOST_COUNT := 2
+## Prefix used in the pending observe slot to distinguish a volunteer worker
+## match (no lobby room) from a normal room-code observe request.
+const VOLUNTEER_OBSERVE_MATCH_PREFIX := "volunteer:"
 const LOCAL_BOT_MATCH_LEASE_REFRESH_SECONDS := 25.0
 const AUTH_TITLE_FONT_SIZE := 28
 const AUTH_BODY_FONT_SIZE := 18
@@ -240,10 +246,14 @@ var _god_bot_hosting_name := ""
 # Debug-only: continuously run matches for bots built with the current deck
 # rubrics until they reach 20 games, then start a fresh batch.
 var _new_bot_batch_hosting := false
-# True while the default "host one bot match on sign in" mode is active. It
-# keeps exactly one bot match running and recurs when it finishes, but gives way
-# whenever the player needs the space to play or spectate.
+# True while the default "host bot matches on sign in" mode is active. It keeps
+# up to _default_bot_hosting_target matches running and refills when one
+# finishes. Maintenance ignores the on-screen game reservation so starting a
+# match does not stop the pool, but the player's own actions always take priority.
 var _default_bot_hosting := false
+## Total volunteer matches the sign-in default should keep running. Set when
+## default hosting starts so finishing one match refills back up to the target.
+var _default_bot_hosting_target: int = 0
 var _pending_local_bot_match_requests: Array[Dictionary] = []
 var _local_bot_match_workers: Dictionary = {}
 var _local_bot_match_supervisor: MatchSupervisor
@@ -3679,6 +3689,9 @@ func _on_tournament_volunteer_work_requested() -> void:
 func _configure_bot_match_hosting(top_50: bool, tournament_only: bool, single_slot: bool) -> void:
 	_bot_match_hosting_enabled = true
 	_default_bot_hosting = single_slot
+	# A single-slot configuration (tournament volunteer work) keeps one match;
+	# clear any larger sign-in default target so it cannot leak into this mode.
+	_default_bot_hosting_target = 1 if single_slot else 0
 	_tournament_bot_hosting = tournament_only
 	_top_50_bot_hosting = top_50
 	_below_top_50_bot_hosting = false
@@ -3773,23 +3786,20 @@ func _on_status_bot_league_pressed() -> void:
 	lobby_client.request_bot_league_status()
 
 func _request_continuous_bot_match(max_slots: int = -1) -> void:
-	if not _bot_match_hosting_enabled or (_default_bot_hosting and (
-		_has_pending_continuous_bot_match() or _has_active_continuous_bot_match()
-	)):
+	if not _bot_match_hosting_enabled:
 		_update_host_bot_match_button()
 		return
-	# Fill every open hosting slot instead of maintaining a single match:
-	# each pending request holds one slot, and assignment results and match
-	# closes call back here to keep the pool topped up. When max_slots is set
-	# (used by the default sign-in hosting), only keep that many matches.
-	var effective_max := max_slots
-	if effective_max < 0 and _default_bot_hosting:
-		effective_max = 1
-	var open_slots := _get_local_bot_match_capacity() \
-		- _get_local_bot_match_count() - _pending_local_bot_match_requests.size()
-	if effective_max >= 0:
-		open_slots = mini(open_slots, effective_max)
-	for _slot in range(open_slots):
+	# max_slots is the total number of matches to keep running, not the number
+	# of extra requests. Pending requests count toward that total, so repeated
+	# calls (assignment results, match closes, retry timer) never over-request.
+	var target := max_slots
+	if target < 0:
+		target = _get_default_bot_hosting_target() if _default_bot_hosting else -1
+	var total_count := _get_local_bot_match_count() + _pending_local_bot_match_requests.size()
+	var open_slots := _get_bot_hosting_capacity(true) - total_count
+	if target >= 0:
+		open_slots = mini(open_slots, target - total_count)
+	for _slot in range(maxi(0, open_slots)):
 		_request_local_bot_match(true, "", _god_bot_hosting_name if _god_bot_hosting else "")
 	_update_host_bot_match_button()
 
@@ -3810,7 +3820,7 @@ func _request_local_bot_match(continuous: bool, bot_id: String = "", god_name: S
 		status_label.text = "Sign in to host a bot match."
 		_update_host_bot_match_button()
 		return
-	var maximum_matches := _get_local_bot_match_capacity()
+	var maximum_matches := _get_bot_hosting_capacity(continuous)
 	if maximum_matches <= _get_local_bot_match_count() + _pending_local_bot_match_requests.size():
 		status_label.text = "No additional bot match slots are available on this computer."
 		if continuous and _bot_match_hosting_enabled:
@@ -4060,7 +4070,7 @@ func _update_host_bot_match_button() -> void:
 		_host_new_bot_batch_button.text = "Stop New Bot Batch" if batch_hosting else "Host New Bot Batch"
 		_host_new_bot_batch_button.disabled = not batch_hosting and (not can_host_batch or capacity <= 0)
 
-func _get_local_bot_match_capacity() -> int:
+func _get_local_bot_match_base_capacity() -> int:
 	if OS.get_name() not in ["Windows", "macOS", "Linux"] or OS.get_processor_count() < 4:
 		return 0
 	var memory := OS.get_memory_info()
@@ -4077,12 +4087,30 @@ func _get_local_bot_match_capacity() -> int:
 		1,
 		int((available_bytes - LOCAL_BOT_MATCH_MIN_AVAILABLE_BYTES) / LOCAL_BOT_MATCH_MEMORY_PER_WORKER)
 	)
-	var capacity := mini(LOCAL_BOT_MATCH_MAX_WORKERS, mini(processor_capacity, memory_capacity))
+	return mini(LOCAL_BOT_MATCH_MAX_WORKERS, mini(processor_capacity, memory_capacity))
+
+func _get_local_bot_match_capacity() -> int:
+	var capacity := _get_local_bot_match_base_capacity()
+	if capacity <= 0:
+		return 0
 	# Watching a hosted match runs a full game client on top of the background
 	# workers, so reserve one worker slot while a match is on screen.
 	if _get_active_embedded_game() != null:
 		capacity = maxi(1, capacity - 1)
 	return capacity
+
+## Capacity used when topping up continuous volunteer hosting. Playing a match
+## only reserves a slot for the client's own game; it must not shrink the pool
+## the player already volunteered, so maintenance ignores that reservation.
+func _get_bot_hosting_capacity(continuous: bool) -> int:
+	if not continuous or _get_active_embedded_game() == null:
+		return _get_local_bot_match_capacity()
+	return _get_local_bot_match_base_capacity()
+
+## Number of matches the sign-in default should keep running. Falls back to one
+## slot when the target was never set (e.g. a tournament-only single slot).
+func _get_default_bot_hosting_target() -> int:
+	return maxi(1, _default_bot_hosting_target)
 
 func _get_local_bot_match_count() -> int:
 	return _local_bot_match_workers.size()
@@ -4125,7 +4153,7 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 			_schedule_continuous_bot_match_retry(2.0)
 			return
 		_write_smoke_trace("tournament_flow:volunteer_assigned key=%s job=%s" % [match_key, job_id])
-	if _get_local_bot_match_count() >= _get_local_bot_match_capacity():
+	if _get_local_bot_match_count() >= _get_bot_hosting_capacity(continuous):
 		lobby_client.cancel_bot_work(str(job.get("job_id", "")))
 		if continuous:
 			_schedule_continuous_bot_match_retry()
@@ -4180,10 +4208,13 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 		session.tournament_match_key = str(job.get("tournament_match_key", "")).strip_edges()
 		session.tournament_round_label = str(job.get("tournament_round_label", "")).strip_edges()
 		session.server_mode = MatchSessionScript.SERVER_MODE_LOCAL_BOT_HOST
-		if not _lobby_connection_is_private() or _tournament_smoke_volunteering_started:
-			session.volunteer_spectate_reflector_ip = _get_punch_reflector_host()
-			if not session.volunteer_spectate_reflector_ip.is_empty():
-				session.volunteer_spectate_reflector_port = lobby_client.current_punch_reflector_port
+	# Every volunteer match advertises a spectator endpoint, not just bracket
+	# work. Public lobbies bounce through the punch reflector; private lobbies
+	# submit their LAN endpoint below.
+	if not _lobby_connection_is_private() or _tournament_smoke_volunteering_started:
+		session.volunteer_spectate_reflector_ip = _get_punch_reflector_host()
+		if not session.volunteer_spectate_reflector_ip.is_empty():
+			session.volunteer_spectate_reflector_port = lobby_client.current_punch_reflector_port
 	session.configure_series_format(int(job.get("best_of", request_best_of)))
 	session.set_spectator_visible_player_indices("local_volunteer_host", [0, 1])
 	if _local_bot_match_supervisor == null:
@@ -4220,8 +4251,8 @@ func _on_local_bot_work_assigned(job: Dictionary) -> void:
 	status_label.text = "Running %d bot match%s on this computer." % [
 		_get_local_bot_match_count(), "es" if _get_local_bot_match_count() != 1 else "",
 	]
-	lobby_client.report_bot_work_started(session.match_id)
-	if is_tournament_job and _lobby_connection_is_private() and not _tournament_smoke_volunteering_started:
+	lobby_client.report_bot_work_started(session.match_id, 0, _get_local_bot_match_spectate_report(session))
+	if _lobby_connection_is_private() and not _tournament_smoke_volunteering_started:
 		var lan_ip := _get_lan_spectate_ip()
 		lobby_client.submit_local_bot_match_spectate_info(session.match_id, true, lan_ip, match_port, false, lan_ip, match_port)
 	_update_host_bot_match_button()
@@ -4259,7 +4290,29 @@ func _refresh_local_bot_match_leases() -> void:
 	if lobby_client == null or not lobby_client.is_authenticated():
 		return
 	for match_id in _local_bot_match_workers:
-		lobby_client.report_bot_work_started(str(match_id), _get_local_bot_match_turn_count(str(match_id)))
+		var worker: Dictionary = _local_bot_match_workers.get(match_id, {})
+		var session := worker.get("session") as MatchSession
+		lobby_client.report_bot_work_started(
+			str(match_id),
+			_get_local_bot_match_turn_count(str(match_id)),
+			_get_local_bot_match_spectate_report(session)
+		)
+
+## What this host can offer watchers for one volunteer match. A public lobby
+## uses the punch reflector; a private lobby advertises the LAN endpoint. The
+## lobby only lists the row as watchable when this reports a usable endpoint.
+func _get_local_bot_match_spectate_report(session: MatchSession) -> Dictionary:
+	if session == null:
+		return {}
+	var public_spectate := not session.volunteer_spectate_reflector_ip.is_empty() \
+		and session.volunteer_spectate_reflector_port > 0
+	var lan_spectate := _lobby_connection_is_private()
+	return {
+		"spectatable": public_spectate or lan_spectate,
+		"via_punch": public_spectate,
+		"relay_enabled": public_spectate and lobby_client != null \
+			and lobby_client.current_punch_reflector_port > 0,
+	}
 
 ## Live turn number for a locally hosted bot match, or 0 when unavailable.
 func _get_local_bot_match_turn_count(match_id: String) -> int:
@@ -4291,10 +4344,7 @@ func _on_local_bot_match_closed(match_id: String, _room_id: String, final_status
 	_update_local_bot_hosting_state()
 	_refresh_seek_list()
 	if not submitting and finished and _bot_match_hosting_enabled:
-		if _default_bot_hosting:
-			_request_continuous_bot_match(1)
-		else:
-			_request_continuous_bot_match()
+		_request_continuous_bot_match()
 	elif not finished and continuous and _bot_match_hosting_enabled:
 		_schedule_continuous_bot_match_retry()
 
@@ -4347,10 +4397,7 @@ func _on_local_bot_work_result(job_id: String, success: bool, message: String) -
 	if success and lobby_client != null:
 		lobby_client.request_bot_match_history()
 	if _bot_match_hosting_enabled:
-		if _default_bot_hosting:
-			_request_continuous_bot_match(1)
-		else:
-			_request_continuous_bot_match()
+		_request_continuous_bot_match()
 
 func _on_bot_league_result_received(result: Dictionary) -> void:
 	var request := str(result.get("request", ""))
@@ -4493,6 +4540,7 @@ func _on_dump_bot_deck_results_result_received(result: Dictionary) -> void:
 func _stop_local_bot_match_worker() -> void:
 	_bot_match_hosting_enabled = false
 	_default_bot_hosting = false
+	_default_bot_hosting_target = 0
 	_tournament_bot_hosting = false
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
@@ -4522,10 +4570,12 @@ func _stop_local_bot_match_worker() -> void:
 func _update_local_bot_hosting_state() -> void:
 	_update_host_bot_match_button()
 
-## Start hosting a single bot match by default when a player signs into
-## multiplayer. It recurs when the match finishes. Does nothing when there is no
-## hosting capacity, when hosting is already enabled, or when the player already
-## has a pending match action, so it never blocks playing or spectating.
+## Start hosting volunteer bot matches by default when a player signs into
+## multiplayer. It keeps up to DEFAULT_BOT_MATCH_HOST_COUNT matches running
+## (clamped by this machine's capacity) and refills when one finishes. Does
+## nothing when there is no hosting capacity, when hosting is already enabled,
+## or when the player already has a pending match action, so it never blocks
+## playing or spectating.
 func _maybe_start_default_bot_hosting() -> void:
 	if _tournament_smoke_active:
 		return
@@ -4533,21 +4583,25 @@ func _maybe_start_default_bot_hosting() -> void:
 		return
 	if lobby_client == null or not lobby_client.is_authenticated():
 		return
-	if _get_local_bot_match_capacity() <= 0:
+	var capacity := _get_local_bot_match_capacity()
+	if capacity <= 0:
 		return
 	if _has_pending_new_seek_action() or not _get_saved_active_match().is_empty():
 		return
 	_default_bot_hosting = true
+	_default_bot_hosting_target = mini(DEFAULT_BOT_MATCH_HOST_COUNT, capacity)
 	_top_50_bot_hosting = false
 	_below_top_50_bot_hosting = false
 	_bo1_bot_hosting = false
 	_god_bot_hosting = false
 	_new_bot_batch_hosting = false
 	_bot_match_hosting_enabled = true
-	# Host exactly one match at a time by default; it recurs when it finishes.
-	_request_continuous_bot_match(1)
+	_request_continuous_bot_match(_default_bot_hosting_target)
 	_update_host_bot_match_button()
-	status_label.text = "Hosting a bot match by default."
+	status_label.text = "Hosting %d bot match%s by default." % [
+		_get_default_bot_hosting_target(),
+		"es" if _get_default_bot_hosting_target() != 1 else "",
+	]
 
 func _on_bot_match_history_received(history: Dictionary) -> void:
 	_bot_match_live = history.get("live_matches", [])
@@ -4607,6 +4661,8 @@ func _refresh_seek_list() -> void:
 			continue
 		var local_match := _local_bot_match_workers.has(job_id)
 		var live_label := "Watch on this computer" if local_match else "Live · volunteer"
+		if not local_match and bool(match_entry.get("spectatable", false)):
+			live_label += "  ·  Click to Watch"
 		var live_rank_names: Array = []
 		var live_leagues: Array = []
 		var live_stars: Array = []
@@ -4623,6 +4679,8 @@ func _refresh_seek_list() -> void:
 		live_entries.append({
 			"label": "%s vs %s  ·  %s" % [live_players[0].get("name", "Bot"), live_players[1].get("name", "Bot"), live_label],
 			"local_match_id": job_id if local_match else "",
+			"volunteer_job_id": "" if local_match else job_id,
+			"spectatable": bool(match_entry.get("spectatable", false)),
 			"leagues": live_leagues,
 			"stars": live_stars,
 			"rank_names": live_rank_names,
@@ -4653,6 +4711,8 @@ func _refresh_seek_list() -> void:
 		live_entries.append({
 			"label": "%s vs %s  ·  Watch on this computer" % [local_players[0], local_players[1]],
 			"local_match_id": local_job_id,
+			"volunteer_job_id": "",
+			"spectatable": false,
 			"leagues": local_leagues,
 			"stars": local_stars,
 			"rank_names": local_rank_names,
@@ -4669,10 +4729,13 @@ func _refresh_seek_list() -> void:
 			entry_label += "  ·  Turn %d" % entry_turn_count
 		var live_index: int = seek_list.add_item(entry_label)
 		var local_match_id := str(live_entry.get("local_match_id", ""))
-		if local_match_id.is_empty():
-			seek_list.set_item_disabled(live_index, true)
-		else:
+		var volunteer_job_id := str(live_entry.get("volunteer_job_id", ""))
+		if not local_match_id.is_empty():
 			seek_list.set_item_metadata(live_index, {"local_bot_match_id": local_match_id})
+		elif not volunteer_job_id.is_empty() and bool(live_entry.get("spectatable", false)):
+			seek_list.set_item_metadata(live_index, {"volunteer_match_id": volunteer_job_id})
+		else:
+			seek_list.set_item_disabled(live_index, true)
 		_apply_match_row_rank_outline(live_index, live_entry["leagues"], live_entry["rank_names"])
 	if seek_list.get_item_count() == 0:
 		seek_list.add_item("No open seeks or live matches right now.")
@@ -4890,6 +4953,9 @@ func _on_seek_item_clicked(index: int, _at_position: Vector2, _mouse_button_inde
 	var room_entry = seek_list.get_item_metadata(index)
 	if room_entry is Dictionary and (room_entry as Dictionary).has("local_bot_match_id"):
 		_watch_local_bot_match(str((room_entry as Dictionary)["local_bot_match_id"]))
+		return
+	if room_entry is Dictionary and (room_entry as Dictionary).has("volunteer_match_id"):
+		_on_observe_bot_match_requested(str((room_entry as Dictionary)["volunteer_match_id"]))
 		return
 	if room_entry is String:
 		if _has_active_lobby_connection():
@@ -5151,6 +5217,38 @@ func _on_observe_match_requested(room_id: String, has_bot: bool) -> void:
 		_begin_match_loading(true, true)
 	_connect_to_browseable_lobby("Connecting to live match...")
 
+## Watch a volunteer-hosted bot match listed by the lobby. It has no room code,
+## so the observe request is keyed by the worker job id instead.
+func _on_observe_bot_match_requested(match_id: String) -> void:
+	if not _observe_room_in_flight.is_empty():
+		return
+	var resolved_match_id := match_id.strip_edges()
+	if resolved_match_id.is_empty():
+		return
+	var target_error := _validate_multiplayer_target()
+	if not target_error.is_empty():
+		_set_lobby_connection_status(target_error)
+		return
+	var auth_error := _get_lobby_auth_input_error()
+	if not auth_error.is_empty():
+		_set_lobby_connection_status(auth_error)
+		return
+	if not _current_room_snapshot.is_empty():
+		_set_lobby_connection_status("Leave your current seek before observing another match.")
+		return
+	_pending_host_room_creation = false
+	_pending_join_room_id = ""
+	_pending_rejoin_room_id = ""
+	_pending_observe_room_id = VOLUNTEER_OBSERVE_MATCH_PREFIX + resolved_match_id
+	_observe_room_in_flight = ""
+	_observe_auth_retry_used = false
+	_pending_seek_switch_join_room_id = ""
+	_pending_local_lobby_launch_on_connect_failure = false
+	room_code_line_edit.text = ""
+	multiplayer_container.visible = not _is_tournament_screen_active()
+	_begin_match_loading(true, true)
+	_connect_to_browseable_lobby("Connecting to live bot match...")
+
 func _on_rejoin_match_requested(room_id: String) -> void:
 	var target_error := _validate_multiplayer_target()
 	if not target_error.is_empty():
@@ -5347,11 +5445,16 @@ func _run_pending_multiplayer_action() -> void:
 		lobby_client.rejoin_room(rejoin_room_id)
 		return
 	if not _pending_observe_room_id.is_empty():
-		var observe_room_id := _pending_observe_room_id
+		var observe_target := _pending_observe_room_id
 		_pending_observe_room_id = ""
-		_observe_room_in_flight = observe_room_id
-		_set_lobby_connection_status("Observing match %s..." % observe_room_id)
-		lobby_client.observe_room(observe_room_id)
+		_observe_room_in_flight = observe_target
+		if observe_target.begins_with(VOLUNTEER_OBSERVE_MATCH_PREFIX):
+			var volunteer_match_id := observe_target.trim_prefix(VOLUNTEER_OBSERVE_MATCH_PREFIX)
+			_set_lobby_connection_status("Observing bot match %s..." % volunteer_match_id)
+			lobby_client.observe_bot_match(volunteer_match_id)
+		else:
+			_set_lobby_connection_status("Observing match %s..." % observe_target)
+			lobby_client.observe_room(observe_target)
 		return
 	_queue_room_list_refresh()
 
@@ -10953,6 +11056,11 @@ func _poll_local_bot_spectate_probe() -> void:
 ## the lobby's reflector port.
 func _ensure_local_bot_spectate_punch_submission(match_id: String) -> void:
 	if lobby_client == null or not lobby_client.is_authenticated():
+		return
+	# Volunteer worker matches bounce their own match socket through the
+	# reflector. Bouncing from the client's socket here would overwrite the
+	# worker's advertised endpoint, so leave it alone.
+	if _local_bot_match_workers.has(match_id):
 		return
 	if _is_local_lobby_host:
 		return

@@ -36,6 +36,8 @@ const LIST_ROOMS := "list_rooms"
 const JOIN_ROOM := "join_room"
 const REJOIN_ROOM := "rejoin_room"
 const OBSERVE_ROOM := "observe_room"
+## Watch a volunteer-hosted bot match (client bot worker) that has no lobby room.
+const OBSERVE_BOT_MATCH := "observe_bot_match"
 const OBSERVE_ROOM_AUTH_ERROR := "Join the lobby before observing a match."
 const REQUEST_NEXT := "request_next"
 const LEAVE_ROOM := "leave_room"
@@ -264,6 +266,11 @@ static func validate_request(message: Dictionary) -> String:
 		OBSERVE_ROOM:
 			if str(payload.get("room_id", "")).strip_edges().is_empty():
 				return "Missing room code."
+		OBSERVE_BOT_MATCH:
+			var observe_bot_match_id = payload.get("match_id", "")
+			if not observe_bot_match_id is String or observe_bot_match_id.strip_edges().is_empty() \
+					or observe_bot_match_id.length() > 64:
+				return "Invalid match id."
 		REQUEST_NEXT:
 			var match_id = payload.get("match_id", "")
 			if not match_id is String or match_id.strip_edges().is_empty() or match_id.length() > 64:
@@ -449,6 +456,8 @@ static func validate_request(message: Dictionary) -> String:
 			var started_job_id = payload.get("job_id", "")
 			if not started_job_id is String or started_job_id.is_empty() or started_job_id.length() > 64:
 				return "Invalid bot worker job id."
+			if payload.has("spectate") and not payload.get("spectate") is Dictionary:
+				return "Invalid bot worker spectate info."
 		CANCEL_BOT_WORK:
 			var canceled_job_id = payload.get("job_id", "")
 			if not canceled_job_id is String or canceled_job_id.is_empty() or canceled_job_id.length() > 64:

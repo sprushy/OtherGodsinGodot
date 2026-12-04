@@ -2365,7 +2365,15 @@ static func preparation_score(bot, card: Card) -> int:
 		return 750 if _eris_wall_dominates_board(bot, card) else 0
 	if id in ["SapStrength", "VisionOfTartarus"]:
 		return 1500
-	if id in ["FifaTheMagicalArrow", "GungnirTheSpearOfOdin"]:
+	if card is VisionOfOdin or card is FifaTheMagicalArrow:
+		for target: Card in card.get_priority_targets(bot.game_manager, null):
+			var strength := additive_combat_stats(bot, card, target).x
+			var ally: bool = target.get_controller() == bot.bot_player
+			if (ally and strength > 0) or (not ally and strength < 0):
+				return 1500
+		# Vision needs a turn to arm and can answer a creature that enters next turn.
+		return 750 if card is VisionOfOdin else 0
+	if id == "GungnirTheSpearOfOdin":
 		return 1500 if bot._board_creature_count(bot.bot_player) > 0 and bot._board_creature_count(bot.opponent) > 0 else 0
 	return 0
 

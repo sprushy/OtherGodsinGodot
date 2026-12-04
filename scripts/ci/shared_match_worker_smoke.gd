@@ -64,7 +64,7 @@ class VolunteerLobbyClient extends LobbyClient:
 	) -> void:
 		tournament_work_requested = tournament_only
 
-	func report_bot_work_started(job_id: String, _turn_count: int = 0) -> void:
+	func report_bot_work_started(job_id: String, _turn_count: int = 0, _spectate: Dictionary = {}) -> void:
 		started.append(job_id)
 
 	func submit_bot_work_result(job_id: String, winner_index: int, turns: int) -> void:

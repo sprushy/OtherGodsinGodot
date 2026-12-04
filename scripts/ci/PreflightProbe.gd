@@ -121,6 +121,7 @@ func run() -> bool:
 	_check_bot_berserker_rage_combo(failures)
 	_check_bot_interception_forecasts(failures)
 	_check_bot_prepare_and_reflect(failures)
+	_check_bot_prepare_combat_tricks(failures)
 	_check_bot_eris_battle_cry_sweep(failures)
 	_check_bot_namburbi_combat_ward(failures)
 	_check_bot_speed_one_stealth(failures)
@@ -145,6 +146,7 @@ func run() -> bool:
 	_check_bot_counterattack_lookahead(failures)
 	_check_bot_equipment_forecast(failures)
 	_check_bot_hyena_stealth_attack(failures)
+	_check_bot_summon_attack_into_stealth(failures)
 	_check_bot_aurboda_pierce(failures)
 	_check_bot_tablet_of_life_payoff(failures)
 	_check_bot_conjure_eidolon(failures)
@@ -155,6 +157,7 @@ func run() -> bool:
 	_check_bot_disable_overlap(failures)
 	_check_bot_defender_target_value(failures)
 	_check_bot_hermes_speed(failures)
+	_check_bot_deceptive_speed_intercept(failures)
 	_check_aspect_shift(failures)
 	_check_bot_aspect_shift(failures)
 	_check_bot_call_of_the_crossing_safety(failures)
@@ -3274,6 +3277,43 @@ func _check_bot_prepare_and_reflect(failures: PackedStringArray) -> void:
 				or game._temporary_combat_follower_damage_reversed:
 			failures.append("Obsidian Reflection did not apply and clear after %s combat" % ("United Front" if united_front else "committed"))
 
+func _check_bot_prepare_combat_tricks(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 3
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = 0
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var vision := VisionOfOdin.new()
+	vision.card_owner = player
+	player.hand_zone.add_card(vision)
+	if not bot._take_main_phase_action() or vision.current_zone not in player.reserve_zones \
+			or int(game.prepared_hexes.get(vision, -1)) != game.turn_number or player.mana != 0:
+		failures.append("Bot did not prepare Vision of Odin for free ahead of future combat")
+
+	var fifa := FifaTheMagicalArrow.new()
+	fifa.card_owner = player
+	player.hand_zone.add_card(fifa)
+	var bear := BrownBear.new()
+	bear.card_owner = player
+	player.frontline_zones[0].add_card(bear)
+	if bot._plan_prepare_strategy_card().get("command", {}).get("card_uid") == fifa.uid:
+		failures.append("Bot tried to prepare Fifa without a friendly Warrior")
+	var warrior := HariiWarrior.new()
+	warrior.card_owner = player
+	warrior.creature_mode = Card.CreatureMode.DEFENSIVE
+	player.frontline_zones[1].add_card(warrior)
+	if not bot._try_prepare_strategy_card() or fifa.current_zone not in player.reserve_zones \
+			or int(game.prepared_charms.get(fifa, -1)) != game.turn_number:
+		failures.append("Bot held Fifa despite having a friendly Warrior to protect next turn")
+	bot.detach()
+
 func _check_bot_eris_battle_cry_sweep(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
@@ -4010,6 +4050,58 @@ func _check_bot_hyena_stealth_attack(failures: PackedStringArray) -> void:
 		failures.append("Bot did not attack the Stealth creature with Hyena Pack ahead of Pai Long and trigger Scavenge")
 	bot.detach()
 
+func _check_bot_summon_attack_into_stealth(failures: PackedStringArray) -> void:
+	for recruit: Card in [HumbabaTheTerrible.new(), ScorpionManWarrior.new(), ScorpionManArcher.new()]:
+		var game := _new_fixture_game()
+		var player := _new_fixture_player()
+		var opponent := _new_fixture_player()
+		game.players.assign([player, opponent])
+		game.current_player = player
+		game.other_player = opponent
+		game.turn_number = 3
+		game._upkeep_resolved_turn = game.turn_number
+		player.followers = 100
+		opponent.followers = 100
+		player.mana = 10
+		recruit.card_owner = player
+		player.hand_zone.add_card(recruit)
+		var hidden := BrownBear.new()
+		hidden.card_owner = opponent
+		hidden.is_face_down = true
+		hidden.is_stealth = true
+		hidden.creature_mode = Card.CreatureMode.DEFENSIVE
+		hidden.resilience = 12
+		opponent.frontline_zones[0].add_card(hidden)
+		var augury_card := BrownBear.new()
+		augury_card.card_owner = opponent
+		opponent.deck_zone.add_card(augury_card)
+		var manager := _new_fixture_match(game)
+		var bot := _new_fixture_bot()
+		bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+		var lane := player.frontline_zones[0]
+		var attack := bot._plan_combat(bot._get_summon_attack_candidates(recruit, lane, player.mana))
+		hidden.resilience = 100
+		var against_unknown_wall := bot._plan_combat(bot._get_summon_attack_candidates(recruit, lane, player.mana))
+		hidden.resilience = 12
+		if attack.get("target") != hidden or attack != against_unknown_wall or hidden in attack.get("cleared", []):
+			failures.append("Bot did not price %s's attack into Stealth from public information" % recruit.card_name)
+		if not bot._take_main_phase_action() or recruit.current_zone not in player.frontline_zones \
+				or recruit.creature_mode != Card.CreatureMode.AGGRESSIVE or recruit.is_stealth:
+			failures.append("Bot did not summon %s Aggressive to attack Stealth" % recruit.card_name)
+		else:
+			for _step in range(8):
+				manager.advance_priority()
+			if bot._take_main_phase_action():
+				for _step in range(8):
+					manager.advance_priority()
+			if recruit is HumbabaTheTerrible and manager.pending_humbaba_action != null:
+				var opponent_input := ServerBotGameInput.new(manager, 1)
+				opponent_input.submit_action({"type": "humbaba_augury_choice",
+					"source_uid": recruit.uid, "target_uid": augury_card.uid})
+			if hidden.current_zone != opponent.graveyard_zone:
+				failures.append("Bot did not attack the Stealth creature with %s" % recruit.card_name)
+		bot.detach()
+
 func _check_bot_askelladen_combat_lookahead(failures: PackedStringArray) -> void:
 	for hastened_gilgamesh in [false, true]:
 		var game := _new_fixture_game()
@@ -4136,8 +4228,12 @@ func _check_bot_minotaur_stun_attack(failures: PackedStringArray) -> void:
 		failures.append("Bot did not plan Minotaur Stun from public Stealth information")
 	minotaur.is_muted = true
 	var muted_attacks := bot._get_summon_attack_candidates(minotaur, lane, player.mana)
-	if muted_attacks.any(func(candidate: Dictionary) -> bool: return candidate["target"] == grindylow):
+	if muted_attacks.any(func(candidate: Dictionary) -> bool:
+		return candidate["target"] == grindylow and candidate["stun_source"] != null
+	):
 		failures.append("Bot credited Stun to a muted Minotaur Footsoldier")
+	if int(bot._plan_combat(muted_attacks).get("score", 0)) >= int(attack.get("score", 0)):
+		failures.append("Bot did not price the Stealth reveal risk for a muted Minotaur Footsoldier")
 	minotaur.is_muted = false
 
 	if not bot._take_main_phase_action() or minotaur.current_zone not in player.frontline_zones \
@@ -5527,6 +5623,81 @@ func _check_bot_defender_target_value(failures: PackedStringArray) -> void:
 	if walker not in vacated_reserve.get("returning_casualties", []):
 		failures.append("Bot missed that Again-Walker could return to its own vacated reserve slot")
 	bot.detach()
+
+func _check_bot_deceptive_speed_intercept(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var attacker := _new_fixture_player()
+	var defender := _new_fixture_player()
+	game.players.assign([attacker, defender])
+	game.current_player = attacker
+	game.other_player = defender
+	game.turn_number = 3
+	game._upkeep_resolved_turn = game.turn_number
+	var manager := _new_fixture_match(game)
+	var harii := HariiFransiscan.new()
+	harii.card_owner = attacker
+	harii.creature_mode = Card.CreatureMode.AGGRESSIVE
+	attacker.frontline_zones[0].add_card(harii)
+	var serpent := TheWhiteSerpent.new()
+	serpent.card_owner = defender
+	serpent.creature_mode = Card.CreatureMode.AGGRESSIVE
+	defender.frontline_zones[0].add_card(serpent)
+	var hermes := Hermes.new()
+	hermes.card_owner = defender
+	defender.god_zone.add_card(hermes)
+	defender.mana = Hermes.ACTIVATION_COST
+	var attack_bot := _new_fixture_bot()
+	attack_bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var attempts := attack_bot._get_attack_candidates(harii, null, false, null, 0, null, {}, null, defender)
+	var outcome := attack_bot._project_attack(attempts[0]) if not attempts.is_empty() else {}
+	if int(outcome.get("bot_followers_lost", 0)) != 9 or harii not in outcome.get("casualties", []) \
+			or not attack_bot._get_best_safe_followers_attack([harii]).is_empty() or attack_bot._try_attack():
+		failures.append("Bot attacked Harii Fransiscan into The White Serpent's Deceptive Speed intercept")
+		return
+	defender.mana -= 1
+	if not attack_bot._can_attack_followers_safely(harii):
+		failures.append("Bot feared Deceptive Speed when Hermes could not pay")
+	defender.mana = Hermes.ACTIVATION_COST
+	hermes._last_used_turn = game.turn_number
+	if not attack_bot._can_attack_followers_safely(harii):
+		failures.append("Bot feared Deceptive Speed after Hermes had used it this turn")
+	hermes._last_used_turn = -1
+	harii.speed = serpent.speed + Hermes.SPEED_BONUS + 1
+	if not attack_bot._can_attack_followers_safely(harii):
+		failures.append("Bot feared a boost that left The White Serpent too slow to intercept")
+	harii.speed = 3
+	attack_bot.detach()
+
+	var defense_bot := _new_fixture_bot()
+	defense_bot.attach(game, manager, ServerBotGameInput.new(manager, 1), 1)
+	manager.request_ui_interaction.disconnect(defense_bot._on_match_ui_interaction)
+	var attack := CardAction.new()
+	attack.type = CardAction.Type.ATTACK
+	attack.source_player = attacker
+	attack.attacker = harii
+	attack.target = defender
+	game.push_to_stack(attack)
+	serpent.strength = 1
+	if defense_bot._choose_priority_response() == hermes:
+		failures.append("Hermes spent mana to enable an unfavorable intercept")
+	serpent.strength = 26
+	if defense_bot._choose_priority_response() != hermes or not defense_bot._submit_priority_response(hermes):
+		failures.append("Hermes did not boost The White Serpent to intercept Harii Fransiscan")
+		return
+	for _step in range(8):
+		manager.advance_priority()
+		var prompt := manager.get_pending_intercept_prompt_data(defender)
+		if not prompt.is_empty():
+			defense_bot._on_match_ui_interaction(1, "intercept", prompt)
+			break
+	for _step in range(8):
+		if game.action_stack.is_empty():
+			break
+		manager.advance_priority()
+	if defender.mana != 0 or defender.followers != 100 or attacker.followers != 91 \
+			or harii.current_zone != attacker.graveyard_zone or serpent.current_zone != defender.frontline_zones[0]:
+		failures.append("Hermes did not follow through on the newly enabled White Serpent intercept")
+	defense_bot.detach()
 
 func _check_bot_hermes_speed(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
