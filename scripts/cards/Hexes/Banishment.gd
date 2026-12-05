@@ -20,12 +20,14 @@ func _init() -> void:
 func can_respond_to_action(action: CardAction) -> bool:
 	if action == null or action.card == null:
 		return false
-	if action.card.has_method("can_be_negated") and not action.card.can_be_negated(action):
+	if action.type not in [CardAction.Type.SPELL, CardAction.Type.ABILITY, CardAction.Type.CHARM]:
 		return false
-	# Banishment only counters magical cards as they are played, not later board/prepared activations.
-	if action.type != CardAction.Type.SPELL:
-		return false
-	return action.card.is_magical_card()
+	return action.card.is_magical_card() and action.card.can_be_negated(action)
+
+func get_priority_targets(_game_manager: GameManager, action: CardAction) -> Array[Card]:
+	if can_respond_to_action(action):
+		return [action.card]
+	return []
 
 func requires_priority_target_selection() -> bool:
 	return false
