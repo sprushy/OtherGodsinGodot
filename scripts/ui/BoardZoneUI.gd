@@ -4167,16 +4167,29 @@ func _append_debuff_affordance_entry(entries: Array[Dictionary], seen: Dictionar
 	if entry.is_empty():
 		return
 	var key := str(entry.get("key", ""))
+	# Same-source effects share one badge, but the xN stack count must only
+	# reflect repeated copies of the same debuff. A single spell that both
+	# drains stats and applies a status (e.g. Fairy Blast) is one debuff, not
+	# two stacks, so count per distinct effect instead of per source entry.
+	var stack_key := str(entry.get("stack_key", key))
+	if not entry.has("count"):
+		entry["count"] = 1
 	if key != "" and seen.has(key):
 		var index := int(seen[key])
 		var merged := entries[index]
-		merged["count"] = int(merged.get("count", 1)) + int(entry.get("count", 1))
+		var stack_counts: Dictionary = merged.get("stack_counts", {})
+		stack_counts[stack_key] = int(stack_counts.get(stack_key, 0)) + int(entry["count"])
+		merged["stack_counts"] = stack_counts
+		var display_count := 1
+		for stack_count in stack_counts.values():
+			display_count = maxi(display_count, int(stack_count))
+		merged["count"] = display_count
 		if entry.has("bindings"):
 			merged["bindings"].append_array(entry["bindings"])
 		entries[index] = merged
 		return
-	if not entry.has("count"):
-		entry["count"] = 1
+	entry["stack_counts"] = {}
+	entry["stack_counts"][stack_key] = int(entry["count"])
 	if key != "":
 		seen[key] = entries.size()
 	entries.append(entry)
@@ -4333,6 +4346,7 @@ func _build_debuff_entry_from_binding(binding: Card) -> Dictionary:
 		return {}
 	return {
 		"key": "binding:%s" % binding.card_name,
+		"stack_key": "binding:%s" % binding.card_name,
 		"source_card": binding,
 		"bindings": [binding],
 		"count": 1,
@@ -4351,6 +4365,7 @@ func _build_mute_debuff_entry(card: Card) -> Dictionary:
 		return {}
 	return {
 		"key": "mute:%s" % (card.uid if card.uid != "" else str(card.get_instance_id())),
+		"stack_key": "mute",
 		"preview_texture": SILENCE_DEBUFF_TEXTURE,
 		"tooltip": "Silenced" if card.is_silenced() else "Muted",
 		"count": 1,
@@ -4373,6 +4388,7 @@ func _build_debuff_entry_from_status(card: Card, status: Dictionary) -> Dictiona
 		if (source_card != null and source_card.card_name == GIDIM_ENSI_CARD_NAME) or source_name == GIDIM_ENSI_SLEEP_SOURCE:
 			return {
 				"key": "source:%s:sleep" % source_key,
+				"stack_key": "status:%s" % status_name,
 				"source_card": source_card,
 				"count": 1,
 			}
@@ -4380,12 +4396,14 @@ func _build_debuff_entry_from_status(card: Card, status: Dictionary) -> Dictiona
 	if status_name == "poison" or status_name.contains("poison"):
 		return {
 			"key": "source:%s" % source_key,
+			"stack_key": "status:%s" % status_name,
 			"source_card": source_card,
 			"count": 1,
 		}
 	if status_name in [FREYJA_RECEIVER_OF_THE_SLAIN_STATUS, FREYJA_ACTIVE_OPEN_SESSRUMNIR_STATUS]:
 		return {
 			"key": "source:%s" % source_key,
+			"stack_key": "status:%s" % status_name,
 			"source_card": source_card,
 			"preview_texture": FREYJA_ABILITY_BADGE_TEXTURE,
 			"count": 1,
@@ -4393,6 +4411,7 @@ func _build_debuff_entry_from_status(card: Card, status: Dictionary) -> Dictiona
 	if status_name in ["cannot_attack", "cannot_intercept", "cannot_move", "activation_locked", Card.ABILITY_NEGATED_STATUS, "silence", "paralyzed", "paralyze"]:
 		return {
 			"key": "source:%s" % source_key,
+			"stack_key": "status:%s" % status_name,
 			"source_card": source_card,
 			"preview_texture": SILENCE_DEBUFF_TEXTURE if source_card == null and status_name in [Card.ABILITY_NEGATED_STATUS, "silence"] else null,
 			"count": 1,
@@ -4400,6 +4419,7 @@ func _build_debuff_entry_from_status(card: Card, status: Dictionary) -> Dictiona
 	if status_name in ["doomed", "petrified"]:
 		return {
 			"key": "source:%s" % source_key,
+			"stack_key": "status:%s" % status_name,
 			"source_card": source_card,
 			"preview_texture": BANE_OF_THE_SVARTALFAR_BADGE_TEXTURE if status_name == "petrified" else null,
 			"count": 1,
@@ -4410,6 +4430,7 @@ func _build_debuff_entry_from_status(card: Card, status: Dictionary) -> Dictiona
 		tooltip += ": this creature fights for its enslaver. Removing this status (e.g. Exorcism) returns it to its owner."
 		return {
 			"key": "source:%s" % source_key,
+			"stack_key": "status:%s" % status_name,
 			"source_card": source_card,
 			"tooltip": tooltip,
 			"count": 1,
@@ -4435,6 +4456,7 @@ func _build_debuff_entry_from_buff(buff: Dictionary) -> Dictionary:
 	var source_key := _get_effect_source_group_key(buff)
 	return {
 		"key": "source:%s" % source_key,
+		"stack_key": "buff:%s:%s" % [effect_type, source],
 		"source_card": buff.get("source_card", null),
 		"count": 1,
 	}

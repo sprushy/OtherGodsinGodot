@@ -2905,7 +2905,8 @@ func _build_full_ladder_for_best_of(best_of: int) -> Array[Dictionary]:
 			if not bot_id_str.is_empty() and seen_bot_ids.has(bot_id_str):
 				continue
 			var bot_owner_name := str(bot.get("owner_name", "")).strip_edges()
-			if not bot_owner_name.is_empty() and _ranked_season_cutover_unix <= 0.0:
+			if not bool(bot.get("is_community_bot", false)) and not bot_owner_name.is_empty() \
+					and _ranked_season_cutover_unix <= 0.0:
 				var bot_fp := _owner_bot_fingerprint(bot_pool, bot_id_str)
 				var owner_key := "%s:%s" % [bot_owner_name, bot_fp]
 				if seen_owner_fps.has(owner_key):
@@ -2918,7 +2919,8 @@ func _build_full_ladder_for_best_of(best_of: int) -> Array[Dictionary]:
 	var unique_ladder: Array[Dictionary] = []
 	var seen_display_names: Dictionary = {}
 	for row in ladder:
-		if _ranked_season_cutover_unix > 0.0 and bool(row.get("is_bot", false)):
+		if bool(row.get("is_community_bot", false)) \
+				or (_ranked_season_cutover_unix > 0.0 and bool(row.get("is_bot", false))):
 			# Bot IDs already removed duplicate rows. Distinct qualifying
 			# decks can share a name when the established pool is full.
 			unique_ladder.append(row)
@@ -2960,6 +2962,7 @@ func _build_bot_ladder_row(bot: Dictionary, god_name: String) -> Dictionary:
 		"league": int(rank["league"]),
 		"stars": rank["stars"],
 		"is_bot": true,
+		"is_community_bot": bool(bot.get("is_community_bot", false)),
 		"owner_name": str(bot.get("owner_name", "")).strip_edges(),
 		"can_delete": false,
 		"can_quarantine": false,
@@ -3007,6 +3010,7 @@ func _public_ladder_rows(rows: Array[Dictionary], best_of: int, bot_owner_userna
 	var public_rows: Array[Dictionary] = []
 	for row in rows:
 		var public_row: Dictionary = row.duplicate(true)
+		public_row.erase("is_community_bot")
 		var can_manage_bot := not bot_owner_username.is_empty() and str(row.get("owner_name", "")).strip_edges() == bot_owner_username
 		public_row["can_delete"] = can_manage_bot
 		public_row["can_quarantine"] = can_manage_bot
@@ -3428,31 +3432,33 @@ func _find_rank_matched_bot_deck(best_of: int, account_id: String, is_ranked: bo
 	var rank := RankedProgressionScript.summarize_bot_stars(target_stars)
 	var league := int(rank["league"])
 	var post_loss: bool = is_ranked and league <= 1 and match_history_store.should_serve_quarantined_next(account_id)
-	# The entry division always uses this pool in ranked bot challenges. Other Iron and
-	# Bronze divisions use it once after a qualifying loss.
+	# The entry division prefers trial eliminations. Other Iron and Bronze
+	# divisions prefer them once after a qualifying loss.
 	var force_quarantined: bool = is_ranked and (target_stars < RankedProgressionScript.STARS_PER_DIVISION or post_loss)
 	var unavailable := _busy_bot_list_ids()
 	var bot_pool := _bot_pool(best_of)
-	var deck := bot_pool.select_deck(unavailable, _bot_deck_rng, target_stars, force_quarantined)
 	var attempt := 0
-	while not deck.is_empty():
-		attempt += 1
-		var list_id := str(deck.get("list_id", ""))
-		var deck_stars := int(deck.get("stars", 0))
-		var deck_name := str(deck.get("deck_name", ""))
-		var submission := _validate_server_bot_deck(deck)
-		if not submission.is_empty():
-			if post_loss:
-				match_history_store.set_serve_quarantined_next(account_id, false)
-			print("[BotMatchmaker] account=%s best_of=%d target_stars=%d league=%d(%s) force_quarantined=%s -> matched list_id=%s stars=%d name=%s (attempt %d)" % [
-				account_id, best_of, target_stars, league, RankedProgressionScript.LEAGUES[league] if league < RankedProgressionScript.LEAGUES.size() else "?", force_quarantined, list_id, deck_stars, deck_name, attempt
+	var pools := [true, false] if force_quarantined else [false]
+	for use_quarantine: bool in pools:
+		var deck := bot_pool.select_deck(unavailable, _bot_deck_rng, target_stars, use_quarantine)
+		while not deck.is_empty():
+			attempt += 1
+			var list_id := str(deck.get("list_id", ""))
+			var deck_stars := int(deck.get("stars", 0))
+			var deck_name := str(deck.get("deck_name", ""))
+			var submission := _validate_server_bot_deck(deck)
+			if not submission.is_empty():
+				if post_loss and use_quarantine:
+					match_history_store.set_serve_quarantined_next(account_id, false)
+				print("[BotMatchmaker] account=%s best_of=%d target_stars=%d league=%d(%s) force_quarantined=%s -> matched list_id=%s stars=%d name=%s (attempt %d)" % [
+					account_id, best_of, target_stars, league, RankedProgressionScript.LEAGUES[league] if league < RankedProgressionScript.LEAGUES.size() else "?", use_quarantine, list_id, deck_stars, deck_name, attempt
+				])
+				return submission
+			print("[BotMatchmaker] account=%s best_of=%d target_stars=%d league=%d(%s) force_quarantined=%s -> rejected list_id=%s stars=%d name=%s (attempt %d), retrying" % [
+				account_id, best_of, target_stars, league, RankedProgressionScript.LEAGUES[league] if league < RankedProgressionScript.LEAGUES.size() else "?", use_quarantine, list_id, deck_stars, deck_name, attempt
 			])
-			return submission
-		print("[BotMatchmaker] account=%s best_of=%d target_stars=%d league=%d(%s) force_quarantined=%s -> rejected list_id=%s stars=%d name=%s (attempt %d), retrying" % [
-			account_id, best_of, target_stars, league, RankedProgressionScript.LEAGUES[league] if league < RankedProgressionScript.LEAGUES.size() else "?", force_quarantined, list_id, deck_stars, deck_name, attempt
-		])
-		unavailable[deck["list_id"]] = true
-		deck = bot_pool.select_deck(unavailable, _bot_deck_rng, target_stars, force_quarantined)
+			unavailable[deck["list_id"]] = true
+			deck = bot_pool.select_deck(unavailable, _bot_deck_rng, target_stars, use_quarantine)
 	print("[BotMatchmaker] account=%s best_of=%d target_stars=%d league=%d(%s) force_quarantined=%s -> no bot available after %d attempts" % [
 		account_id, best_of, target_stars, league, RankedProgressionScript.LEAGUES[league] if league < RankedProgressionScript.LEAGUES.size() else "?", force_quarantined, attempt
 	])
@@ -3460,7 +3466,7 @@ func _find_rank_matched_bot_deck(best_of: int, account_id: String, is_ranked: bo
 
 # Seeds a bot league: builds `count_per_god` ranked-legal bot decks for every
 # ranked god and registers them in the ranked bot deck pool as tournament lists.
-# The lists are exempt from early retirement so they can finish their round-robin.
+# The lists are exempt from challenger trials during the round-robin.
 # Actual games are then run by the existing bot self-play / volunteer workers,
 # which record results into match history; the pool replays them into records.
 func seed_bot_league(count_per_god: int = 10, best_of: int = 1) -> Dictionary:
@@ -3496,10 +3502,7 @@ func seed_bot_league(count_per_god: int = 10, best_of: int = 1) -> Dictionary:
 	_invalidate_ladder_cache()
 	return {"success": true, "gods": seeded, "count_per_god": count_per_god}
 
-# Finalizes the seeded bot league. Keeps the strongest seeded bot of each god as
-# the active ladder bot, quarantines the weakest seeded bot of each god as a
-# forced-matchmaking bad bot (for Iron III and post-loss Iron/Bronze pairing), and
-# removes every other seeded bot.
+# Returns seeded bots to regular ladder eligibility after the league ends.
 func finalize_bot_league(best_of: int = 1) -> Dictionary:
 	_ensure_match_history_store()
 	_ensure_server_bot_deck_factory()

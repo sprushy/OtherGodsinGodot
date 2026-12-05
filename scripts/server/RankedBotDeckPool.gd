@@ -5,16 +5,10 @@ const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
 const LISTS_PER_GOD := 10
 const INCUMBENT_MIN_GAMES := 8
-const EARLY_RETIREMENT_GAMES := 60
-# During the first 20 games, quarantine as soon as a bot's actual win rate
-# (draws count as games but not wins) falls below 55%.
-const EARLY_QUARANTINE_MAX_GAMES := 20
-const EARLY_QUARANTINE_WIN_RATE_NUMERATOR := 11
-const EARLY_QUARANTINE_WIN_RATE_DENOMINATOR := 20
 # A quarantined bot can leave weak matchmaking once it has recovered to a
 # 60% win rate over at least three matches. Draws count as matches, not wins.
 const QUARANTINE_RELEASE_MIN_GAMES := 3
-const QUARANTINE_RULES_VERSION := 2
+const QUARANTINE_RULES_VERSION := 3
 const QUARANTINE_RELEASE_WIN_RATE_NUMERATOR := 3
 const QUARANTINE_RELEASE_WIN_RATE_DENOMINATOR := 5
 # Self-play pairings spend 25% of matches on exploration instead of always
@@ -191,8 +185,7 @@ func refresh(results: Array[Dictionary]) -> void:
 		start = 0
 		_by_god = _season_start.duplicate(true)
 		_eliminated_bot_match_ids.clear()
-		if _fixed_season_roster:
-			sync_community_bots(_community_bots_by_id)
+		sync_community_bots(_community_bots_by_id)
 	_state_changed = true
 	var affected_gods := {}
 	for index in range(start, results.size()):
@@ -233,6 +226,7 @@ func start_ranked_season(roster: Dictionary) -> void:
 			pool["quarantined_id"] = ""
 		pool["lists"].append_array(pool["pending"])
 		pool["pending"] = []
+		_restore_legacy_holds(pool)
 		for list: Dictionary in pool["lists"]:
 			var god := display_god_name(list["god_name"])
 			var canonical: Array = NAME_POOLS.get(god, [])
@@ -280,7 +274,7 @@ func _new_community_list(list_id: String, submission: Dictionary) -> Dictionary:
 		"wins": 0, "losses": 0, "draws": 0, "stars": 0, "win_streak": 0,
 	}
 
-func _add_season_community_bots() -> void:
+func _add_community_bots() -> void:
 	for list_id: String in _community_bots_by_id:
 		var submission: Dictionary = _community_bots_by_id[list_id]
 		var god_name := str(submission.get("god_name", ""))
@@ -492,14 +486,15 @@ func get_quarantined_ladder_summary() -> Array[Dictionary]:
 		for list_id in lists_by_id:
 			var entry := _summarize_list(lists_by_id[list_id])
 			entry["god_name"] = god_name
-			entry["quarantine_status"] = "Matchmaking pool" if held_by_id.has(list_id) else "Challenger trial"
+			entry["quarantine_status"] = "Matchmaking pool"
 			entries.append(entry)
-		if _fixed_season_roster:
-			for list: Dictionary in pool.get("inactive_lists", []):
-				var entry := _summarize_list(list)
-				entry["god_name"] = god_name
-				entry["quarantine_status"] = "Season quarantine"
-				entries.append(entry)
+		for list: Dictionary in pool.get("inactive_lists", []):
+			if not bool(list.get("trial_eliminated", false)):
+				continue
+			var entry := _summarize_list(list)
+			entry["god_name"] = god_name
+			entry["quarantine_status"] = "Trial elimination"
+			entries.append(entry)
 	return entries
 
 func set_league_mode(enabled: bool) -> void:
@@ -578,20 +573,49 @@ func sync_community_bots(community_bots_by_id: Dictionary) -> void:
 		var challenger: Dictionary = pool["challenger"]
 		var incumbent_id := str(pool.get("quarantined_id", ""))
 		if not challenger.is_empty() and not keep.call(challenger):
-			pool["challenger"] = {}
-			pool["quarantined_id"] = ""
+			_clear_trial(pool)
 		elif removed_ids.has(incumbent_id) or _is_inactive_community_bot({}, incumbent_id):
 			pool["quarantined_id"] = ""
 		pool["quarantined_ids"] = (pool.get("quarantined_ids", []) as Array).filter(
 			func(id: String) -> bool: return not removed_ids.has(id) and not _is_inactive_community_bot({}, id)
 		)
+		_restore_community_lists(pool)
 	# Community sync can remove bots, promote challengers, or refresh metadata;
 	# persist those changes instead of only saving on result-driven replays.
 	if not removed_ids.is_empty():
 		_state_changed = true
-	if _fixed_season_roster:
-		_add_season_community_bots()
+	_add_community_bots()
 	_rebalance_ladder()
+
+func _restore_community_lists(pool: Dictionary) -> void:
+	var active_ids := {}
+	for list: Dictionary in pool["lists"]:
+		active_ids[list["list_id"]] = true
+	var challenger: Dictionary = pool["challenger"]
+	if bool(challenger.get("is_community_bot", false)):
+		pool["pending"].push_front(challenger)
+		_clear_trial(pool)
+	# Keep the roster copy first. A legacy hold can duplicate an active record.
+	for location in ["pending", "quarantined_lists", "inactive_lists"]:
+		var entries: Array = pool[location]
+		for list: Dictionary in entries.duplicate():
+			if not bool(list.get("is_community_bot", false)):
+				continue
+			list.erase("trial_eliminated")
+			var list_id: String = list["list_id"]
+			if not active_ids.has(list_id):
+				pool["lists"].append(list)
+				active_ids[list_id] = true
+			entries.erase(list)
+			_state_changed = true
+	var quarantine_ids: Array = pool["quarantined_ids"]
+	for list_id: String in quarantine_ids.duplicate():
+		if _community_bots_by_id.has(list_id):
+			quarantine_ids.erase(list_id)
+			_state_changed = true
+	if _community_bots_by_id.has(pool["quarantined_id"]):
+		pool["quarantined_id"] = ""
+		_state_changed = true
 
 func _is_inactive_community_bot(deck: Dictionary, list_id: String) -> bool:
 	return not _community_bots_by_id.has(list_id) and (
@@ -616,10 +640,7 @@ func _apply_community_metadata(deck: Dictionary, submission: Dictionary) -> void
 	_assigned_names_by_deck[_deck_name_key(deck)] = deck["deck_name"]
 
 func finalize_league(god_names: Array[String]) -> Dictionary:
-	# Keeps every seeded bot on the ladder (pre-existing ranked bots plus all
-	# new tournament bots), clears their tournament flags, and marks the weakest
-	# seeded bot of each god as quarantined for forced matchmaking (Iron III and
-	# post-loss Iron/Bronze pairing). Nothing is removed.
+	# Return seeded bots to the regular ladder rules after the tournament.
 	_state_changed = true
 	var summary: Dictionary = {}
 	for god_name in god_names:
@@ -639,23 +660,10 @@ func finalize_league(god_names: Array[String]) -> Dictionary:
 			return _is_stronger_record(second, first)
 		)
 		var best: Dictionary = league_lists[0]
-		var worst: Dictionary = league_lists.back()
 		var best_list_id := str(best.get("list_id", ""))
-		var worst_list_id := str(worst.get("list_id", ""))
-		# Clear the tournament flag on every seeded bot so they are normal
-		# ladder-eligible bots going forward.
 		for list: Dictionary in league_lists:
 			list.erase("league_list")
 			_league_list_ids.erase(str(list.get("list_id", "")))
-		# Mark the weakest seeded bot as quarantined for forced matchmaking.
-		pool["quarantined_lists"] = [worst.duplicate(true)]
-		pool["quarantined_ids"] = [worst_list_id] if not worst_list_id.is_empty() else []
-		pool["quarantined_id"] = worst_list_id
-		# All lists (regular + seeded) stay in the pool and appear on the ladder.
-		pool["lists"] = all_lists
-		var challenger: Dictionary = pool.get("challenger", {})
-		if not challenger.is_empty() and str(challenger.get("list_id", "")) == worst_list_id:
-			pool["challenger"] = {}
 		if _league_list_ids.is_empty():
 			_league_mode = false
 		summary[str(god_name)] = {
@@ -664,9 +672,6 @@ func finalize_league(god_names: Array[String]) -> Dictionary:
 			"kept_wins": int(best.get("wins", 0)),
 			"kept_losses": int(best.get("losses", 0)),
 			"kept_stars": int(best.get("stars", 0)),
-			"quarantined": str(worst.get("deck_name", "")),
-			"quarantined_list_id": worst_list_id,
-			"quarantined_stars": int(worst.get("stars", 0)),
 			"seeded_count": league_lists.size(),
 			"total_lists": all_lists.size(),
 		}
@@ -791,6 +796,7 @@ func dump_bot_deck_results(results: Array[Dictionary]) -> Dictionary:
 func rebuild_league_records(results: Array[Dictionary]) -> Dictionary:
 	_by_god.clear()
 	_eliminated_bot_match_ids.clear()
+	_add_community_bots()
 	# Group results by list_id for the re-registration pass.
 	var results_by_list: Dictionary = {}
 	for result in results:
@@ -900,6 +906,7 @@ func _summarize_list(list: Dictionary) -> Dictionary:
 		"list_id": list["list_id"],
 		"name": list["deck_name"],
 		"owner_name": str(list.get("owner_name", "")),
+		"is_community_bot": bool(list.get("is_community_bot", false)),
 		"stars": list["stars"],
 		"wins": list["wins"],
 		"losses": list["losses"],
@@ -921,9 +928,9 @@ func get_deck_details(list_id: String, quarantined_only: bool = false) -> Dictio
 		for list: Dictionary in pool.get("quarantined_lists", []):
 			if list["list_id"] == list_id and (quarantined_only or bool(list.get("season_qualified", false))):
 				return _deck_details(list)
-		if quarantined_only and _fixed_season_roster:
+		if quarantined_only:
 			for list: Dictionary in pool.get("inactive_lists", []):
-				if list["list_id"] == list_id:
+				if list["list_id"] == list_id and (_fixed_season_roster or bool(list.get("trial_eliminated", false))):
 					return _deck_details(list)
 	return {}
 
@@ -960,8 +967,7 @@ func select_deck(busy_list_ids: Dictionary, rng: RandomNumberGenerator, target_s
 		if not challenger.is_empty():
 			lists.append(challenger)
 		for list: Dictionary in lists:
-			if _is_quarantined_list(pool, list["list_id"]) or bool(list.get("excluded_from_matchmaking", false)) \
-					or busy_list_ids.has(list["list_id"]):
+			if not _is_available_for_matchmaking(pool, list) or busy_list_ids.has(list["list_id"]):
 				continue
 			var gap := absi(_league_for_stars(int(list["stars"])) - target_league)
 			if gap <= MATCHMAKING_LEAGUE_TIER_WINDOW:
@@ -984,7 +990,8 @@ func _select_quarantined_deck(busy_list_ids: Dictionary, rng: RandomNumberGenera
 	for pool: Dictionary in _by_god.values():
 		for list: Dictionary in pool.get("quarantined_lists", []):
 			var list_id := str(list.get("list_id", ""))
-			if bool(list.get("excluded_from_matchmaking", false)) or busy_list_ids.has(list_id):
+			if bool(list.get("is_community_bot", false)) or bool(list.get("excluded_from_matchmaking", false)) \
+					or busy_list_ids.has(list_id):
 				continue
 			var gap := absi(_league_for_stars(int(list["stars"])) - target_league)
 			if gap <= MATCHMAKING_LEAGUE_TIER_WINDOW:
@@ -1001,9 +1008,14 @@ func _select_quarantined_deck(busy_list_ids: Dictionary, rng: RandomNumberGenera
 	return (candidates[rng.randi_range(0, candidates.size() - 1)] as Dictionary).duplicate(true)
 
 func _is_quarantined_list(pool: Dictionary, list_id: String) -> bool:
-	if list_id == pool.get("quarantined_id", ""):
-		return true
 	return list_id in pool.get("quarantined_ids", [])
+
+func _is_available_for_matchmaking(pool: Dictionary, list: Dictionary) -> bool:
+	var list_id: String = list["list_id"]
+	# Saved pools use quarantined_id for the incumbent paused during a trial.
+	var trial_incumbent: bool = not pool["challenger"].is_empty() and list_id == pool["quarantined_id"]
+	return not trial_incumbent and not _is_quarantined_list(pool, list_id) \
+		and not bool(list.get("excluded_from_matchmaking", false))
 
 func _quarantine_release_due(list: Dictionary) -> bool:
 	var games_played := _get_played_match_count(list)
@@ -1026,11 +1038,11 @@ func _release_weak_matchmaking_list(pool: Dictionary, list: Dictionary) -> void:
 	var list_id := str(list["list_id"])
 	var lists: Array = pool["lists"]
 	_clear_quarantine_flags(pool, list_id)
+	list.erase("trial_eliminated")
 	for active: Dictionary in lists:
 		if active["list_id"] == list_id:
 			return
-	if not list.get("excluded_from_matchmaking", false) and _eligible_incumbents(pool).size() < LISTS_PER_GOD \
-			and _get_played_match_count(list) > 0 and not _should_retire_early(list):
+	if not list.get("excluded_from_matchmaking", false) and _eligible_incumbents(pool).size() < LISTS_PER_GOD:
 		_audit_active_list(list)
 		lists.append(list)
 	else:
@@ -1081,8 +1093,7 @@ func select_self_play_pair(
 			lists.append(pool["challenger"])
 		for list: Dictionary in lists:
 			var list_id := str(list["list_id"])
-			if not _is_quarantined_list(pool, list_id) \
-					and not bool(list.get("excluded_from_matchmaking", false)) \
+			if _is_available_for_matchmaking(pool, list) \
 					and not busy_list_ids.has(list_id) \
 					and (allowed_list_ids.is_empty() or allowed_list_ids.has(list_id)):
 				available.append(list)
@@ -1237,6 +1248,8 @@ func load_state(path: String) -> bool:
 	# The loaded state matches the file on disk; only genuine repairs below
 	# (or later refreshes/syncs) should mark state as needing a save.
 	_state_changed = false
+	for pool: Dictionary in _by_god.values():
+		_restore_legacy_holds(pool)
 	if _fixed_season_roster:
 		_rebalance_ladder()
 		return true
@@ -1247,47 +1260,24 @@ func load_state(path: String) -> bool:
 		_last_replayed_id = ""
 	if int(loaded.get("assigned_names_version", 1)) < ASSIGNED_NAMES_VERSION:
 		_migrate_saved_deck_names()
-	if int(loaded.get("quarantine_rules_version", 0)) < QUARANTINE_RULES_VERSION:
-		_recheck_saved_quarantine()
 	_audit_active_lists()
 	_trim_quarantined_lists()
 	_rebalance_ladder()
 	return true
 
-func _recheck_saved_quarantine() -> void:
-	for pool: Dictionary in _by_god.values():
-		var active_by_id := {}
-		for list: Dictionary in pool["lists"]:
-			active_by_id[list["list_id"]] = list
-		# Old seeded holds can duplicate an active entry with a stale record.
-		var held_lists: Array = (pool.get("quarantined_lists", []) as Array).duplicate()
-		# Recovered bots claim any open ladder slots strongest first.
-		held_lists.sort_custom(func(first: Dictionary, second: Dictionary) -> bool:
-			var first_stars := int(first.get("stars", 0))
-			var second_stars := int(second.get("stars", 0))
-			if first_stars != second_stars:
-				return first_stars > second_stars
-			return _get_played_match_count(first) > _get_played_match_count(second)
-		)
-		for held: Dictionary in held_lists:
-			var list_id := str(held["list_id"])
-			var current: Dictionary = active_by_id.get(list_id, held)
-			if bool(current.get("excluded_from_matchmaking", false)):
-				# A submitter-quarantined bot is never a weak-matchmaking candidate.
-				continue
-			var games_played := _get_played_match_count(current)
-			var is_weak := _should_retire_early(current) or (games_played > EARLY_RETIREMENT_GAMES \
-				and 3 * int(current["losses"]) >= 2 * games_played)
-			if is_weak:
-				if active_by_id.has(list_id):
-					held.merge(current, true)
-				continue
-			var is_trial: bool = not pool["challenger"].is_empty() and pool["quarantined_id"] == list_id
-			_release_weak_matchmaking_list(pool, current)
-			if is_trial and active_by_id.has(list_id):
-				# The release cleared a trial incumbent's flag; restore the trial.
-				pool["quarantined_id"] = list_id
-	_state_changed = true
+# Restore holds created before quarantine was limited to trial eliminations.
+func _restore_legacy_holds(pool: Dictionary) -> void:
+	for held: Dictionary in (pool.get("quarantined_lists", []) as Array).duplicate():
+		if bool(held.get("trial_eliminated", false)):
+			continue
+		var list_id: String = held["list_id"]
+		_clear_quarantine_flags(pool, list_id)
+		if not _find_list_by_id(pool, list_id).is_empty():
+			continue
+		if _fixed_season_roster and held.has("season_1") and not bool(held.get("season_qualified", false)):
+			_archive_list(pool, held)
+		else:
+			_admit_list(pool, held)
 
 # Older maps stored a single claim per list ID. The local deck snapshots
 # still identify which deck carried each name, even if the shared claim differed.
@@ -1367,14 +1357,11 @@ func can_play_list(god_name: String, list_id: String) -> bool:
 	if list_id.is_empty():
 		return true
 	var pool: Dictionary = _by_god.get(god_name, {})
-	if pool.is_empty() or _is_quarantined_list(pool, list_id):
+	if pool.is_empty():
 		return false
-	if pool["challenger"].get("list_id", "") == list_id:
-		return true
-	for list: Dictionary in pool["lists"]:
-		if list["list_id"] == list_id:
-			return true
-	return false
+	var list := _find_list_by_id(pool, list_id)
+	return not list.is_empty() and (list == pool["challenger"] or list in pool["lists"]) \
+		and _is_available_for_matchmaking(pool, list)
 
 func _apply_result(result: Dictionary) -> void:
 	_apply_god_result(result)
@@ -1419,9 +1406,6 @@ func _apply_god_result(result: Dictionary) -> void:
 					return
 				if _is_quarantined_list(pool, list_id):
 					_maybe_release_quarantined(pool, list)
-				if _should_retire_early(list) and _qualified_incumbents(pool).size() < LISTS_PER_GOD:
-					_eliminated_bot_match_ids[str(result.get("match_id", ""))] = true
-					_retire_list(pool, list)
 				return
 		for held: Dictionary in pool.get("quarantined_lists", []):
 			if held["list_id"] == list_id:
@@ -1431,8 +1415,7 @@ func _apply_god_result(result: Dictionary) -> void:
 				if held.get("fingerprint", "") != held_fingerprint:
 					held["fingerprint"] = held_fingerprint
 				_update_record(held, outcome, best_of)
-				if not _fixed_season_roster or not held.has("season_1"):
-					_maybe_release_quarantined(pool, held)
+				_maybe_release_quarantined(pool, held)
 				return
 		var inactive: Array = pool.get("inactive_lists", [])
 		for archived: Dictionary in inactive:
@@ -1476,19 +1459,16 @@ func _apply_god_result(result: Dictionary) -> void:
 		for list: Dictionary in lists:
 			if not bool(list.get("is_community_bot", false)) and list.get("fingerprint", "") == fingerprint:
 				_update_record(list, outcome, best_of)
-				if list["list_id"] == pool["quarantined_id"] and not challenger.is_empty():
-					return
-				if _should_retire_early(list) and _qualified_incumbents(pool).size() < LISTS_PER_GOD:
-					_eliminated_bot_match_ids[str(result.get("match_id", ""))] = true
-					_retire_list(pool, list)
 				return
 		if not bool(challenger.get("is_community_bot", false)) and challenger.get("fingerprint", "") == fingerprint:
 			_update_record(challenger, outcome, best_of)
 			return
-		for location in ["pending", "inactive_lists"]:
+		for location in ["pending", "quarantined_lists", "inactive_lists"]:
 			for entry: Dictionary in pool.get(location, []):
 				if _is_anonymous_entry(entry) and entry.get("fingerprint", "") == fingerprint:
 					_update_record(entry, outcome, best_of)
+					if location == "quarantined_lists":
+						_maybe_release_quarantined(pool, entry)
 					return
 
 	var self_play_name := ""
@@ -1533,15 +1513,10 @@ func _apply_god_result(result: Dictionary) -> void:
 	elif not _is_generic_bot_name(initial_deck_name) and not name_key.is_empty():
 		_assigned_names_by_deck[name_key] = initial_deck_name
 	_update_record(new_list, outcome, best_of)
-	# A historical result carrying an existing ladder id is restoring an
-	# established bot, so don't let a single early loss discard it. New
-	# challengers (no stable list id) still use the early-retirement rule.
-	if _should_retire_early(new_list) and list_id.is_empty():
-		return
 	_admit_list(pool, new_list)
 
 func _admit_list(pool: Dictionary, list: Dictionary) -> void:
-	if _eligible_incumbents(pool).size() >= LISTS_PER_GOD:
+	if not bool(list.get("is_community_bot", false)) and _eligible_incumbents(pool).size() >= LISTS_PER_GOD:
 		pool["pending"].append(list)
 		return
 	_name_list(list, pool["lists"])
@@ -1549,8 +1524,9 @@ func _admit_list(pool: Dictionary, list: Dictionary) -> void:
 
 func _eligible_incumbents(pool: Dictionary) -> Array:
 	return (pool.get("lists", []) as Array).filter(func(list: Dictionary) -> bool:
-		return not bool(list.get("excluded_from_matchmaking", false)) \
-			and list["list_id"] not in pool.get("quarantined_ids", [])
+		return not bool(list.get("is_community_bot", false)) \
+			and not bool(list.get("excluded_from_matchmaking", false)) \
+			and not _is_quarantined_list(pool, list["list_id"])
 	)
 
 func _qualified_incumbents(pool: Dictionary) -> Array:
@@ -1595,12 +1571,15 @@ func _rebalance_god_pool(pool: Dictionary, best_of: int) -> void:
 			qualified.append_array(qualified_pending)
 			_state_changed = true
 
-	if lists.size() == LISTS_PER_GOD and pending.is_empty() and pool["challenger"].is_empty():
+	var system_list_count := lists.filter(func(list: Dictionary) -> bool:
+		return not bool(list.get("is_community_bot", false))
+	).size()
+	if system_list_count == LISTS_PER_GOD and pending.is_empty() and pool["challenger"].is_empty():
 		return
 	qualified.sort_custom(_is_higher_ranked)
 	var incumbents := qualified.slice(0, LISTS_PER_GOD)
 	for list: Dictionary in lists.duplicate():
-		if list in incumbents:
+		if bool(list.get("is_community_bot", false)) or list in incumbents:
 			continue
 		lists.erase(list)
 		# Weak matchmaking can already have its own copy of this record.
@@ -1632,13 +1611,13 @@ func _rebalance_god_pool(pool: Dictionary, best_of: int) -> void:
 		if remaining > 0 and _can_reach_incumbent(challenger, weakest, remaining, best_of):
 			return
 		if remaining <= 0 and _compare_trial_records(challenger, weakest) > 0:
-			lists[lists.find(weakest)] = challenger
-			_archive_list(pool, weakest)
+			_retire_list(pool, weakest)
+			lists.append(challenger)
 			incumbents[LISTS_PER_GOD - 1] = challenger
 			incumbents.sort_custom(_is_higher_ranked)
 			weakest = incumbents.back()
 		else:
-			_archive_list(pool, challenger)
+			_hold_retired_list(pool, challenger)
 		_clear_trial(pool)
 
 func _clear_trial(pool: Dictionary) -> void:
@@ -1664,24 +1643,12 @@ func _update_record(list: Dictionary, outcome: String, best_of: int = 1) -> void
 	RankedProgressionScript.apply_bot_result(
 		list, outcome, RankedProgressionScript.star_multiplier_for_format(best_of))
 
-func _should_retire_early(list: Dictionary) -> bool:
-	if _fixed_season_roster and (list.has("season_1") or bool(list.get("is_community_bot", false))):
-		return false
-	var games_played := _get_played_match_count(list)
-	if games_played <= 0 or games_played > EARLY_RETIREMENT_GAMES:
-		return false
-	if games_played <= EARLY_QUARANTINE_MAX_GAMES:
-		return EARLY_QUARANTINE_WIN_RATE_DENOMINATOR * int(list["wins"]) \
-			< EARLY_QUARANTINE_WIN_RATE_NUMERATOR * games_played
-	return 3 * int(list["losses"]) >= 2 * games_played
-
-## Weak bots removed for performance
-## are held for forced matchmaking (Iron III and post-loss Iron/Bronze pairing)
-## instead of discarded, and can earn their way back through the release rule.
+## Bots eliminated by a trial can earn their way back through weak matchmaking.
 func _hold_retired_list(pool: Dictionary, list: Dictionary) -> void:
 	var list_id := str(list.get("list_id", ""))
 	if list_id.is_empty():
 		return
+	list["trial_eliminated"] = true
 	var qlists: Array = pool.get("quarantined_lists", []).duplicate()
 	# Keep only the configured number of quarantined bots per god; archive the
 	# rest instead of holding them in weak matchmaking.
@@ -1698,7 +1665,9 @@ func _hold_retired_list(pool: Dictionary, list: Dictionary) -> void:
 			already_held = true
 			break
 	if not already_held:
-		qlists.append(list.duplicate(true))
+		var held := list.duplicate(true)
+		held.erase("trial_target_games")
+		qlists.append(held)
 		pool["quarantined_lists"] = qlists
 
 func _archive_list(pool: Dictionary, list: Dictionary) -> void:

@@ -1371,7 +1371,7 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 			elif index == 7:
 				deck.merge({"wins": 5, "losses": 2, "stars": 5}, true)
 			elif index == 8:
-				deck.merge({"wins": 0, "losses": 8, "stars": 0}, true)
+				deck.merge({"wins": 0, "losses": 8, "stars": 0, "trial_eliminated": true}, true)
 			elif index == 9:
 				deck.merge({"wins": 13, "losses": 7, "stars": 1}, true)
 			elif index >= 10:
@@ -9772,6 +9772,8 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	lobby.match_history_store = reader
 	var seek := lobby._create_server_bot_seek(true)
 	var pool_for_seek := lobby._ranked_bot_deck_pool
+	if lobby._find_rank_matched_bot_deck(1, "human_account").get("bot_list_id") != "bot_win":
+		failures.append("Iron III could not use regular matchmaking while no bots had failed a trial")
 	var held_id := pool_for_seek.register_league_list("Thor", {
 		"deck_name": "Thor: Held Test Bot", "cards": _known_good_deck_counts(),
 		"reinforcements": {}, "special_setup": {},
@@ -9828,8 +9830,7 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 		var battle: Dictionary = recent["matches"][0]
 		if battle["players"][1]["name"] != "Odin: Test" or battle["battle"].get("turns") != 9:
 			failures.append("Self-play history lost the names or battle summary")
-	# The new 20-game threshold quarantines a bot on its first rated loss. Give
-	# the losing Thor seat an extra prior win so this still tests promotion.
+	# Give the losing Thor seat an extra prior win to exercise record replay.
 	var thor_seed := _bot_pool_result("thor_seed", "bot_win", {"Thor": 1, "Berserker": 3}, "win")
 	thor_seed["god_name"] = "Thor"
 	thor_seed["bot_name"] = "Thor: Bloodaxe"
@@ -9990,8 +9991,9 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	pool.refresh(results)
 	var candidate := pool.select_deck({}, rng, 1)
 	if pool.can_play_list("Thor", "list_0") or not pool.can_play_list("Thor", "list_1") \
-			or candidate.is_empty() or pool.get_deck_details("candidate").is_empty():
-		failures.append("Adding a bot above capacity did not quarantine an incumbent while preserving same-tier matching")
+			or candidate.is_empty() or pool.get_deck_details("candidate").is_empty() \
+			or not pool.get_quarantined_ladder_summary().is_empty():
+		failures.append("A trial incumbent did not sit out separately from the quarantine pool")
 	var high_rank_results := results.duplicate()
 	for i in range(14):
 		high_rank_results.append(_bot_pool_result("ranked_%d" % i, "list_1", {}, "win"))
@@ -10058,7 +10060,7 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	var ladder_summary := pool.get_ladder_summary()
 	var thor: Dictionary = ladder_summary["gods"][0]
 	var challenger: Dictionary = thor["challenger"]
-	if thor["lists"].size() != list_capacity or not thor["lists"][0]["quarantined"] \
+	if thor["lists"].size() != list_capacity or thor["lists"][0]["quarantined"] \
 			or challenger.get("matches_played") != 7 or challenger.get("wins") != 7 \
 			or challenger.get("losses") != 0 or challenger.get("draws") != 0 \
 			or challenger.has("cards") or challenger.get("trial_length") != 8:
@@ -10077,6 +10079,8 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 		failures.append("Bot ladder still showed a trial after the challenger matched the incumbent's game count")
 	if not pool.get_deck_details("candidate").is_empty():
 		failures.append("Bot ladder still returned a retired challenger deck")
+	if pool.select_deck({}, rng, 0, true).get("list_id") != "candidate":
+		failures.append("A failed challenger did not enter the quarantine matchmaking pool")
 
 	var early_retirement_results: Array[Dictionary] = results.slice(0, results.size() - 8)
 	early_retirement_results.append(_bot_pool_result("early_candidate", "", {"Thor": 1, "Early Challenger": 40}, "win"))
@@ -10092,7 +10096,7 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	early_summary = early_retirement_pool.get_ladder_summary()["gods"][0]
 	if early_summary["challenger"].get("list_id") != "next_candidate" \
 			or early_retirement_pool.can_play_list("Thor", "early_candidate") \
-			or early_retirement_pool._by_god["Thor"]["inactive_lists"][0].get("losses") != 1:
+			or early_retirement_pool.get_deck_details("early_candidate", true).get("losses") != 1:
 		failures.append("An eliminated challenger did not retain its record and yield to the next entrant")
 
 	# A draw keeps the challenger in reach of 7-0-1 only if an all-win finish
@@ -10102,25 +10106,6 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	if early_retirement_pool._can_reach_incumbent(projection, incumbent, 6, 1) \
 			or not early_retirement_pool._can_reach_incumbent(projection, incumbent, 6, 3):
 		failures.append("Challenger elimination ignored draws or the format's maximum possible stars")
-
-	var threshold_pool := RankedBotDeckPoolScript.new()
-	var early_quarantine_cases: Array[Dictionary] = [
-		{"wins": 1, "losses": 1, "draws": 0, "expected": true},
-		{"wins": 2, "losses": 1, "draws": 0, "expected": false},
-		{"wins": 10, "losses": 10, "draws": 0, "expected": true},
-		{"wins": 11, "losses": 9, "draws": 0, "expected": false},
-		{"wins": 11, "losses": 8, "draws": 1, "expected": false},
-		{"wins": 9, "losses": 9, "draws": 2, "expected": true},
-		{"wins": 11, "losses": 10, "draws": 0, "expected": false},
-		{"wins": 7, "losses": 14, "draws": 0, "expected": true},
-		{"wins": 20, "losses": 40, "draws": 0, "expected": true},
-		{"wins": 21, "losses": 42, "draws": 0, "expected": false},
-	]
-	for case: Dictionary in early_quarantine_cases:
-		if threshold_pool._should_retire_early(case) != bool(case["expected"]):
-			failures.append("Early quarantine threshold mismatch: %d-%d-%d" % [
-				int(case["wins"]), int(case["losses"]), int(case["draws"]),
-			])
 
 	var variety_results: Array[Dictionary] = []
 	for i in range(list_capacity):
@@ -10134,7 +10119,7 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	var variety_pool := RankedBotDeckPoolScript.new()
 	variety_pool.refresh(variety_results)
 	if not variety_pool.can_play_list("Thor", "distinct") or variety_pool.can_play_list("Thor", "variety_list_0") \
-			or not variety_pool.select_deck({}, rng, 0, true).is_empty():
+			or variety_pool.select_deck({}, rng, 0, true).get("list_id") != "variety_list_0":
 		failures.append("A challenger with a better equal-length record did not replace the weakest incumbent")
 
 	var streak_results: Array[Dictionary] = []
@@ -10189,22 +10174,27 @@ func _check_quarantined_bot_release(failures: PackedStringArray) -> void:
 	var pool := RankedBotDeckPoolScript.new()
 	var rng := RandomNumberGenerator.new()
 	pool.refresh(results)
-	if pool.can_play_list("Thor", "release") or pool.select_deck({}, rng, 0, true).get("list_id") != "release":
-		failures.append("A weak 1-1 bot was unavailable in weak matchmaking")
+	if not pool.can_play_list("Thor", "release") or not pool.select_deck({}, rng, 0, true).is_empty():
+		failures.append("An ordinary loss quarantined a bot outside a challenger trial")
+	var god_pool: Dictionary = pool._by_god["Thor"]
+	pool._retire_list(god_pool, pool._find_list_by_id(god_pool, "release"))
 	var comeback := _bot_pool_result("release_comeback", "release", {}, "win")
-	var full_results := results.duplicate()
 	results.append(comeback)
 	pool.refresh(results)
 	if not pool.can_play_list("Thor", "release") or not pool.get_quarantined_ladder_summary().is_empty():
 		failures.append("A recovered bot did not reclaim an available ladder slot")
 
+	var full_results: Array[Dictionary] = results.slice(0, 2)
+	var full_pool := RankedBotDeckPoolScript.new()
+	full_pool.refresh(full_results)
+	var full_god_pool: Dictionary = full_pool._by_god["Thor"]
+	full_pool._retire_list(full_god_pool, full_pool._find_list_by_id(full_god_pool, "release"))
 	for i in range(RankedBotDeckPoolScript.LISTS_PER_GOD):
 		full_results.append(_bot_pool_result("full_slot_%d" % i, "full_bot_%d" % i, {"Thor": 1, "Slot %d" % i: 40}, "win"))
 		for game in range(7):
 			full_results.append(_bot_pool_result("full_seed_%d_%d" % [i, game], "full_bot_%d" % i, {}, "win"))
 	full_results.append(comeback)
 	full_results.append(_bot_pool_result("displacing_win", "displacing", {"Thor": 1, "Different": 40}, "win"))
-	var full_pool := RankedBotDeckPoolScript.new()
 	full_pool.refresh(full_results)
 	if full_pool.can_play_list("Thor", "release") or not full_pool.select_deck({}, rng, 0, true).is_empty():
 		failures.append("A recovered or displaced bot entered weak matchmaking on a full ladder")
@@ -10218,19 +10208,14 @@ func _check_quarantined_bot_release(failures: PackedStringArray) -> void:
 		"reinforcements": {}, "special_setup": {},
 	}, "held_league_bot")
 	league_pool.finalize_league(["Thor"] as Array[String])
-	for game in range(2):
-		league_pool._apply_result(_bot_pool_result("league_win_%d" % game, "held_league_bot", {}, "win"))
-	if league_pool.can_play_list("Thor", "held_league_bot"):
-		failures.append("An intentionally held league bot was released before three matches")
-	league_pool._apply_result(_bot_pool_result("league_win_final", "held_league_bot", {}, "win"))
 	if not league_pool.can_play_list("Thor", "held_league_bot") \
 			or not league_pool.get_quarantined_ladder_summary().is_empty():
-		failures.append("A recovered league bot still had quarantine flags")
+		failures.append("League finalization quarantined a bot outside a challenger trial")
 
 
 func _check_legacy_quarantine_recheck(failures: PackedStringArray) -> void:
 	var pool := RankedBotDeckPoolScript.new()
-	for id in ["strong", "unbeaten", "weak", "excluded"]:
+	for id in ["strong", "unbeaten", "weak", "trial_loser"]:
 		pool._apply_result(_bot_pool_result(id, id, {"Thor": 1, id: 40}, "win"))
 	var god_pool: Dictionary = pool._by_god["Thor"]
 	for list: Dictionary in god_pool["lists"]:
@@ -10240,9 +10225,9 @@ func _check_legacy_quarantine_recheck(failures: PackedStringArray) -> void:
 				list["losses"] = 1
 			"weak":
 				list["losses"] = 4
-			"excluded":
-				list["excluded_from_matchmaking"] = true
 		pool._hold_retired_list(god_pool, list)
+		if list["list_id"] != "trial_loser":
+			god_pool["quarantined_lists"].back().erase("trial_eliminated")
 	god_pool["lists"].clear()
 	var path := "user://preflight_legacy_quarantine_%d.json" % OS.get_process_id()
 	var saved := JsonStoreScript.save_json(path, {"by_god": pool._by_god}, "PreflightProbe")
@@ -10253,12 +10238,13 @@ func _check_legacy_quarantine_recheck(failures: PackedStringArray) -> void:
 		var held_ids := {}
 		for entry: Dictionary in restored.get_quarantined_ladder_summary():
 			held_ids[str(entry["list_id"])] = true
-		if held_ids.size() != 2 or not held_ids.has("weak") or not held_ids.has("excluded") \
+		if held_ids.size() != 1 or not held_ids.has("trial_loser") \
 				or not restored.needs_save() \
 				or int(restored.get_deck_details("strong").get("wins", 0)) != 9 \
 				or int(restored.get_deck_details("unbeaten").get("wins", 0)) != 1 \
-				or restored.select_deck({}, RandomNumberGenerator.new(), 0, true).get("list_id") != "weak":
-			failures.append("Saved quarantine recheck failed to restore winning bots and retain the weak bot")
+				or int(restored.get_deck_details("weak").get("losses", 0)) != 4 \
+				or restored.select_deck({}, RandomNumberGenerator.new(), 0, true).get("list_id") != "trial_loser":
+			failures.append("Saved quarantine migration failed to restore legacy holds and keep trial eliminations")
 	DirAccess.remove_absolute(path)
 
 ## A user-submitted bot must carry its replayed ladder record into every hosted
@@ -10268,6 +10254,7 @@ func _check_community_bot_rank_badge(failures: PackedStringArray) -> void:
 	var store := MatchHistoryStoreScript.new(storage_file, true)
 	var lobby := LobbyServerScript.new()
 	lobby.match_history_store = store
+	lobby.account_store = BadgeTestAccountStore.new()
 	var owner_id := "community_owner_%d" % OS.get_process_id()
 	var bot_dir := ServerPathsScript.get_server_data_file_path("community_bot_pool")
 	var bot_id := "probebot_%d" % OS.get_process_id()
@@ -10337,6 +10324,13 @@ func _check_community_bot_rank_badge(failures: PackedStringArray) -> void:
 	if fresh.is_empty() or int(fresh.get("stars", -1)) != 0 or int(fresh.get("bot_stars", -1)) != 0 \
 			or int(fresh.get("win_streak", -1)) != 0:
 		failures.append("A community bot without recorded results did not default to zero stars")
+	for format in [1, 3]:
+		var owner_search := lobby._build_ladder_page({"request_id": format, "best_of": format, "search_query": "probe owner"})
+		var found_ids: Array = owner_search["ladder"].map(func(row: Dictionary) -> String: return row["list_id"])
+		var name_search := lobby._build_ladder_page({"request_id": format + 4, "best_of": format, "search_query": "fresh bot"})
+		if bot_id not in found_ids or fresh_bot_id not in found_ids or name_search["ladder"].size() != 1 \
+				or name_search["ladder"][0]["list_id"] != fresh_bot_id:
+			failures.append("Bo%d ladder search hid a community submission without a distinct deck or rated record" % format)
 	if DirAccess.copy_absolute(bot_path, bot_path + ".bak") != OK:
 		failures.append("Could not write the community bot backup fixture")
 	lobby.session_id_by_peer[2] = "community_probe_session"
@@ -10440,6 +10434,7 @@ func _check_community_bot_replay_identity(failures: PackedStringArray) -> void:
 		return
 	cached_old.erase("is_community_bot")
 	god_pool["quarantined_lists"].append(cached_old.duplicate(true))
+	pool._retire_list(god_pool, pool._find_list_by_id(god_pool, current_id))
 	var cache_path := ProjectSettings.globalize_path("user://preflight_community_bot_pool_%d.json" % OS.get_process_id())
 	var restored := RankedBotDeckPoolScript.new()
 	if not pool.save_state(cache_path, results.size()) or not restored.load_state(cache_path):
@@ -10454,7 +10449,7 @@ func _check_community_bot_replay_identity(failures: PackedStringArray) -> void:
 			or restored.select_deck({}, RandomNumberGenerator.new(), 0).get("list_id") != current_id \
 			or int(current_record.get("wins", 0)) != 1 or int(current_record.get("stars", 0)) != 1 \
 			or int(current_record.get("win_streak", 0)) != 1 or current_record.get("deck_name") != current_bot["deck_name"]:
-		failures.append("A stale community bot remained playable or changed the current submission's record")
+		failures.append("Community sync did not remove the deleted bot and restore the active submission's record")
 
 	# A late finish from the deleted bot still publishes match history, but must
 	# never replay into the resubmission, even when the deck and owner match.
