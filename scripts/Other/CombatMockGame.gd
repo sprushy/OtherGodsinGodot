@@ -27,6 +27,12 @@ const LamashatuAbilityBadgeCursorSource = preload("res://images/ability_badges/L
 const NimuePresentAbilityBadgeCursorSource = preload("res://images/ability_badges/NimuePresentBadge.png")
 const ASKELLADEN_FIGHT_BADGE := preload("res://images/ability_badges/AskelladenFightBadge.png")
 const ASKELLADEN_RETREAT_BADGE := preload("res://images/ability_badges/AskelladenRetreatBadge.png")
+const RETREAT_CHOICE_COLOR := Color(0.27, 0.92, 0.43)
+const FIGHT_CHOICE_COLOR := Color(0.98, 0.22, 0.24)
+const RETREAT_PREVIEW_OUTLINE := Color(0.10, 0.04, 0.06, 0.94)
+const RETREAT_BADGE_IDLE_GLOW := Color(0.32, 0.68, 1.0, 0.34)
+const RETREAT_BADGE_IDLE_GLOW_SIZE := 11
+const RETREAT_BADGE_GLOW_SECONDS := 0.18
 const AncientPyreCursorSource = preload("res://images/ui/cursors/PyreCursor.png")
 const TezTitlacauanCursorSource = preload("res://images/ui/cursors/SlaveCollar Cursor.png")
 const AnointingStatueCursorSource = preload("res://scripts/Other/Annointing Statue Cursor.png")
@@ -44,7 +50,6 @@ const DEUCALIONS_INFANTS_CURSOR_IMAGE_PATH := "res://images/ui/cursors/Deucalion
 const APHRODITE_CURSOR_IMAGE_PATH := "res://images/ui/cursors/AphroditeCursor.png"
 const GAMBANTEINN_CURSOR_IMAGE_PATH := "res://images/ui/cursors/GambanteinnCursor.png"
 const DIVINE_LIGHTNING_CURSOR_IMAGE_PATH := "res://images/ui/cursors/DivineLightningCursor.png"
-const SNOWBALL_CURSOR_IMAGE_PATH := "res://images/ui/cursors/SnowballCursor.png"
 const NIMUE_ENTOMB_CURSOR_IMAGE_PATH := "res://images/ui/cursors/NimueEntombCursor.png"
 const VOID_CURSOR_IMAGE_PATH := "res://images/ui/cursors/VoidCursor.png"
 const RUNIC_SPELLBREAKER_CURSOR_IMAGE_PATH := "res://images/ui/cursors/RunicSpellbreakerCursor.png"
@@ -62,6 +67,8 @@ const CardGraveAnimationScript = preload("res://scripts/ui/CardGraveAnimation.gd
 const CardVoidEffectScript = preload("res://scripts/ui/CardVoidEffect.gd")
 const MeteorStormEffectScript = preload("res://scripts/ui/MeteorStormEffect.gd")
 const DivineLightningEffectScript = preload("res://scripts/ui/DivineLightningEffect.gd")
+const SnowballThrowEffectScript = preload("res://scripts/ui/SnowballThrowEffect.gd")
+const SnowballPileEffectScript = preload("res://scripts/ui/SnowballPileEffect.gd")
 const OccultSingularityEffectScript = preload("res://scripts/ui/OccultSingularityEffect.gd")
 const RagnarokSerpentEffectScript = preload("res://scripts/ui/RagnarokSerpentEffect.gd")
 const BoardScorchMarksScript = preload("res://scripts/ui/BoardScorchMarks.gd")
@@ -468,6 +475,7 @@ var _pending_grave_flights: Dictionary = {}
 var _grave_flight_owners: Dictionary = {}
 var _active_board_effects: Array[Control] = []
 var _board_scorch_marks: Dictionary = {}
+var _snowball_piles: Dictionary[String, SnowballPileEffectScript] = {}
 var _pending_visual_game_result: Dictionary = {}
 var _ranked_match_result: Dictionary = {}
 var _next_mill_flight_msec: Dictionary = {}
@@ -492,8 +500,12 @@ var pyre_source: AncientPyre = null
 var awaiting_anointing_target: bool = false
 var anointing_source: AnointingStatue = null
 var _pending_retreat_uid: String = ""
+var _pending_retreat_opposing_uid: String = ""
+var _pending_retreat_deck_owner_indices: Dictionary = {}
 var _pending_retreat_prompt_id: int = -1
 var _retreat_prompt_panel: Control = null
+var _retreat_preview_layer: Node2D = null
+var _retreat_preview_returns_to_decks: bool = false
 var _draw_offer_prompt_panel: Control = null
 var _pending_draw_offer_from_index: int = -1
 var _awaiting_creature_sacrifice: bool = false
@@ -953,6 +965,7 @@ var _pending_ranked_timeout_priority_pass_turn: int = -1
 const TRANSIENT_UI_Z_INDEX := 2200
 const HOVER_PREVIEW_Z_INDEX := TRANSIENT_UI_Z_INDEX + 50
 const PRIORITY_SEAL_Z_INDEX := TRANSIENT_UI_Z_INDEX + 105
+const DECISION_PROMPT_Z_INDEX := TRANSIENT_UI_Z_INDEX + 105
 const MATCH_REPLAY_MAX_ENTRIES := 250
 const ACTION_LOG_PREVIEW_COUNT := 4
 const BOARD_ZONE_COLUMN_GAP := 2.0
@@ -1884,7 +1897,7 @@ func _show_draw_offer_prompt(from_player_index: int) -> void:
 
 	center.add_child(panel)
 	add_child(center)
-	_promote_transient_ui(center, TRANSIENT_UI_Z_INDEX + 105)
+	_promote_transient_ui(center, DECISION_PROMPT_Z_INDEX)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 func _make_draw_offer_choice(caption: String, accept: bool) -> Button:
@@ -3264,6 +3277,10 @@ func _get_selection_cursor_mode() -> String:
 	var hand_drag_cursor_mode := _get_hand_drag_selection_cursor_mode()
 	if not hand_drag_cursor_mode.is_empty():
 		return hand_drag_cursor_mode
+	if _has_overlay_selection_cursor_mode("snowball") \
+			or (_has_pending_click_selection() and _pending_click_selection_source is Snowball) \
+			or (awaiting_spell_target and spell_waiting_for_target is Snowball):
+		return "snowball"
 	if _has_overlay_selection_cursor_mode("pai_long_autumn_king_weather") \
 		or _has_overlay_selection_cursor_mode("pai_long_weather_draw"):
 		return "pai_long_weather"
@@ -3285,8 +3302,6 @@ func _get_selection_cursor_mode() -> String:
 		return "gambanteinn"
 	if _has_overlay_selection_cursor_mode("divine_lightning"):
 		return "divine_lightning"
-	if _has_overlay_selection_cursor_mode("snowball"):
-		return "snowball"
 	if _has_overlay_selection_cursor_mode("nimue_entomb"):
 		return "nimue_entomb"
 	if _has_overlay_selection_cursor_mode("void"):
@@ -3836,7 +3851,9 @@ func _apply_divine_lightning_cursor() -> bool:
 func _apply_snowball_cursor() -> bool:
 	var target_height := UIArtScalerScript.get_board_cursor_target_height(SNOWBALL_CURSOR_TARGET_HEIGHT, PREFERRED_BOARD_ZONE_EXTENT)
 	if _snowball_cursor_texture == null or _snowball_cursor_target_height != target_height:
-		_snowball_cursor_texture = _load_cursor_texture_from_image_path(SNOWBALL_CURSOR_IMAGE_PATH, target_height)
+		var cell := SnowballThrowEffectScript.ROTATION_CELL
+		var frame := SnowballThrowEffectScript.ROTATION_SHEET.get_image().get_region(Rect2i(0, 0, cell, cell))
+		_snowball_cursor_texture = UIArtScalerScript.build_cursor_texture(ImageTexture.create_from_image(frame), target_height)
 		_snowball_cursor_target_height = target_height
 	if _snowball_cursor_texture == null:
 		return false
@@ -4619,6 +4636,8 @@ func _process(delta: float) -> void:
 	_layout_match_grave_turn_label()
 	_sync_turn_start_props()
 	_layout_turn_start_props()
+	if is_instance_valid(_retreat_preview_layer) and _retreat_preview_layer.is_visible_in_tree():
+		_retreat_preview_layer.queue_redraw()
 	_sync_observer_series_format_label()
 	_sync_priority_control_turn_boundary()
 	_sync_turn_activity_timers()
@@ -7765,6 +7784,7 @@ func _do_update_ui(expected_generation: int = -1) -> void:
 	_restore_active_raven_prime_prompt_overlay()
 	_resync_raven_prime_prompts_from_match_state()
 	_resync_gala_tura_prompt_from_match_state()
+	_sync_snowball_piles()
 	_sync_heavy_snow_weather_visuals()
 	_sync_drought_weather_visuals()
 	# Hand redraws append new controls; the shelving dialog must keep input priority.
@@ -13583,6 +13603,8 @@ func _on_power_pressed(power: PowerCard) -> void:
 			_show_divine_caprice_prompt(power as DivineCaprice)
 		elif power is ManaGuard:
 			_show_mana_guard_prompt(power as ManaGuard)
+		elif power is SupplyDisruption:
+			_show_supply_disruption_options(power as SupplyDisruption)
 		elif power is AllfathersSacrifice:
 			var allfather := power as AllfathersSacrifice
 			var on_choose_allfather_spell := func(chosen_card: Card) -> void:
@@ -13636,6 +13658,48 @@ func _on_power_pressed(power: PowerCard) -> void:
 			_set_action_label_text(power.card_name + " ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â needs " + str(power.mana_cost) + " mana to unlock.")
 		else:
 			_set_action_label_text(power.card_name + " ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â cannot activate right now.")
+
+func _show_supply_disruption_options(power: SupplyDisruption) -> void:
+	_close_context_menu()
+	_hide_power_hover_popup()
+	var panel := PanelContainer.new()
+	panel.add_to_group("stealth_fog_clear_ui")
+	panel.add_theme_stylebox_override("panel", _make_god_dialogue_style())
+	var options := VBoxContainer.new()
+	options.add_theme_constant_override("separation", 4)
+	panel.add_child(options)
+
+	var title := Label.new()
+	title.text = "%s (%d tactic counters)" % [power.card_name, power.tactic_counters]
+	options.add_child(title)
+	var labels := {
+		SupplyDisruption.SHUFFLE_OWN_DECK: "Shuffle your deck (%d)" % SupplyDisruption.SHUFFLE_COST,
+		SupplyDisruption.SHUFFLE_OPPONENT_DECK: "Shuffle opponent's deck (%d)" % SupplyDisruption.SHUFFLE_COST,
+		SupplyDisruption.PREVENT_UPKEEP_CHOICE: "Prevent opponent's next upkeep choice (%d)" % SupplyDisruption.PREVENT_UPKEEP_COST,
+	}
+	for mode: String in labels:
+		var button := Button.new()
+		button.text = labels[mode]
+		button.disabled = not power.can_activate_mode(game_manager, mode)
+		button.pressed.connect(_submit_supply_disruption_mode.bind(power.uid, mode))
+		options.add_child(button)
+	var cancel := Button.new()
+	cancel.text = "Cancel"
+	cancel.pressed.connect(_close_context_menu)
+	options.add_child(cancel)
+
+	_context_menu = panel
+	add_child(panel)
+	_promote_transient_ui(panel, CONTEXT_MENU_Z_INDEX)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	var mouse_pos := get_global_mouse_position()
+	panel.global_position = mouse_pos
+	call_deferred("_clamp_context_menu_to_viewport", panel, mouse_pos)
+
+func _submit_supply_disruption_mode(power_uid: String, mode: String) -> void:
+	_close_context_menu()
+	if game_input != null:
+		game_input.submit_action({type = "activate_power", power_uid = power_uid, mode = mode})
 
 func _begin_tonal_extraction_unlock_selection(power: TonalExtraction) -> void:
 	if power == null or game_manager == null:
@@ -15676,7 +15740,8 @@ func _retry_empty_zone_pressed(
 	selected_card_uid: String = "",
 	replay_placement_mode: String = "",
 	pending_move_uid: String = "",
-	indicated_move_uid: String = ""
+	indicated_move_uid: String = "",
+	snowball_from_hand: bool = false
 ) -> void:
 	var zone := _resolve_zone_replay_data(zone_data)
 	if zone != null:
@@ -15689,7 +15754,7 @@ func _retry_empty_zone_pressed(
 			_pending_move_card = game_manager.get_card_by_uid(pending_move_uid)
 		if not indicated_move_uid.is_empty():
 			_indicated_move_card = game_manager.get_card_by_uid(indicated_move_uid)
-		_on_empty_zone_pressed(zone)
+		_on_empty_zone_pressed(zone, snowball_from_hand)
 
 func _retry_card_drag_released(card_uid: String, drop_pos: Vector2, card_rotated: bool, card_stealth: bool) -> void:
 	var card := _get_hand_interaction_card_by_uid(card_uid)
@@ -16208,6 +16273,9 @@ func _try_activate_owned_board_hex(card: Card) -> bool:
 		return false
 	if game_manager == null or not game_manager.action_stack.is_empty():
 		return false
+	if card is ArtOfWar and not card.is_prepared:
+		_prompt_art_of_war_tactic(card as ArtOfWar)
+		return true
 	var hex := card as HexCard
 	if not hex.can_activate_prepared(game_manager, card.card_owner):
 		_set_action_label_text(game_manager.get_activation_mana_unavailable_text(card) if game_manager.has_insufficient_activation_mana(card, true, card.card_owner) else card.card_name + " is not ready to activate yet.")
@@ -16220,6 +16288,63 @@ func _try_activate_owned_board_hex(card: Card) -> bool:
 	var hex_uid: String = card.get("uid") if "uid" in card else ""
 	game_input.submit_action({type = "activate_prepared_hex", hex_uid = hex_uid})
 	return true
+
+func _prompt_art_of_war_tactic(art: ArtOfWar) -> void:
+	var targets := art.get_valid_tactic_targets(game_manager)
+	if targets.is_empty():
+		_set_action_label_text("Art of War has no available tactic.")
+		return
+	selected_card = null
+	_prompt_card_target_selection(art, targets, _show_art_of_war_options.bind(art))
+
+func _show_art_of_war_options(creature: Card, art: ArtOfWar) -> void:
+	if not art.can_use_tactic(game_manager, creature, ArtOfWar.CHANGE_STANCE, null):
+		return
+	_close_context_menu()
+	var panel := PanelContainer.new()
+	panel.add_to_group("stealth_fog_clear_ui")
+	panel.add_theme_stylebox_override("panel", _make_god_dialogue_style())
+	var options := VBoxContainer.new()
+	options.add_theme_constant_override("separation", 4)
+	panel.add_child(options)
+
+	var title := Label.new()
+	title.text = "%s (%d tactic counter)" % [creature.card_name, ArtOfWar.TACTIC_COST]
+	options.add_child(title)
+	var stance := Button.new()
+	stance.text = "Switch to Defensive" if creature.creature_mode == Card.CreatureMode.AGGRESSIVE else "Switch to Aggressive"
+	stance.pressed.connect(_submit_art_of_war_tactic.bind(art.uid, creature.uid, ArtOfWar.CHANGE_STANCE, {}))
+	options.add_child(stance)
+	for zone in art.get_valid_move_zones(creature):
+		var move := Button.new()
+		var row := "Frontline" if zone.zone_type == Zone.ZoneType.FRONTLINE else "Reserve"
+		move.text = "Move to %s %d" % [row, zone.zone_index + 1]
+		move.pressed.connect(_submit_art_of_war_tactic.bind(
+			art.uid, creature.uid, ArtOfWar.MOVE, CardAction._zone_to_dict(zone, game_manager)
+		))
+		options.add_child(move)
+	var cancel := Button.new()
+	cancel.text = "Cancel"
+	cancel.pressed.connect(_close_context_menu)
+	options.add_child(cancel)
+
+	_context_menu = panel
+	add_child(panel)
+	_promote_transient_ui(panel, CONTEXT_MENU_Z_INDEX)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	var mouse_pos := get_global_mouse_position()
+	panel.global_position = mouse_pos
+	call_deferred("_clamp_context_menu_to_viewport", panel, mouse_pos)
+
+func _submit_art_of_war_tactic(source_uid: String, target_uid: String, mode: String, destination: Dictionary) -> void:
+	_close_context_menu()
+	if game_input != null:
+		game_input.submit_action({
+			type = "activate_card_ability",
+			source_uid = source_uid,
+			target_uid = target_uid,
+			option = {mode = mode, destination = destination},
+		})
 
 func _try_queue_god_targeted_ability(target: Card) -> bool:
 	if not awaiting_god_ability_target or god_ability_source == null:
@@ -16314,7 +16439,7 @@ func _try_activate_owned_board_spell(card: Card) -> bool:
 		game_input.submit_action(_add_display_zone_to_command({type = "cast_spell", spell_uid = spell_uid}))
 	return true
 
-func _prompt_generic_spell_target_selection(spell: SpellCard) -> void:
+func _prompt_generic_spell_target_selection(spell: SpellCard, snowball_from_hand: bool = false) -> void:
 	if spell == null or game_manager == null:
 		update_ui()
 		return
@@ -16332,7 +16457,10 @@ func _prompt_generic_spell_target_selection(spell: SpellCard) -> void:
 		selected_card = null
 		var spell_uid: String = spell.get("uid") if "uid" in spell else ""
 		var target_uid: String = chosen_target.get("uid") if "uid" in chosen_target else ""
-		game_input.submit_action(_add_display_zone_to_command({type = "cast_spell", spell_uid = spell_uid, target_uid = target_uid}))
+		var command := {type = "cast_spell", spell_uid = spell_uid, target_uid = target_uid}
+		if snowball_from_hand:
+			command["snowball_from_hand"] = true
+		game_input.submit_action(_add_display_zone_to_command(command))
 	var cancel_target := func() -> void:
 		selected_card = null
 		_set_action_label_text("Cancelled " + spell.card_name + ".")
@@ -17996,7 +18124,7 @@ func _is_legal_ability_zone_target(zone: Zone) -> bool:
 			return match_manager.pending_click_selection_validator.call(zone)
 	return false
 
-func _on_empty_zone_pressed(zone: Zone) -> void:
+func _on_empty_zone_pressed(zone: Zone, snowball_from_hand: bool = false) -> void:
 	if _game_finished:
 		return
 	if _pending_freyja_active_prompt != null:
@@ -18037,7 +18165,8 @@ func _on_empty_zone_pressed(zone: Zone) -> void:
 			replay_selected_card_uid,
 			placement_mode,
 			replay_pending_move_uid,
-			replay_indicated_move_uid
+			replay_indicated_move_uid,
+			snowball_from_hand
 		),
 		"that move"
 	):
@@ -18161,7 +18290,7 @@ func _on_empty_zone_pressed(zone: Zone) -> void:
 				if selected_card is SpellCard \
 						and (selected_card as SpellCard).targets \
 						and selected_card.has_method("get_valid_targets"):
-					_prompt_generic_spell_target_selection(selected_card as SpellCard)
+					_prompt_generic_spell_target_selection(selected_card as SpellCard, snowball_from_hand)
 				else:
 					game_input.submit_action(_add_display_zone_to_command({type = "cast_spell", spell_uid = selected_card.uid}, zone))
 		else:
@@ -25651,103 +25780,281 @@ func _get_guardian_blocked_retreats(attacker: Card, defender: Card, turn_player:
 			blocked.append(ask_card)
 	return blocked
 
+func _is_retreat_prompt_card(card: Card) -> bool:
+	return is_instance_valid(_retreat_prompt_panel) \
+		and (card.uid == _pending_retreat_uid or card.uid == _pending_retreat_opposing_uid)
+
+func _refresh_retreat_card_highlights(card_uid: String) -> void:
+	var card := game_manager.get_card_by_uid(card_uid) if game_manager != null else null
+	if card == null:
+		return
+	var zone_ui := _get_zone_ui_for_zone(card.current_zone)
+	if zone_ui != null:
+		zone_ui._refresh_display()
+
 func _clear_pending_retreat_state() -> void:
 	_hide_retreat_prompt()
 	_pending_retreat_uid = ""
+	_pending_retreat_opposing_uid = ""
+	_pending_retreat_deck_owner_indices = {}
 	_pending_retreat_prompt_id = -1
 
 func _apply_retreat_prompt(data: Dictionary) -> void:
 	var ask_uid := str(data.get("askelladen_uid", ""))
 	var prompt_id := int(data.get("_prompt_id", -1))
-	if ask_uid == _pending_retreat_uid and prompt_id == _pending_retreat_prompt_id \
-			and is_instance_valid(_retreat_prompt_panel):
-		return
 	var ask_card := game_manager.get_card_by_uid(ask_uid) as Askelladen
 	if ask_card == null:
 		return
-	_pending_retreat_uid = ask_uid
-	_pending_retreat_prompt_id = prompt_id
-	_show_retreat_prompt(ask_card)
-
-func _show_retreat_prompt(ask_card: Askelladen) -> void:
+	var opposing_uid := _get_retreat_prompt_opposing_uid(data, ask_card)
+	var deck_owner_indices: Dictionary = data.get("deck_owner_indices", {})
+	if ask_uid == _pending_retreat_uid and prompt_id == _pending_retreat_prompt_id \
+			and is_instance_valid(_retreat_prompt_panel):
+		if not opposing_uid.is_empty() and opposing_uid != _pending_retreat_opposing_uid:
+			var previous_opposing_uid := _pending_retreat_opposing_uid
+			_pending_retreat_opposing_uid = opposing_uid
+			_refresh_retreat_card_highlights(previous_opposing_uid)
+			_refresh_retreat_card_highlights(opposing_uid)
+		if not deck_owner_indices.is_empty():
+			_pending_retreat_deck_owner_indices = deck_owner_indices
+		return
 	_hide_retreat_prompt()
+	_pending_retreat_uid = ask_uid
+	_pending_retreat_opposing_uid = opposing_uid
+	_pending_retreat_deck_owner_indices = deck_owner_indices
+	_pending_retreat_prompt_id = prompt_id
+	_show_retreat_prompt()
+
+func _get_retreat_prompt_opposing_uid(data: Dictionary, ask_card: Askelladen) -> String:
+	var opposing_uid := str(data.get("opposing_uid", ""))
+	if not opposing_uid.is_empty():
+		return opposing_uid
+	var action = data.get("action")
+	if action is CardAction:
+		var opposing_card := _get_retreat_opponent(ask_card, action.attacker, data.get("target") as Card)
+		return str(opposing_card.uid) if opposing_card != null else ""
+	if action is Dictionary:
+		var attacker_uid := str(action.get("attacker_uid", ""))
+		return str(data.get("target_uid", "")) if attacker_uid == ask_card.uid else attacker_uid
+	return ""
+
+func _show_retreat_prompt() -> void:
 	_close_action_log_popup()
 	var center := CenterContainer.new()
 	center.name = "RetreatPromptCenter"
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_retreat_prompt_panel = center
 
-	var panel := PanelContainer.new()
-	panel.name = "RetreatPromptPanel"
-	var style := _make_priority_control_style(Color(0.07, 0.09, 0.08, 0.97), Color(0.60, 0.46, 0.25))
-	style.set_corner_radius_all(8)
-	style.content_margin_left = 16
-	style.content_margin_right = 16
-	style.content_margin_top = 12
-	style.content_margin_bottom = 12
-	panel.add_theme_stylebox_override("panel", style)
-
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	panel.add_child(vbox)
-
-	var lbl := Label.new()
-	var ask_controller := ask_card.get_controller()
-	if ask_controller == null:
-		ask_controller = ask_card.card_owner
-	var ask_owner_prefix := ""
-	if ask_controller != null and ask_controller.player_name != "":
-		ask_owner_prefix = ask_controller.player_name + "'s "
-	lbl.text = ask_owner_prefix + "Askelladen may use Tactical Retreat.\nReturn both creatures to the bottom of their decks?"
-	# Give wrapped text a usable width before the container measures its height.
-	lbl.custom_minimum_size.x = 308
-	lbl.custom_maximum_size.x = lbl.custom_minimum_size.x
-	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.add_theme_font_size_override("font_size", 14)
-	vbox.add_child(lbl)
+	_retreat_preview_layer = Node2D.new()
+	_retreat_preview_layer.name = "RetreatHoverPreview"
+	_retreat_preview_layer.z_index = 1
+	_retreat_preview_layer.hide()
+	_retreat_preview_layer.draw.connect(_draw_retreat_preview)
+	center.add_child(_retreat_preview_layer)
 
 	var hbox := HBoxContainer.new()
-	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hbox.add_theme_constant_override("separation", 12)
-	vbox.add_child(hbox)
-	hbox.add_child(_make_retreat_choice("Fight", ASKELLADEN_FIGHT_BADGE, false))
 	hbox.add_child(_make_retreat_choice("Retreat", ASKELLADEN_RETREAT_BADGE, true))
+	hbox.add_child(_make_retreat_choice("Fight", ASKELLADEN_FIGHT_BADGE, false))
 
-	center.add_child(panel)
+	center.add_child(hbox)
 	add_child(center)
-	_promote_transient_ui(center)
+	_promote_transient_ui(center, DECISION_PROMPT_Z_INDEX)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_refresh_retreat_card_highlights(_pending_retreat_uid)
+	_refresh_retreat_card_highlights(_pending_retreat_opposing_uid)
 
 func _make_retreat_choice(caption: String, badge: Texture2D, retreat: bool) -> Button:
 	var button := Button.new()
-	button.text = caption
+	button.add_to_group(BoardZoneUI.BLOCK_CARD_HOVER_GROUP)
+	button.accessibility_name = caption
 	button.icon = badge
 	button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	button.vertical_icon_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	button.vertical_icon_alignment = VERTICAL_ALIGNMENT_CENTER
 	button.expand_icon = true
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	button.custom_minimum_size = Vector2(148, 174)
-	button.add_theme_font_size_override("font_size", 19)
-	button.add_theme_color_override("font_color", Color(1.0, 0.89, 0.67))
-	button.add_theme_constant_override("icon_max_width", 136)
-	button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-	button.add_theme_stylebox_override("hover", _make_priority_control_style(
-		Color(0.17, 0.14, 0.09), Color(0.65, 0.49, 0.27)
-	))
-	button.add_theme_stylebox_override("pressed", _make_priority_control_style(
-		Color(0.23, 0.18, 0.11), Color(0.82, 0.65, 0.38)
-	))
+	button.custom_minimum_size = Vector2(119, 119)
+	button.add_theme_constant_override("icon_max_width", 110)
+
+	var glow_style := StyleBoxFlat.new()
+	glow_style.bg_color = RETREAT_BADGE_IDLE_GLOW
+	glow_style.set_corner_radius_all(60)
+	glow_style.shadow_color = RETREAT_BADGE_IDLE_GLOW
+	glow_style.shadow_size = RETREAT_BADGE_IDLE_GLOW_SIZE
+	for style_name in [&"normal", &"hover", &"pressed", &"hover_pressed"]:
+		button.add_theme_stylebox_override(style_name, glow_style)
+
+	var label := Label.new()
+	label.text = caption
+	label.hide()
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 22)
+	label.add_theme_color_override("font_color", Color(1.0, 0.96, 0.84))
+	label.add_theme_color_override("font_outline_color", Color(0.035, 0.055, 0.08))
+	label.add_theme_constant_override("outline_size", 6)
+	label.z_index = 2
+	button.add_child(label)
+	label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	label.offset_top = 3
+	label.offset_bottom = 35
+	button.mouse_entered.connect(_set_retreat_badge_hovered.bind(button, label, glow_style, retreat, true))
+	button.mouse_exited.connect(_set_retreat_badge_hovered.bind(button, label, glow_style, retreat, false))
 	button.pressed.connect(_submit_retreat_choice.bind(retreat))
 	return button
 
+func _set_retreat_badge_hovered(button: Button, label: Label, glow_style: StyleBoxFlat, retreat: bool, hovered: bool) -> void:
+	if not button.is_visible_in_tree():
+		return
+	label.visible = hovered
+	if hovered:
+		_retreat_preview_returns_to_decks = retreat
+		_retreat_preview_layer.show()
+		_retreat_preview_layer.queue_redraw()
+	elif _retreat_preview_returns_to_decks == retreat:
+		_retreat_preview_layer.hide()
+	if button.has_meta(&"retreat_glow_tween"):
+		var previous_tween := button.get_meta(&"retreat_glow_tween") as Tween
+		previous_tween.kill()
+	var choice_color := RETREAT_CHOICE_COLOR if retreat else FIGHT_CHOICE_COLOR
+	var color := Color(choice_color.lerp(Color.WHITE, 0.12), 0.54) if hovered else RETREAT_BADGE_IDLE_GLOW
+	var spread := 16 if hovered else RETREAT_BADGE_IDLE_GLOW_SIZE
+	var tween := button.create_tween().set_parallel().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tween.tween_property(glow_style, "bg_color", color, RETREAT_BADGE_GLOW_SECONDS)
+	tween.tween_property(glow_style, "shadow_color", color, RETREAT_BADGE_GLOW_SECONDS)
+	tween.tween_property(glow_style, "shadow_size", spread, RETREAT_BADGE_GLOW_SECONDS)
+	button.set_meta(&"retreat_glow_tween", tween)
+
+func _draw_retreat_preview() -> void:
+	var asker := game_manager.get_card_by_uid(_pending_retreat_uid)
+	var opposing_card := game_manager.get_card_by_uid(_pending_retreat_opposing_uid)
+	if asker == null or opposing_card == null:
+		return
+	var ask_zone := _get_zone_ui_for_zone(asker.current_zone)
+	var opposing_zone := _get_zone_ui_for_zone(opposing_card.current_zone)
+	if ask_zone == null or opposing_zone == null:
+		return
+	if not ask_zone.is_visible_in_tree() or not opposing_zone.is_visible_in_tree():
+		return
+
+	var to_preview := _retreat_preview_layer.get_global_transform().affine_inverse()
+	var first_rect := to_preview * ask_zone.get_card_visual_global_rect()
+	var second_rect := to_preview * opposing_zone.get_card_visual_global_rect()
+	if not first_rect.has_area() or not second_rect.has_area():
+		return
+
+	BoardZoneUI.AttackAura.draw_card_outline(_retreat_preview_layer, first_rect, _retreat_preview_returns_to_decks)
+	BoardZoneUI.AttackAura.draw_card_outline(_retreat_preview_layer, second_rect, _retreat_preview_returns_to_decks)
+	var first := first_rect.get_center()
+	var second := second_rect.get_center()
+	if _retreat_preview_returns_to_decks:
+		var first_bend := -1.0 if first.y < second.y else 1.0
+		_draw_retreat_deck_arrow(asker, first_rect, to_preview, first_bend)
+		_draw_retreat_deck_arrow(opposing_card, second_rect, to_preview, -first_bend)
+		return
+
+	var midpoint := first.lerp(second, 0.5)
+	var sword_scale := clampf(first.distance_to(second) / 140.0, 0.60, 1.0)
+	for card_rect: Rect2 in [first_rect, second_rect]:
+		var direction := card_rect.get_center().direction_to(midpoint)
+		var start := _get_retreat_arrow_edge(card_rect, midpoint)
+		var end := midpoint - direction * (24.0 * sword_scale)
+		if (end - start).dot(direction) < 16.0:
+			continue
+		_draw_retreat_preview_arrow(start, start.lerp(end, 0.5), end, FIGHT_CHOICE_COLOR)
+	_draw_retreat_preview_swords(midpoint, sword_scale)
+
+func _get_retreat_arrow_edge(card_rect: Rect2, target: Vector2) -> Vector2:
+	var center := card_rect.get_center()
+	var offset := target - center
+	var half_size := card_rect.size * 0.5
+	var edge_ratio := maxf(absf(offset.x) / half_size.x, absf(offset.y) / half_size.y)
+	return center + offset / edge_ratio if edge_ratio > 0.0 else center
+
+func _draw_retreat_deck_arrow(card: Card, card_rect: Rect2, to_preview: Transform2D, bend_side: float) -> void:
+	var deck_owner := card.card_owner
+	var owner_index := int(_pending_retreat_deck_owner_indices.get(str(card.uid), -1))
+	if owner_index >= 0 and owner_index < game_manager.players.size():
+		deck_owner = game_manager.players[owner_index]
+	if deck_owner == null:
+		return
+	var deck: DrawDeckButtonScript = draw_button if deck_owner == _get_display_player() else _opponent_draw_deck
+	if deck == null or not deck.is_visible_in_tree():
+		return
+	var end := to_preview * (deck.get_global_transform() * deck.get_top_card_rect().get_center())
+	if card_rect.has_point(end):
+		return
+	var start := _get_retreat_arrow_edge(card_rect, end)
+	var bend := clampf(start.distance_to(end) * 0.28, 22.0, 96.0)
+	var control := start.lerp(end, 0.5) + Vector2(0.0, bend * bend_side)
+	# Keep the curve outside the card when it leaves through the top or bottom.
+	if is_equal_approx(start.y, card_rect.position.y):
+		control.y = minf(control.y, start.y)
+	elif is_equal_approx(start.y, card_rect.end.y):
+		control.y = maxf(control.y, start.y)
+	_draw_retreat_preview_arrow(start, control, end, RETREAT_CHOICE_COLOR, 1.5)
+
+func _draw_retreat_preview_arrow(start: Vector2, control: Vector2, end: Vector2, color: Color, width_scale: float = 1.0) -> void:
+	var distance := start.distance_to(end)
+	if distance < 4.0:
+		return
+	var shaft := PackedVector2Array()
+	for step in range(17):
+		shaft.append(_quadratic_bezier(start, control, end, float(step) / 16.0))
+
+	# Follow the curve back from the tip and stop the shaft at the head's base.
+	var remaining_head_length := minf(16.0 * width_scale, distance * 0.42)
+	var shaft_end_index := shaft.size() - 1
+	while shaft_end_index > 1:
+		var segment_length := shaft[shaft_end_index].distance_to(shaft[shaft_end_index - 1])
+		if remaining_head_length <= segment_length:
+			break
+		remaining_head_length -= segment_length
+		shaft_end_index -= 1
+	var base := shaft[shaft_end_index].move_toward(shaft[shaft_end_index - 1], remaining_head_length)
+	var direction := base.direction_to(end)
+	var head_half_width := base.distance_to(end) * 0.53
+	var wing := direction.orthogonal() * head_half_width
+	shaft.resize(shaft_end_index + 1)
+	# A slight overlap keeps the shaft and head joined without extending past the wings.
+	shaft[shaft_end_index] = base + direction * minf(width_scale, head_half_width * 0.15)
+	var shaft_width := minf(8.0 * width_scale, head_half_width * 1.6)
+	_retreat_preview_layer.draw_polyline(shaft, RETREAT_PREVIEW_OUTLINE, shaft_width, true)
+	_retreat_preview_layer.draw_polyline(shaft, color, shaft_width * (4.5 / 8.0), true)
+
+	var head := PackedVector2Array([base + wing, end, base - wing])
+	_retreat_preview_layer.draw_colored_polygon(head, color)
+	_retreat_preview_layer.draw_polyline(head, RETREAT_PREVIEW_OUTLINE, 2.0 * width_scale, true)
+
+func _draw_retreat_preview_swords(center: Vector2, sword_scale: float) -> void:
+	var sword := PackedVector2Array([
+		Vector2(0, -22), Vector2(4, -16), Vector2(4, 4),
+		Vector2(9, 4), Vector2(9, 7), Vector2(3, 7), Vector2(3, 15),
+		Vector2(5, 15), Vector2(5, 19), Vector2(-5, 19), Vector2(-5, 15),
+		Vector2(-3, 15), Vector2(-3, 7), Vector2(-9, 7), Vector2(-9, 4),
+		Vector2(-4, 4), Vector2(-4, -16),
+	])
+	for angle in [-PI / 4.0, PI / 4.0]:
+		var outline := PackedVector2Array()
+		for point in sword:
+			outline.append(center + (point * sword_scale).rotated(angle))
+		_retreat_preview_layer.draw_colored_polygon(outline, FIGHT_CHOICE_COLOR)
+		outline.append(outline[0])
+		_retreat_preview_layer.draw_polyline(outline, RETREAT_PREVIEW_OUTLINE, 2.0, true)
+
 func _hide_retreat_prompt() -> void:
-	if _retreat_prompt_panel != null and is_instance_valid(_retreat_prompt_panel):
+	var was_open := is_instance_valid(_retreat_prompt_panel)
+	if was_open:
 		_retreat_prompt_panel.visible = false
 		if _retreat_prompt_panel.get_parent() != null:
 			_retreat_prompt_panel.get_parent().remove_child(_retreat_prompt_panel)
 		_retreat_prompt_panel.queue_free()
 	_retreat_prompt_panel = null
+	_retreat_preview_layer = null
+	if was_open:
+		_refresh_retreat_card_highlights(_pending_retreat_uid)
+		_refresh_retreat_card_highlights(_pending_retreat_opposing_uid)
 
 func _get_active_altar_of_dreams(player: Player) -> AltarOfDreams:
 	for zone in player.power_zones:
@@ -28819,15 +29126,24 @@ func _show_follower_protection_flash(player_index: int) -> void:
 	if zone_ui != null:
 		zone_ui.follower_protection_flash_started_msec = started_msec
 
-func _queue_board_effect(effect: Control, resolution_uid: String) -> void:
+func _queue_board_effect(effect: Control, resolution_uid: String, play_immediately: bool = false) -> void:
+	var should_queue := not play_immediately and _get_first_serial_board_effect() != null
 	effect.set_meta("resolution_source_uid", resolution_uid)
+	effect.set_meta("parallel_presentation", play_immediately)
 	_active_board_effects.append(effect)
 	# Initialize immediately so queued effects can adopt their grave actors and
-	# observe resolution, but only advance the first effect's presentation clock.
-	if _active_board_effects.size() > 1:
+	# observe resolution while they wait for the preceding serial effect.
+	if should_queue:
 		effect.set_meta("presentation_queued", true)
 		effect.set_process(false)
 		effect.hide()
+
+func _get_first_serial_board_effect() -> Control:
+	for effect in _active_board_effects:
+		if is_instance_valid(effect) and not effect.is_queued_for_deletion() \
+				and not bool(effect.get_meta("parallel_presentation", false)):
+			return effect
+	return null
 
 func _on_board_effect_finished(effect: Control) -> void:
 	_active_board_effects.erase(effect)
@@ -28836,10 +29152,10 @@ func _on_board_effect_finished(effect: Control) -> void:
 		_sync_visual_linger_input_blocker.call_deferred()
 
 func _start_next_board_effect() -> void:
-	if _active_board_effects.is_empty() or _game_finished or _series_between_games_active:
+	if _game_finished or _series_between_games_active:
 		return
-	var effect := _active_board_effects[0]
-	if not is_instance_valid(effect) or effect.is_queued_for_deletion():
+	var effect := _get_first_serial_board_effect()
+	if effect == null or not bool(effect.get_meta("presentation_queued", false)):
 		return
 	effect.set_meta("presentation_queued", false)
 	effect.show()
@@ -28939,12 +29255,22 @@ func _sync_singularity_resolution() -> void:
 		if not still_resolving:
 			effect.finish_resolution()
 
-func _on_card_effect_requested(effect_name: String, target_card: Card) -> void:
-	if not _is_networked_client and game_manager != null and target_card != null:
-		_play_card_effect(effect_name, CardAction._zone_to_dict(target_card.current_zone, game_manager))
+func _on_card_effect_requested(effect_name: String, target_zone: Zone, source_zone: Zone, source_uid: String) -> void:
+	if not _is_networked_client and game_manager != null:
+		_play_card_effect(
+			effect_name,
+			CardAction._zone_to_dict(target_zone, game_manager),
+			CardAction._zone_to_dict(source_zone, game_manager),
+			source_uid
+		)
 
-func _play_card_effect(effect_name: String, target_zone: Dictionary) -> void:
-	if effect_name != "divine_lightning" or _game_finished or _series_between_games_active:
+func _play_card_effect(effect_name: String, target_zone: Dictionary, source_zone: Dictionary, source_uid: String) -> void:
+	if _game_finished or _series_between_games_active:
+		return
+	if effect_name in ["snowball", "snowball_from_hand"]:
+		_play_snowball_throw(source_zone, target_zone, source_uid, effect_name == "snowball_from_hand")
+		return
+	if effect_name != "divine_lightning":
 		return
 	if _get_card_effect_geometry(target_zone).is_empty():
 		return
@@ -28959,6 +29285,161 @@ func _play_card_effect(effect_name: String, target_zone: Dictionary) -> void:
 	_queue_board_effect(effect, _get_grave_resolution_source_uid())
 	_sync_visual_linger_input_blocker()
 
+func _play_snowball_throw(source_zone: Dictionary, target_zone: Dictionary, source_uid: String, launch_from_hand: bool) -> void:
+	if game_manager == null:
+		return
+	var target := _get_card_effect_geometry(target_zone)
+	if target.is_empty():
+		return
+	var source := _get_card_effect_geometry(source_zone)
+	var launch: Vector2 = source.get("center", Vector2.INF)
+	if launch_from_hand or launch == Vector2.INF:
+		var zone := CardAction._dict_to_zone(source_zone, game_manager)
+		if zone != null and (launch_from_hand or zone.zone_type == Zone.ZoneType.HAND):
+			if not launch_from_hand:
+				var spell := game_manager.get_card_by_uid(source_uid)
+				if spell != null:
+					var card_geometry := _get_grave_card_source(spell, zone)
+					if card_geometry.has("visual"):
+						launch = card_geometry["center"]
+			if launch_from_hand or launch == Vector2.INF:
+				var hand_rect := _get_hand_overlay_rect() if zone.zone_owner == _get_display_player() else _get_enemy_hand_overlay_rect()
+				launch = hand_rect.get_center()
+	if launch == Vector2.INF:
+		return
+	var effect := SnowballThrowEffectScript.new()
+	add_child(effect)
+	effect.z_as_relative = false
+	effect.z_index = HAND_OVERLAY_Z_INDEX + 20
+	effect.tree_exited.connect(_on_board_effect_finished.bind(effect), CONNECT_ONE_SHOT)
+	var struck_zone := CardAction._dict_to_zone(target_zone, game_manager)
+	var creature := struck_zone.get_creature()
+	if creature != null:
+		effect.target_uid = creature.uid
+		effect.impact_landed.connect(_on_snowball_impact_landed.bind(creature.uid, game_manager.turn_number), CONNECT_ONE_SHOT)
+	effect.play(launch, target["center"], target["size"])
+	_queue_board_effect(effect, source_uid, true)
+	_sync_visual_linger_input_blocker()
+
+func _on_snowball_impact_landed(card_uid: String, placed_turn: int) -> void:
+	if game_manager == null:
+		return
+	var card := game_manager.get_card_by_uid(card_uid)
+	if card != null and card.current_zone != null and card.current_zone.is_board_zone():
+		var zone_ui := _get_zone_ui_for_zone(card.current_zone)
+		if is_instance_valid(zone_ui):
+			zone_ui._on_visual_state_card_changed()
+			_show_snowball_strength_popup(card.current_zone)
+	var pile := _ensure_snowball_pile(card_uid, placed_turn)
+	if pile != null:
+		pile.hit_count += 1
+
+func _show_snowball_strength_popup(zone: Zone) -> void:
+	var geometry := _get_zone_effect_geometry(zone)
+	if geometry.is_empty():
+		return
+	var card_size: Vector2 = geometry["size"]
+	var unit := minf(card_size.x, card_size.y)
+	var center: Vector2 = geometry["center"]
+	var label := Label.new()
+	label.text = "-%d STR" % Snowball.STRENGTH_REDUCTION
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.z_as_relative = false
+	label.z_index = HAND_OVERLAY_Z_INDEX + 21
+	label.add_theme_font_size_override("font_size", roundi(clampf(unit * 0.15, 16.0, 26.0)))
+	label.add_theme_color_override("font_color", Color(1.0, 0.30, 0.30))
+	label.add_theme_color_override("font_outline_color", Color(0.20, 0.03, 0.04, 0.95))
+	label.add_theme_constant_override("outline_size", 4)
+	label.add_to_group(&"snowball_impact_feedback")
+	add_child(label)
+	label.size = label.get_combined_minimum_size()
+	label.position = center - label.size * 0.5 - Vector2(0.0, unit * 0.12)
+	var rise := clampf(unit * 0.28, 24.0, 55.0)
+	var tween := label.create_tween().set_parallel()
+	tween.tween_property(label, "position:y", label.position.y - rise, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tween.tween_property(label, "modulate:a", 0.0, 0.47).set_delay(0.18)
+	tween.chain().tween_callback(label.queue_free)
+
+func _get_unlanded_snowball_buffs(card: Card) -> Array[Dictionary]:
+	var pending_by_source: Dictionary[String, int] = {}
+	for effect in _active_board_effects:
+		if is_instance_valid(effect) and not effect.is_queued_for_deletion() and effect is SnowballThrowEffectScript \
+				and effect.target_uid == card.uid and not bool(effect.get_meta("grave_departures_allowed", false)):
+			var source_uid := str(effect.get_meta("resolution_source_uid", ""))
+			if not source_uid.is_empty():
+				pending_by_source[source_uid] = pending_by_source.get(source_uid, 0) + 1
+	var unlanded: Array[Dictionary] = []
+	if pending_by_source.is_empty():
+		return unlanded
+	var buffs := card._get_effective_buffs()
+	for index in range(buffs.size() - 1, -1, -1):
+		var buff := buffs[index]
+		if buff.get("effect_type") != Snowball.DEBUFF_EFFECT_TYPE:
+			continue
+		var source := buff.get("source_card") as Card
+		var source_uid: String = source.uid if source != null else str(buff.get("source_card_uid", ""))
+		var pending_count: int = pending_by_source.get(source_uid, 0)
+		if pending_count > 0:
+			unlanded.append(buff)
+			pending_by_source[source_uid] = pending_count - 1
+	return unlanded
+
+func _sync_snowball_piles() -> void:
+	if _game_finished or _series_between_games_active:
+		return
+	# Restore piles from the current state when joining or rebuilding the board.
+	for player in game_manager.players:
+		for zone in player.frontline_zones + player.reserve_zones:
+			var creature := zone.get_creature()
+			if creature == null:
+				continue
+			var resolved_hits := 0
+			for buff in creature.active_buffs:
+				if buff.get("effect_type") == Snowball.DEBUFF_EFFECT_TYPE and int(buff.get("expires_turn", -1)) == game_manager.turn_number:
+					resolved_hits += 1
+			if resolved_hits == 0:
+				continue
+			var throw_pending := _active_board_effects.any(func(effect: Control) -> bool:
+				return is_instance_valid(effect) and effect is SnowballThrowEffectScript and effect.target_uid == creature.uid
+			)
+			if not throw_pending:
+				var pile := _ensure_snowball_pile(creature.uid, game_manager.turn_number)
+				if pile != null and pile.hit_count < resolved_hits:
+					pile.hit_count = resolved_hits
+
+func _ensure_snowball_pile(card_uid: String, placed_turn: int) -> SnowballPileEffectScript:
+	var previous := _snowball_piles.get(card_uid) as SnowballPileEffectScript
+	if is_instance_valid(previous) and not previous.is_queued_for_deletion():
+		if previous.placed_turn == placed_turn:
+			return previous
+		if previous.placed_turn > placed_turn:
+			return null
+		previous.queue_free()
+	var geometry := _get_snowball_pile_geometry.bind(card_uid)
+	if geometry.call().is_empty():
+		return null
+	var pile := SnowballPileEffectScript.new()
+	add_child(pile)
+	pile.z_as_relative = false
+	_snowball_piles[card_uid] = pile
+	pile.tree_exited.connect(func() -> void:
+		if _snowball_piles.get(card_uid) == pile:
+			_snowball_piles.erase(card_uid)
+	, CONNECT_ONE_SHOT)
+	pile.play(placed_turn, geometry)
+	return pile
+
+func _get_snowball_pile_geometry(card_uid: String) -> Dictionary:
+	if game_manager == null:
+		return {}
+	var card := game_manager.get_card_by_uid(card_uid)
+	if card == null or card.current_zone == null or not card.current_zone.is_board_zone():
+		return {}
+	var geometry := _get_zone_effect_geometry(card.current_zone)
+	if not geometry.is_empty():
+		geometry["turn"] = game_manager.turn_number
+	return geometry
+
 func _on_lightning_impact_landed(target_zone: Dictionary) -> void:
 	var target_player_index := int(target_zone.get("player_index", -1))
 	var board := _get_scorch_geometry(target_player_index)
@@ -28972,7 +29453,9 @@ func _on_lightning_impact_landed(target_zone: Dictionary) -> void:
 func _get_card_effect_geometry(target_zone: Dictionary) -> Dictionary:
 	if game_manager == null:
 		return {}
-	var zone := CardAction._dict_to_zone(target_zone, game_manager)
+	return _get_zone_effect_geometry(CardAction._dict_to_zone(target_zone, game_manager))
+
+func _get_zone_effect_geometry(zone: Zone) -> Dictionary:
 	var zone_ui := _get_zone_ui_for_zone(zone)
 	if not is_instance_valid(zone_ui) or not zone_ui.is_visible_in_tree():
 		return {}
@@ -28981,6 +29464,7 @@ func _get_card_effect_geometry(target_zone: Dictionary) -> Dictionary:
 	return {
 		"center": inverse * zone_ui.get_visual_anchor_global(),
 		"size": zone_ui.size * local_transform.get_scale().abs(),
+		"z_index": zone_ui.z_index,
 	}
 
 func _get_meteor_storm_geometry(target_player_index: int) -> Array[Rect2]:
@@ -29044,8 +29528,9 @@ func _clear_resolution_effects() -> void:
 	_follower_protection_flash_started_by_player_index.clear()
 	_active_board_effects.clear()
 	_board_scorch_marks.clear()
+	_snowball_piles.clear()
 	for child in get_children():
-		if child.get_script() in [MeteorStormEffectScript, DivineLightningEffectScript, OccultSingularityEffectScript, RagnarokSerpentEffectScript, BoardScorchMarksScript]:
+		if child.is_in_group(&"snowball_impact_feedback") or child.get_script() in [MeteorStormEffectScript, DivineLightningEffectScript, SnowballThrowEffectScript, SnowballPileEffectScript, OccultSingularityEffectScript, RagnarokSerpentEffectScript, BoardScorchMarksScript]:
 			child.queue_free()
 
 func _on_match_action_resolved(action: CardAction) -> void:
@@ -31659,7 +32144,10 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 		"board_effect":
 			_play_board_effect(str(data.get("effect_name", "")), int(data.get("target_player_index", -1)))
 		"card_effect":
-			_play_card_effect(str(data.get("effect_name", "")), data.get("target_zone", {}))
+			_play_card_effect(
+				str(data.get("effect_name", "")), data.get("target_zone", {}),
+				data.get("source_zone", {}), str(data.get("source_uid", ""))
+			)
 		"field_effect":
 			_play_field_effect(str(data.get("effect_name", "")), str(data.get("source_uid", "")))
 		"turn_started":
@@ -34188,12 +34676,14 @@ func _on_card_drag_released(card: Card, drop_pos: Vector2, card_rotated: bool, c
 			return
 	update_ui()
 
-func _cast_targeted_spell(spell: Card, target: Card) -> void:
+func _cast_targeted_spell(spell: Card, target: Card, snowball_from_hand: bool = false) -> void:
 	if _has_pending_click_selection():
 		_clear_pending_click_selection()
 	var spell_uid: String = spell.get("uid") if "uid" in spell else ""
 	var target_uid: String = target.get("uid") if target != null and "uid" in target else ""
 	var cmd := {type = "cast_spell", spell_uid = spell_uid, target_uid = target_uid}
+	if snowball_from_hand:
+		cmd["snowball_from_hand"] = true
 	_add_display_zone_to_command(cmd)
 	if spell is Absence and target is PowerCard and not (target as PowerCard).is_face_down:
 		_show_absence_mode_prompt(spell as Absence, target)
@@ -34252,6 +34742,7 @@ func _on_card_dropped_to_zone(card: Card, zone: Zone, is_rotated: bool = false, 
 		_hide_priority_prompt()
 		_show_metamorphosis_subtype_prompt(card as Metamorphosis, zone, true)
 		return
+	var snowball_from_hand := card is Snowball and card.current_zone != null and card.current_zone.zone_type == Zone.ZoneType.HAND
 	if card is SpellCard and card.targets and not (card is Absence) and not zone.cards.is_empty():
 		if not _can_cast_spell_from_current_zone(card):
 			_set_action_label_text(_get_spell_cast_unavailable_text(card))
@@ -34260,7 +34751,7 @@ func _on_card_dropped_to_zone(card: Card, zone: Zone, is_rotated: bool = false, 
 		var valid_targets: Array = (card as SpellCard).get_valid_targets(game_manager)
 		for target in zone.cards:
 			if target in valid_targets:
-				_cast_targeted_spell(card, target)
+				_cast_targeted_spell(card, target, snowball_from_hand)
 				return
 		_set_action_label_text(card.card_name + " requires a valid target.")
 		update_ui()
@@ -34309,7 +34800,7 @@ func _on_card_dropped_to_zone(card: Card, zone: Zone, is_rotated: bool = false, 
 		return
 	else:
 		_pending_drop_zone = null
-		_on_empty_zone_pressed(zone)
+		_on_empty_zone_pressed(zone, snowball_from_hand)
 
 
 

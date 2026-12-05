@@ -260,13 +260,15 @@ func load_featured_card_test_scenario() -> void:
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [GalaTura.new(), askelladen]
+	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen]
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
 		choices,
 		func(chosen: Card) -> void:
-			if chosen is GalaTura:
+			if chosen is Snowball:
+				load_snowball_test_scenario()
+			elif chosen is GalaTura:
 				load_gala_tura_test_scenario()
 			elif chosen == askelladen:
 				load_card_selection_test_scenario(true)
@@ -274,6 +276,29 @@ func load_featured_card_test_scenario() -> void:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		Callable(), "", "", true, false
 	)
+
+func load_snowball_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+	for _copy in range(7):
+		_add_test_hand_card(player1, Snowball.new())
+	_place_test_board_card(player2, player2.frontline_zones[2], BrownBear.new())
+
+	for player in [player1, player2]:
+		player.spend_mana(player.mana)
+		player.followers = 100
+		player.followers_lost = 0
+		player.followers_changed.emit(player.followers)
+		player.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = "Choose Mana, play Snowball in an empty friendly lane, then target the opposing Brown Bear."
+	update_ui()
 
 func load_active_god_test_scenario(god: GodCard) -> void:
 	_reset_test_match_state()
@@ -294,8 +319,8 @@ func load_active_god_test_scenario(god: GodCard) -> void:
 		player.followers_lost = 0
 		player.has_summoned_this_turn = false
 	if god is AphroditeAreia:
-		opposing_creature.strength = 28
-		instructions += "Attack the 28 STR Harii Warrior with Aphrodite. She should die in combat and the Warrior should join P1. In a fresh test, attack P1's Followers on P2's turn and decline interception to test Dominion of Love."
+		opposing_creature.strength = 22
+		instructions += "Attack the 22 STR Harii Warrior with Aphrodite. Loving Presence reduces him to 15 STR for combat. P2 should lose 2 Followers and the Warrior should join P1 with 22 STR."
 	elif god is Cernunnos:
 		_place_test_board_card(player1, player1.reserve_zones[0], HildskjalfThroneOfOdin.new())
 		_place_test_board_card(player2, player2.reserve_zones[0], EriduCityOfSages.new())

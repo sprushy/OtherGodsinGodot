@@ -26,17 +26,23 @@ const OPTION_HEIGHT := 96.0
 const MENU_EDGE_MARGIN := 24.0
 const EMBLEM_FLOAT_HEIGHT := 8.0
 const EMBLEM_FLOAT_PERIOD := 9.0
-# Fade-in for the options once the menu scene behind them is ready.
-const MENU_REVEAL_SECONDS := 1.25
+const OPENING_MENU_DELAY_MS := 4000
+const TITLE_FADE_SECONDS := 1.0
+const OPTION_FADE_SECONDS := 0.75
+const RETURN_MENU_FADE_SECONDS := 1.25
 
+var play_opening_sequence := true
 var destination: StringName = &""
 var settings_pending := false
 
 var _backdrop: BackdropScript
 var _menu: Control
+var _title: TextureRect
+var _loading_status: Label
 var _menu_bounds := Rect2()
 var _emblem: Sprite2D
 var _buttons: Array[Button] = []
+var _revealed_buttons: Array[Button] = []
 var _ink_bounds: Dictionary = {}
 var _corners: Array[TextureRect] = []
 var _indicated_button: Button
@@ -44,10 +50,9 @@ var _indicated_button: Button
 # scene attaches (the buttons themselves are disabled from that moment on).
 var _chosen_button: Button
 var _options_interactive := true
+var _keep_exit_available := false
 var _keyboard_navigation := false
-# MainMenu reveals the options once its startup work is ready.
-var _menu_pending := false
-var _menu_reveal_elapsed := 0.0
+var _opening_reveal_at_ms := 0
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -62,16 +67,16 @@ func _ready() -> void:
 	_menu.hide()
 	add_child(_menu)
 
-	var title := _add_art(_menu, WORDMARK, WORDMARK.get_size() * WORDMARK_SCALE)
-	title.position = Vector2(MENU_CENTER_X, 330.0) - title.size * 0.5
-	_menu_bounds = Rect2(title.position, title.size)
+	_title = _add_art(_menu, WORDMARK, WORDMARK.get_size() * WORDMARK_SCALE)
+	_title.position = Vector2(MENU_CENTER_X, 330.0) - _title.size * 0.5
+	_menu_bounds = Rect2(_title.position, _title.size)
 	# A sprite can move between whole pixels without snapping like a UI control.
 	_emblem = Sprite2D.new()
 	_emblem.texture = EMBLEM
 	_emblem.centered = false
 	_emblem.scale = Vector2.ONE * WORDMARK_SCALE
 	_emblem.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	title.add_child(_emblem)
+	_title.add_child(_emblem)
 	_add_option(MULTIPLAYER, "Arena", ARENA, 486.0)
 	_add_option(&"settings", "Settings", SETTINGS, 616.0)
 	if OS.is_debug_build():
@@ -92,14 +97,27 @@ func _ready() -> void:
 		corner.hide()
 		_corners.append(corner)
 
+	_loading_status = Label.new()
+	_loading_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_loading_status.add_theme_font_size_override(&"font_size", 24)
+	_loading_status.position = Vector2(_menu_bounds.position.x, _menu_bounds.end.y + 8.0)
+	_loading_status.size.x = _menu_bounds.size.x
+	_menu.add_child(_loading_status)
+	_menu_bounds = _menu_bounds.merge(Rect2(_loading_status.position, Vector2(_loading_status.size.x, 34.0)))
+
 	resized.connect(_fit_art)
 	_fit_art()
+	if play_opening_sequence:
+		_opening_reveal_at_ms = Time.get_ticks_msec() + OPENING_MENU_DELAY_MS
+	else:
+		_show_return_menu()
 
 func _add_option(option: StringName, label: String, texture: Texture2D, center_y: float) -> void:
 	var button := Button.new()
 	button.name = str(option).to_pascal_case()
 	button.accessibility_name = label
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.disabled = true
 	var no_frame := StyleBoxEmpty.new()
 	for style_name in [&"normal", &"hover", &"pressed", &"hover_pressed", &"disabled", &"focus"]:
 		button.add_theme_stylebox_override(style_name, no_frame)
@@ -148,27 +166,53 @@ func _input(event: InputEvent) -> void:
 			or event.is_action_pressed(&"ui_accept")):
 		_keyboard_navigation = true
 
-func _process(delta: float) -> void:
+func _show_return_menu() -> void:
+	_menu.modulate.a = 0.0
+	_menu.show()
+	for button in _buttons:
+		_finish_option_reveal(button)
+	var reveal := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	reveal.tween_property(_menu, "modulate:a", 1.0, RETURN_MENU_FADE_SECONDS)
+
+func _begin_opening_menu_reveal() -> void:
+	_opening_reveal_at_ms = 0
+	_title.modulate.a = 0.0
+	var reveal := create_tween().set_trans(Tween.TRANS_LINEAR)
+	reveal.tween_property(_title, "modulate:a", 1.0, TITLE_FADE_SECONDS)
+	for button in _buttons:
+		button.hide()
+		button.modulate.a = 0.0
+		reveal.tween_callback(button.show)
+		reveal.tween_property(button, "modulate:a", 1.0, OPTION_FADE_SECONDS)
+		reveal.tween_callback(_finish_option_reveal.bind(button))
+	_menu.show()
+	print("[STARTUP] t=%dms intro menu revealed" % Time.get_ticks_msec())
+
+func _finish_option_reveal(button: Button) -> void:
+	_revealed_buttons.append(button)
+	button.disabled = not (_options_interactive or (_keep_exit_available and button == _buttons.back()))
+	if not button.disabled and (button == _buttons[0] or button == _chosen_button):
+		button.grab_focus()
+
+func _process(_delta: float) -> void:
+	if _opening_reveal_at_ms > 0 and Time.get_ticks_msec() >= _opening_reveal_at_ms:
+		_begin_opening_menu_reveal()
 	var time: float = _backdrop.elapsed
-	var opacity := 0.0
-	if not _menu_pending:
-		if not _menu.visible:
-			_menu.show()
-			_menu_reveal_elapsed = 0.0
-			if _options_interactive:
-				_buttons[0].grab_focus()
-		_menu_reveal_elapsed += delta
-		opacity = smoothstep(0.0, MENU_REVEAL_SECONDS, _menu_reveal_elapsed)
 	var warmth := clampf((_backdrop.canopy_light() - 0.032) / 0.065, 0.0, 1.0)
-	_menu.modulate = Color(1.0 + 0.12 * warmth, 1.0 + 0.06 * warmth, 1.0, opacity)
+	_menu.modulate = Color(1.0 + 0.12 * warmth, 1.0 + 0.06 * warmth, 1.0, _menu.modulate.a)
 	var float_phase := TAU * maxf(0.0, time - 5.9) / EMBLEM_FLOAT_PERIOD
 	_emblem.position.y = -EMBLEM_FLOAT_HEIGHT * (0.5 - 0.5 * cos(float_phase))
 	_refresh_indicator()
 
-func set_menu_pending(pending: bool) -> void:
-	_menu_pending = pending
-	if pending:
-		_menu.hide()
+func set_loading_status(message: String) -> void:
+	_loading_status.text = message
+
+func show_load_error() -> void:
+	set_loading_status("Menu failed to load. Restart to retry.")
+	_chosen_button = _buttons.back()
+	set_options_interactive(false, true)
+	if not _chosen_button.disabled:
+		_chosen_button.grab_focus()
 
 func _refresh_indicator() -> void:
 	var indicated: Button
@@ -176,14 +220,14 @@ func _refresh_indicator() -> void:
 		if _options_interactive:
 			if _keyboard_navigation:
 				var focus_owner := get_viewport().gui_get_focus_owner()
-				if focus_owner in _buttons:
+				if focus_owner in _revealed_buttons:
 					indicated = focus_owner as Button
 			else:
-				for button in _buttons:
+				for button in _revealed_buttons:
 					if button.is_hovered():
 						indicated = button
 						break
-		elif _chosen_button != null:
+		elif _chosen_button in _revealed_buttons:
 			indicated = _chosen_button
 	if indicated == _indicated_button:
 		return
@@ -202,35 +246,37 @@ func _indicator_bounds(button: Button) -> Rect2:
 	var bounds: Rect2 = _ink_bounds[button]
 	return bounds.grow_individual(24.0, 25.0, 24.0, 23.0)
 
-func set_options_interactive(enabled: bool) -> void:
+func set_options_interactive(enabled: bool, keep_exit_available: bool = false) -> void:
 	_options_interactive = enabled
+	_keep_exit_available = keep_exit_available
 	var focus_button := _chosen_button
 	if enabled:
 		_chosen_button = null
-	for button in _buttons:
-		button.disabled = not enabled
-		if not enabled:
+	for button in _revealed_buttons:
+		button.disabled = not (enabled or (keep_exit_available and button == _buttons.back()))
+		if button.disabled:
 			button.release_focus()
-	if enabled and _menu.visible:
+	if enabled and not _revealed_buttons.is_empty():
 		if focus_button == null:
 			focus_button = _buttons[0]
 		focus_button.grab_focus()
 	_refresh_indicator()
 
 func _on_option_pressed(button: Button, option: StringName) -> void:
-	if not _options_interactive:
+	if button.disabled:
 		return
-	if option != &"exit":
-		_chosen_button = button
-	set_options_interactive(false)
-	match option:
-		&"exit":
-			# Leave enough time for the shared click sound before shutting down.
-			get_tree().create_timer(0.25).timeout.connect(get_tree().quit)
-			return
-		&"settings":
-			settings_pending = true
-			settings_requested.emit()
-		_:
-			destination = option
-			destination_requested.emit()
+	if option == &"exit":
+		set_options_interactive(false)
+		# Leave enough time for the shared click sound before shutting down.
+		get_tree().create_timer(0.25).timeout.connect(get_tree().quit)
+		return
+	_chosen_button = button
+	set_options_interactive(false, true)
+	if option == &"settings":
+		settings_pending = true
+		set_loading_status("Loading settings…")
+		settings_requested.emit()
+		return
+	destination = option
+	set_loading_status("Opening Arena…" if option == MULTIPLAYER else "Opening debug menu…")
+	destination_requested.emit()

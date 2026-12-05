@@ -871,9 +871,11 @@ func get_unclamped_effective_resilience() -> int:
 	return total
 
 # Returns a human-readable breakdown of all active buffs for a stat ("str", "res", "spd", "lvl")
-func get_buff_tooltip(stat: String) -> String:
+func get_buff_tooltip(stat: String, excluded_buffs: Array[Dictionary] = []) -> String:
 	var lines: Array[String] = []
 	for buff in _get_effective_buffs():
+		if excluded_buffs.any(func(excluded: Dictionary) -> bool: return is_same(excluded, buff)):
+			continue
 		var v: int = buff.get(stat, 0)
 		if v != 0:
 			lines.append(("+%d" % v if v > 0 else "%d" % v) + " from " + _get_effect_summary_source(buff))
@@ -881,7 +883,7 @@ func get_buff_tooltip(stat: String) -> String:
 
 # Returns a full breakdown including equipment modifiers and buffs, e.g. "21 +5 Bearded Axe"
 # Returns empty string if no modifiers are active.
-func get_full_stat_breakdown(stat: String) -> String:
+func get_full_stat_breakdown(stat: String, excluded_buffs: Array[Dictionary] = []) -> String:
 	var base: int
 	match stat:
 		"str": base = get_base_strength()
@@ -900,6 +902,8 @@ func get_full_stat_breakdown(stat: String) -> String:
 		if v != 0:
 			lines.append(("+%d" % v if v > 0 else "%d" % v) + " " + equip.card_name)
 	for buff in _get_effective_buffs():
+		if excluded_buffs.any(func(excluded: Dictionary) -> bool: return is_same(excluded, buff)):
+			continue
 		var v: int = buff.get(stat, 0)
 		if v != 0:
 			lines.append(("+%d" % v if v > 0 else "%d" % v) + " from " + _get_effect_summary_source(buff))

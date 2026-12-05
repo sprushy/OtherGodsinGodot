@@ -383,6 +383,11 @@ func _draw_story_row(container: VBoxContainer, player: Player, is_opponent: bool
 	grave_slot.add_child(grave_icon)
 	grave_icon.size = Vector2.ONE * ZONE_INFO_ICON_SIZE
 	grave_icon.position = Vector2(STORY_GRAVE_RIGHT_OFFSET, -STORY_GRAVE_VERTICAL_OFFSET if is_opponent else STORY_GRAVE_VERTICAL_OFFSET)
+	# Use the story graves as destinations for the shared card animation.
+	if is_opponent:
+		_match_opponent_grave = grave_icon
+	else:
+		_match_player_grave = grave_icon
 
 func _on_forfeit_button_pressed() -> void:
 	_shutdown_thor_bot()

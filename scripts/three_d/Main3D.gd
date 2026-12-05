@@ -6,7 +6,6 @@ const SnowV2WeatherControllerScript = preload("res://scripts/fx/SnowV2WeatherCon
 const DroughtWeatherControllerScript = preload("res://scripts/fx/DroughtWeatherController.gd")
 const YggdrasilIntroScript = preload("res://scripts/ui/YggdrasilIntro.gd")
 const DisplaySettingsScript = preload("res://scripts/core/DisplaySettings.gd")
-const CARD_CATALOG_PATH := "res://scripts/cards/CardCatalog.gd"
 const LEGACY_STEALTH_FOG_CARDS_PATH := "res://scripts/three_d/LegacyStealthFogCards.gd"
 const GAME_SCENE_PATH := "res://scenes/mainfork.tscn"
 const DEFAULT_VIEWPORT_SIZE := Vector2i(2560, 1440)
@@ -14,13 +13,6 @@ const SERVER_MODE_ARG := "server_mode"
 const MATCH_CONFIG_ARG := "match_config"
 const LEGACY_3D_ARG := "legacy_3d"
 const SMOKE_ROLE_ARG := "smoke_role"
-# Card-script warm-up budget per frame while the instantiated menu is waiting
-# to attach. Small enough to keep startup responsive on a debug
-# build; the whole catalog still finishes within a couple of seconds.
-const CARD_WARM_FRAME_BUDGET_MS := 3
-# Longest the instantiated menu waits out of the tree for its background prep
-# (catalog warm-up, profile store parse, asset pre-loads) before it attaches.
-const STARTUP_PREP_WINDOW_MAX_MS := 2000
 const STEALTH_FOG_SMOKE_TEXTURE_PATH := "res://images/ui/stealth_fog/lelu_smoke_b7.png"
 const STEALTH_FOG_CLOUD_TEXTURE_PATH := "res://images/ui/stealth_fog/lelu_cloud_noise_tiled.png"
 const STEALTH_FOG_DETAIL_TEXTURE_PATH := "res://images/ui/stealth_fog/seamless_noise_02.png"
@@ -92,9 +84,6 @@ var _startup_intro: YggdrasilIntroScript = null
 # The instantiated menu stays out of the tree while its background prep runs.
 var _game_attach_pending: bool = false
 var _prepare_game_before_attach: bool = false
-var _startup_prep_started_ms: int = 0
-var _startup_card_catalog: Script = null
-var _catalog_warm_complete: bool = false
 # Popup Window nodes seen entering the tree (see _on_tree_node_added).
 var _tracked_popup_windows: Array[Window] = []
 
@@ -502,7 +491,6 @@ func _show_startup_intro() -> void:
 
 	_startup_intro = YggdrasilIntroScript.new()
 	_startup_intro_layer.add_child(_startup_intro)
-	_startup_intro.set_menu_pending(true)
 	print("[STARTUP] t=%dms Yggdrasil intro started" % Time.get_ticks_msec())
 
 func _remove_startup_intro_layer() -> void:
@@ -511,6 +499,13 @@ func _remove_startup_intro_layer() -> void:
 	_startup_intro_layer.queue_free()
 	_startup_intro_layer = null
 	_startup_intro = null
+
+func _report_game_scene_load_error(message: String) -> void:
+	push_error(message)
+	if _startup_intro != null:
+		_startup_intro.show_load_error()
+	else:
+		get_tree().quit(1)
 
 func _load_game_deferred() -> void:
 	await get_tree().process_frame
@@ -526,8 +521,7 @@ func _load_game_deferred() -> void:
 	# GDScript compilation is serialized behind a global cache lock, so a
 	# load() here blocks until the worker has finished the whole scene graph
 	# (measured: 20 s for the first card script), freezing the intro. The card
-	# catalog is warmed later, while the instantiated scene is held (see
-	# _warm_card_catalog_while_held).
+	# catalog starts warming as soon as the worker finishes loading the scene.
 	while true:
 		var status := ResourceLoader.load_threaded_get_status(game_scene_path)
 		if status == ResourceLoader.THREAD_LOAD_LOADED:
@@ -535,8 +529,7 @@ func _load_game_deferred() -> void:
 		if status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
 			await get_tree().process_frame
 			continue
-		push_error("Main3D: threaded load of %s failed (status %d)" % [game_scene_path, status])
-		_remove_startup_intro_layer()
+		_report_game_scene_load_error("Main3D: threaded load of %s failed (status %d)" % [game_scene_path, status])
 		return
 	var scene: Resource = ResourceLoader.load_threaded_get(game_scene_path)
 	print("[STARTUP] t=%dms mainfork.tscn threaded load took %dms" % [
@@ -556,24 +549,17 @@ func _load_game_into_viewport() -> void:
 
 func _instantiate_loaded_game_scene(scene: Resource) -> void:
 	if not (scene is PackedScene):
-		push_error("Main3D: could not load embedded game scene at %s" % game_scene_path)
-		_remove_startup_intro_layer()
+		_report_game_scene_load_error("Main3D: could not load embedded game scene at %s" % game_scene_path)
 		return
 	var instantiate_started_ms := Time.get_ticks_msec()
-	# The menu has already loaded the catalog. Resolving it here keeps Card and
-	# its rules dependencies out of the initial scene's boot path.
-	_startup_card_catalog = load(CARD_CATALOG_PATH) as Script
 	_game_instance = (scene as PackedScene).instantiate()
 	print("[STARTUP] t=%dms mainfork.tscn instantiate took %dms (MainMenu._ready runs when added to tree)" % [
 		Time.get_ticks_msec(),
 		Time.get_ticks_msec() - instantiate_started_ms
 	])
 	if _prepare_game_before_attach:
-		# Prep window: the instance waits out of the tree while the catalog warms
-		# and the menu's background work runs off-thread (see _process), so the
-		# synchronous attach that follows stays short.
+		# Wait for the profile and assets before _ready() consumes them.
 		_game_attach_pending = true
-		_startup_prep_started_ms = Time.get_ticks_msec()
 		# The menu script lives on the scene's "Control" child, not the root.
 		var pending_menu := _get_embedded_menu_control()
 		if pending_menu != null and pending_menu.has_method("prepare_startup_background"):
@@ -582,31 +568,11 @@ func _instantiate_loaded_game_scene(scene: Resource) -> void:
 		return
 	_attach_game_instance()
 
-# The instantiated menu is waiting out of the tree and no worker is compiling
-# scripts, so this is the one startup window where the main thread can load the
-# card catalog without blocking anything: a few scripts per frame, bounded by a
-# time budget. With the catalog warm, MainMenu._ready() and its first deck
-# refresh no longer trigger a synchronous full-catalog load.
-func _warm_card_catalog_while_held() -> void:
-	if _catalog_warm_complete:
-		return
-	var started_ms := Time.get_ticks_msec()
-	while not _startup_card_catalog.warm_cache_batch(1):
-		if Time.get_ticks_msec() - started_ms >= CARD_WARM_FRAME_BUDGET_MS:
-			return
-	_catalog_warm_complete = true
-	print("[STARTUP] t=%dms card catalog warm-up finished while the intro was up" % Time.get_ticks_msec())
-
-# True once the prep window has nothing left to wait for: the catalog is warm
-# and the menu reports its off-thread work (profile store, version lookup,
-# asset pre-loads) finished. Polled once per frame during the window.
 func _startup_prep_ready() -> bool:
-	if not _catalog_warm_complete:
-		return false
 	var pending_menu := _get_embedded_menu_control()
-	if pending_menu == null or not pending_menu.has_method("is_startup_background_ready"):
+	if pending_menu == null or not pending_menu.has_method("poll_startup_background"):
 		return true
-	return bool(pending_menu.call("is_startup_background_ready"))
+	return bool(pending_menu.call("poll_startup_background"))
 
 func _attach_game_instance() -> void:
 	if _game_instance == null or not is_instance_valid(_game_instance) or _game_instance.get_parent() != null:
@@ -616,21 +582,16 @@ func _attach_game_instance() -> void:
 		pending_menu.call("set_startup_intro", _startup_intro)
 	_game_attach_pending = false
 	var attach_started_ms := Time.get_ticks_msec()
-	var warm_progress: Vector2i = _startup_card_catalog.get_discovery_progress()
 	_flat_canvas_layer.add_child(_game_instance)
-	print("[STARTUP] t=%dms mainfork.tscn added to tree (MainMenu._ready complete, attach took %dms, catalog %d/%d warm)" % [
+	print("[STARTUP] t=%dms mainfork.tscn added to tree (MainMenu._ready complete, attach took %dms)" % [
 		Time.get_ticks_msec(),
-		Time.get_ticks_msec() - attach_started_ms,
-		warm_progress.x,
-		warm_progress.y
+		Time.get_ticks_msec() - attach_started_ms
 	])
 	call_deferred("_remove_startup_intro_layer")
 
 func _process(delta: float) -> void:
-	if _game_attach_pending:
-		_warm_card_catalog_while_held()
-		if _startup_prep_ready() or Time.get_ticks_msec() - _startup_prep_started_ms >= STARTUP_PREP_WINDOW_MAX_MS:
-			_attach_game_instance()
+	if _game_attach_pending and _startup_prep_ready():
+		_attach_game_instance()
 	if not _legacy_3d_shell_active:
 		_update_software_cursor_position(get_viewport().get_mouse_position())
 		_sync_cursor_presentation()

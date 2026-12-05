@@ -50,6 +50,10 @@ class BadgeTestAccountStore extends AccountStore:
 class AphroditeTimingDefender extends CreatureCard:
 	var controller_when_defending: Player
 
+	func _init() -> void:
+		super._init()
+		card_name = "Loving Presence Defender"
+
 	func on_defend(_game: GameManager, _attacker: Card) -> void:
 		controller_when_defending = get_controller()
 
@@ -74,12 +78,13 @@ func run() -> bool:
 	_check_match_command_registry_coverage(failures)
 	_check_command_authority(failures)
 	_check_combat_rounding(failures)
-	_check_aphrodite_damage_and_dominion(failures)
+	_check_aphrodite_loving_presence(failures)
 	_check_heroic_stand_combat_count(failures)
 	_check_bot_locked_board_forecast(failures)
 	_check_reveal_before_tactical_retreat(failures)
 	_check_united_front_doorway(failures)
 	_check_guan_yu_manoeuvre_and_slay(failures)
+	_check_art_of_war_tactics(failures)
 	_check_class_rend_ability_destruction(failures)
 	_check_guardian_targeting(failures)
 	_check_habrok_breakout_ties(failures)
@@ -123,6 +128,7 @@ func run() -> bool:
 	_check_bot_prepare_and_reflect(failures)
 	_check_bot_prepare_combat_tricks(failures)
 	_check_bot_eris_battle_cry_sweep(failures)
+	_check_bot_art_of_war(failures)
 	_check_bot_namburbi_combat_ward(failures)
 	_check_bot_speed_one_stealth(failures)
 	_check_bot_reserve_summon_threat(failures)
@@ -1935,6 +1941,21 @@ func _check_bot_sideboarding(failures: PackedStringArray) -> void:
 
 func _check_ranked_bot_deck_generation(failures: PackedStringArray) -> void:
 	var factory := PracticeAutofillDeckFactory.new()
+	var guan_yu_with_art := false
+	var guan_yu_without_art := false
+	for seed_value in range(6100, 6108):
+		var deck := factory.build_random_deck(seed_value, "Guan Yu", true)
+		if deck.is_empty():
+			failures.append("Ranked bot generator did not produce a Guan Yu deck")
+			break
+		if int(deck.get("cards", {}).get("Art of War", 0)) == 1:
+			guan_yu_with_art = true
+		else:
+			guan_yu_without_art = true
+		if guan_yu_with_art and guan_yu_without_art:
+			break
+	if not guan_yu_with_art or not guan_yu_without_art:
+		failures.append("Generated Guan Yu decks should vary in whether they include Art of War")
 	var skotia_name := AphroditeSkotia.new().card_name
 	if not factory.get_ranked_god_names().has(skotia_name):
 		failures.append("Aphrodite Skotia was missing from the ranked bot god pool")
@@ -2349,7 +2370,7 @@ func _check_bot_new_active_gods(failures: PackedStringArray) -> void:
 		var bot := _new_fixture_bot()
 		bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
 		var enemy := BrownBear.new()
-		enemy.strength = 28
+		enemy.strength = 22 if god is AphroditeAreia else 28
 		enemy.card_owner = opponent
 		enemy.creature_mode = Card.CreatureMode.AGGRESSIVE
 		opponent.frontline_zones[0].add_card(enemy)
@@ -2390,14 +2411,14 @@ func _check_bot_new_active_gods(failures: PackedStringArray) -> void:
 			attack.attacker = aphrodite
 			attack.target = enemy
 			var trade := bot._estimate_projected_attack_economy(attack, {})
-			if aphrodite not in trade["casualties"] or enemy not in trade.get("converted_creatures", []) \
-					or int(trade.get("subjugation_value", 0)) <= 0:
-				failures.append("Bot did not credit Subjugation when Aphrodite dies in combat.")
+			if not trade["casualties"].is_empty() or enemy not in trade.get("converted_creatures", []) \
+					or int(trade.get("loving_presence_value", 0)) <= 0 or trade["opponent_followers_lost"] != 2:
+				failures.append("Bot did not forecast Loving Presence's combat penalty and conversion.")
 			attack.attacker = enemy
 			attack.target = player
 			var direct_attack := bot._estimate_projected_attack_economy(attack, {})
-			if direct_attack["bot_followers_lost"] != 0:
-				failures.append("Bot forecast Follower damage through Dominion of Love.")
+			if direct_attack["bot_followers_lost"] != 22:
+				failures.append("Bot did not forecast direct Follower damage with Aphrodite on the field.")
 		bot.detach()
 
 func _check_bot_power_followthrough(failures: PackedStringArray) -> void:
@@ -2564,7 +2585,7 @@ func _check_bot_locked_board_forecast(failures: PackedStringArray) -> void:
 		failures.append("Strategic posture did not use the computed board lock")
 	bot.detach()
 
-func _check_aphrodite_damage_and_dominion(failures: PackedStringArray) -> void:
+func _check_aphrodite_loving_presence(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
 	var opponent := _new_fixture_player()
@@ -2572,35 +2593,90 @@ func _check_aphrodite_damage_and_dominion(failures: PackedStringArray) -> void:
 	game.setup_game()
 	var aphrodite := AphroditeActive.new()
 	aphrodite.card_owner = player
+	aphrodite.creature_mode = Card.CreatureMode.AGGRESSIVE
 	player.frontline_zones[0].add_card(aphrodite)
+	if aphrodite.strength != 17 or aphrodite.resilience != 17:
+		failures.append("Active Aphrodite must have 17 STR and 17 RES.")
 	var defender := AphroditeTimingDefender.new()
 	defender.card_owner = opponent
 	defender.creature_mode = Card.CreatureMode.DEFENSIVE
-	defender.resilience = aphrodite.strength
+	defender.resilience = 23
 	opponent.frontline_zones[0].add_card(defender)
 	game.resolve_combat_with_continuation(aphrodite, defender)
-	if defender.controller_when_defending != opponent or defender.get_controller() != player or opponent.followers != 100:
-		failures.append("Subjugation must convert a surviving opponent after combat.")
+	if defender.controller_when_defending != opponent or defender.get_controller() != player \
+			or defender.get_effective_resilience() != 23 or opponent.followers != 100 \
+			or defender in game.destroyed_this_turn or game.card_destroyed_attack_target_this_turn(aphrodite):
+		failures.append("Loving Presence must reduce RES for combat and convert the defeated creature without a kill.")
 	player.lose_followers(10)
-	if player.followers != 100 or game.convert_followers(player, opponent, 10) != 0:
-		failures.append("Dominion of Love failed to prevent follower loss or conversion.")
-	aphrodite.is_face_down = true
-	player.lose_followers(10)
-	aphrodite.is_face_down = false
+	if player.followers != 90:
+		failures.append("Active Aphrodite must allow direct Follower loss.")
+
+	var attacker := BrownBear.new()
+	attacker.card_owner = opponent
+	attacker.strength = 22
+	attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(attacker)
+	game.capture_committed_combat_snapshot(attacker, aphrodite)
+	game.resolve_combat_with_continuation(attacker, aphrodite)
+	if attacker.get_controller() != player or attacker.get_effective_strength() != 22 or opponent.followers != 98:
+		failures.append("Defending Aphrodite must use Loving Presence in committed combat.")
+
+	var nagual := Nagual.new()
+	nagual.card_owner = opponent
+	nagual.strength = 5
+	nagual.in_feline_form = true
+	nagual.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(nagual)
+	game.resolve_combat_with_continuation(aphrodite, nagual)
+	if opponent.followers != 83 or nagual.get_controller() != player or nagual.get_effective_strength() != 9:
+		failures.append("Loving Presence must apply its full STR penalty after form bonuses.")
+
+	var survivor := BrownBear.new()
+	survivor.card_owner = opponent
+	survivor.creature_mode = Card.CreatureMode.DEFENSIVE
+	survivor.resilience = 24
+	opponent.frontline_zones[0].add_card(survivor)
+	game.resolve_combat(aphrodite, survivor)
+	if survivor.get_controller() != opponent:
+		failures.append("Loving Presence must leave a creature that survives combat under its current controller.")
+
 	aphrodite.is_muted = true
-	player.lose_followers(10)
-	if player.followers != 80:
-		failures.append("Dominion of Love remained active while Aphrodite was face down or muted.")
+	survivor.resilience = 16
+	game.resolve_combat(aphrodite, survivor)
+	if survivor.current_zone != opponent.graveyard_zone:
+		failures.append("Muted Aphrodite must destroy defeated creatures normally.")
+
 	aphrodite.is_muted = false
-	aphrodite.creature_mode = Card.CreatureMode.AGGRESSIVE
-	var stronger_defender := AphroditeTimingDefender.new()
-	stronger_defender.card_owner = opponent
-	stronger_defender.strength = aphrodite.strength + 7
-	stronger_defender.creature_mode = Card.CreatureMode.AGGRESSIVE
-	opponent.frontline_zones[0].add_card(stronger_defender)
-	game.resolve_combat_with_continuation(aphrodite, stronger_defender)
-	if aphrodite.current_zone != player.graveyard_zone or stronger_defender.get_controller() != player:
-		failures.append("Subjugation must preserve Aphrodite's death and still convert the survivor.")
+	var protected_defender := StoneMonkey.new()
+	protected_defender.card_owner = opponent
+	protected_defender.creature_mode = Card.CreatureMode.DEFENSIVE
+	opponent.frontline_zones[1].add_card(protected_defender)
+	game.resolve_combat_with_continuation(aphrodite, protected_defender)
+	if protected_defender.current_zone != opponent.frontline_zones[1]:
+		failures.append("Loving Presence must respect Stone Skin.")
+
+	var primary := BrownBear.new()
+	primary.card_owner = player
+	primary.strength = 8
+	primary.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[4].add_card(primary)
+	var united_defender := BrownBear.new()
+	united_defender.card_owner = opponent
+	united_defender.creature_mode = Card.CreatureMode.DEFENSIVE
+	united_defender.resilience = 28
+	opponent.frontline_zones[2].add_card(united_defender)
+	game.resolve_united_front_combat(primary, aphrodite, united_defender)
+	if united_defender.get_controller() != player:
+		failures.append("Loving Presence must convert a defeated creature when Aphrodite supports a United Front.")
+
+	var tied_defender := BrownBear.new()
+	tied_defender.card_owner = opponent
+	tied_defender.strength = 24
+	tied_defender.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(tied_defender)
+	game.resolve_combat_with_continuation(aphrodite, tied_defender)
+	if aphrodite.current_zone != player.graveyard_zone or tied_defender.get_controller() != player:
+		failures.append("Loving Presence must replace the opposing casualty when Aphrodite dies in a tie.")
 
 func _check_combat_rounding(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
@@ -3386,6 +3462,68 @@ func _check_bot_eris_battle_cry_sweep(failures: PackedStringArray) -> void:
 	var bare_plan := bot._get_best_strategy_action([], {})
 	if bare_plan.get("command", {}).get("type") == "activate_prepared_hex":
 		failures.append("Bot planned Eris' Battle Cry activation without a wall to intercept the compelled attacks")
+
+func _check_bot_art_of_war(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.setup_game()
+	game.sfx_enabled = false
+	game.turn_number = 3
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = 3
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var art := ArtOfWar.new()
+	art.card_owner = player
+	player.hand_zone.add_card(art)
+	if not bot._try_prepare_strategy_card() or not art.is_prepared:
+		failures.append("Bot did not prepare Art of War")
+		return
+	game.turn_number += 2
+	game._upkeep_resolved_turn = game.turn_number
+	var activation := bot._get_best_strategy_action([], {})
+	if activation.get("command", {}).get("type") != "activate_prepared_hex" or not bot._submit_strategy_plan(activation):
+		failures.append("Bot did not activate its prepared Art of War")
+		return
+	manager.resolve_action(game.action_stack.back())
+	if art.tactic_counters != 3:
+		failures.append("Bot's Art of War activation did not resolve")
+		return
+
+	var attacker := RoboticFootsoldier.new()
+	attacker.card_owner = player
+	attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+	attacker.strength = 25
+	player.frontline_zones[0].add_card(attacker)
+	var defender := RoboticFootsoldier.new()
+	defender.card_owner = opponent
+	defender.strength = 5
+	defender.resilience = 35
+	opponent.frontline_zones[0].add_card(defender)
+	var stance := bot._get_best_strategy_action(bot._get_combat_candidates(), {})
+	if stance.get("command", {}).get("option", {}).get("mode") != ArtOfWar.CHANGE_STANCE or not bot._submit_strategy_plan(stance):
+		failures.append("Bot did not use Art of War to expose a defensive creature")
+		return
+	manager.resolve_action(game.action_stack.back())
+	if defender.creature_mode != Card.CreatureMode.AGGRESSIVE or art.tactic_counters != 2:
+		failures.append("Bot's Art of War stance change did not resolve")
+		return
+
+	player.move_card(attacker, player.hand_zone)
+	player.followers = 12
+	defender.strength = 45
+	defender.creature_mode = Card.CreatureMode.DEFENSIVE
+	var danger := bot._forecast_incoming_follower_loss()
+	var move := bot._get_best_strategy_action([], {}, danger)
+	if move.get("command", {}).get("option", {}).get("mode") != ArtOfWar.MOVE or not bot._submit_strategy_plan(move):
+		failures.append("Bot did not use Art of War to force a lethal threat into Reserve")
+		return
+	manager.resolve_action(game.action_stack.back())
+	if defender.current_zone not in opponent.reserve_zones or art.tactic_counters != 1:
+		failures.append("Bot's Art of War movement did not resolve")
 
 func _check_bot_namburbi_combat_ward(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
@@ -7363,6 +7501,59 @@ func _check_guan_yu_manoeuvre_and_slay(failures: PackedStringArray) -> void:
 		var expected := 6 if send_to_abyss else 7
 		if guan_yu.tactic_counters != expected:
 			failures.append("Guan Yu gained the wrong number of counters for a combat casualty")
+
+func _check_art_of_war_tactics(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.setup_game()
+	game.sfx_enabled = false
+	game.turn_number = 1
+	game._upkeep_resolved_turn = 1
+	player.mana = 1
+	var manager := _new_fixture_match(game)
+	var art := ArtOfWar.new()
+	art.card_owner = player
+	player.hand_zone.add_card(art)
+	game.prepare_card(player, art, player.reserve_zones[0])
+	game.turn_number = 2
+	game._upkeep_resolved_turn = 2
+	var sender := {"player_index": 0}
+	if not manager.process_command({"type": "activate_prepared_hex", "hex_uid": art.uid}, sender):
+		failures.append("Art of War could not activate as a prepared Hex")
+		return
+	manager.resolve_action(game.action_stack.back())
+	if art.is_face_down or art.current_zone != player.reserve_zones[0] or art.tactic_counters != 3 or player.mana != 0:
+		failures.append("Art of War did not resolve as an Aura with 3 counters for 1 mana")
+		return
+
+	var creature := BrownBear.new()
+	creature.card_owner = opponent
+	creature.creature_mode = Card.CreatureMode.DEFENSIVE
+	opponent.frontline_zones[0].add_card(creature)
+	var destination := opponent.reserve_zones[0]
+	var tactic := {
+		"type": "activate_card_ability",
+		"source_uid": art.uid,
+		"target_uid": creature.uid,
+		"option": {"mode": ArtOfWar.MOVE, "destination": CardAction._zone_to_dict(destination, game)},
+	}
+	if not manager.process_command(tactic, sender):
+		failures.append("Art of War rejected a legal move on an opposing creature")
+		return
+	manager.resolve_action(game.action_stack.back())
+	if creature.current_zone != destination or art.tactic_counters != 2 or creature.creature_minor_actions_used != 0:
+		failures.append("Art of War did not move the creature for exactly one tactic counter")
+		return
+
+	tactic["option"] = {"mode": ArtOfWar.CHANGE_STANCE}
+	if not manager.process_command(tactic, sender):
+		failures.append("Art of War could not use another tactic after moving a creature")
+		return
+	manager.resolve_action(game.action_stack.back())
+	if creature.creature_mode != Card.CreatureMode.AGGRESSIVE or art.tactic_counters != 1 or creature.creature_minor_actions_used != 0:
+		failures.append("Art of War did not switch stance for exactly one tactic counter")
 
 func _check_class_rend_ability_destruction(failures: PackedStringArray) -> void:
 	var manager := _new_doorway_match()

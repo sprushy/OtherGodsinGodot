@@ -74,17 +74,21 @@ func _on_board_effect_requested(effect_name: String, target_player: Player) -> v
 		"target_player_index": target_index,
 	})
 
-func _on_card_effect_requested(effect_name: String, target_card: Card) -> void:
-	if network_manager == null or game_manager == null or target_card == null:
+func _on_card_effect_requested(effect_name: String, target_zone: Zone, source_zone: Zone, source_uid: String) -> void:
+	if network_manager == null or game_manager == null:
 		return
-	var target_zone := CardAction._zone_to_dict(target_card.current_zone, game_manager)
-	if target_zone.is_empty():
+	var target := CardAction._zone_to_dict(target_zone, game_manager)
+	if target.is_empty():
 		return
-	# Send only the struck slot; hidden card identities stay private.
-	network_manager.broadcast_event_to_all("card_effect", {
+	# Identify the public source and the struck slot without identifying its occupant.
+	var data := {
 		"effect_name": effect_name,
-		"target_zone": target_zone,
-	})
+		"target_zone": target,
+	}
+	if not source_uid.is_empty():
+		data["source_zone"] = CardAction._zone_to_dict(source_zone, game_manager)
+		data["source_uid"] = source_uid
+	network_manager.broadcast_event_to_all("card_effect", data)
 
 func _on_field_effect_requested(effect_name: String, source_card: Card) -> void:
 	if network_manager == null or source_card == null:
@@ -246,7 +250,7 @@ func _broadcast_turn_upkeep_started(turn_number: int, player_idx: int) -> void:
 		return
 	_broadcast_full_state("Turn %d — %s's turn." % [game_manager.turn_number, game_manager.players[player_idx].player_name])
 	var peer_id: int = network_manager.player_peer_ids.get(player_idx, -1)
-	if peer_id != 1 and peer_id != -1:
+	if peer_id != 1 and peer_id != -1 and game_manager.is_player_in_upkeep_window(game_manager.players[player_idx]):
 		network_manager.broadcast_event_to_peer(peer_id, "upkeep_needed", {
 			current_player_index = player_idx,
 		})

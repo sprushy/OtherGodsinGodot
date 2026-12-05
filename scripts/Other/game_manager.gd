@@ -21,8 +21,7 @@ signal hand_card_entered_play(player: Player, card: Card)
 signal followers_converted(from_player: Player, to_player: Player, amount: int)
 @warning_ignore("unused_signal")
 signal board_effect_requested(effect_name: String, target_player: Player)
-@warning_ignore("unused_signal")
-signal card_effect_requested(effect_name: String, target_card: Card)
+signal card_effect_requested(effect_name: String, target_zone: Zone, source_zone: Zone, source_uid: String)
 @warning_ignore("unused_signal")
 signal field_effect_requested(effect_name: String, source_card: Card)
 
@@ -195,6 +194,18 @@ func get_resolving_action_display_zone(source_card: Card = null) -> Zone:
 		if action.display_zone != null:
 			return action.display_zone
 	return null
+
+func request_card_effect(effect_name: String, target_card: Card, source_card: Card = null) -> void:
+	if target_card == null or target_card.current_zone == null:
+		return
+	var source_zone: Zone = null
+	var source_uid := ""
+	if source_card != null:
+		source_zone = get_resolving_action_display_zone(source_card)
+		if source_zone == null:
+			source_zone = source_card.current_zone
+		source_uid = source_card.uid
+	card_effect_requested.emit(effect_name, target_card.current_zone, source_zone, source_uid)
 
 func _is_zone_in_play(zone: Zone) -> bool:
 	if zone == null:
@@ -436,7 +447,7 @@ func has_turn_follower_loss_prevention(player: Player) -> bool:
 	return expires_turn >= turn_number
 
 func can_player_lose_followers_now(player: Player) -> bool:
-	return player != null and not has_turn_follower_loss_prevention(player) and not has_dominion_of_love(player)
+	return player != null and not has_turn_follower_loss_prevention(player)
 
 func get_follower_protection_names(player: Player) -> PackedStringArray:
 	var names := PackedStringArray()
@@ -444,22 +455,7 @@ func get_follower_protection_names(player: Player) -> PackedStringArray:
 		var source_name := str(turn_follower_loss_preventions[player].get("public_source_name", ""))
 		if not source_name.is_empty():
 			names.append(source_name)
-	var aphrodite := _get_dominion_of_love_source(player)
-	if aphrodite != null:
-		names.append(aphrodite.get_display_name())
 	return names
-
-func has_dominion_of_love(player: Player, excluded: Array = []) -> bool:
-	return _get_dominion_of_love_source(player, excluded) != null
-
-func _get_dominion_of_love_source(player: Player, excluded: Array = []) -> AphroditeActive:
-	if player == null:
-		return null
-	for zone in player.frontline_zones + player.reserve_zones:
-		for card in zone.cards:
-			if card is AphroditeActive and card not in excluded and card.protects_followers(player):
-				return card
-	return null
 
 func grant_turn_opponent_targeting_immunity(player: Player, source_card: Card = null, expires_turn: int = -1) -> void:
 	if player == null:
@@ -1054,6 +1050,10 @@ func start_turn() -> void:
 				card.summoned_this_turn = false
 
 	_begin_turn_upkeep()
+	if not is_game_over and current_player.upkeep_choice_prevented:
+		current_player.upkeep_choice_prevented = false
+		note_player_feedback("Supply Disruption prevents %s's upkeep choice this turn." % current_player.player_name)
+		player_chooses_upkeep_only()
 
 func _begin_turn_upkeep() -> void:
 	if _upkeep_started_turn == turn_number:
@@ -1639,6 +1639,9 @@ func play_card(player: Player, card: Card, target_zone: Zone, prepared: bool = f
 				card.equip_to(creature_there)
 				_maybe_apply_telchine_hand_weapon_imbue(player, from_zone, card, creature_there)
 				print(card.card_name + " equipped to " + creature_there.card_name)
+				if sfx_enabled:
+					EquipmentEquipSoundPlayerScript.play_sound()
+				note_ui_sound_cue("equipment_equip")
 
 		# Mark summoned
 		if card.card_type == Card.CardType.CREATURE:
@@ -2038,10 +2041,7 @@ func creature_change_mode(creature: Card, target_mode = -1) -> bool:
 		creature.creature_mode = Card.CreatureMode.AGGRESSIVE
 
 	creature.spend_minor_creature_action()
-	if old_mode != creature.creature_mode:
-		if creature.has_method("on_mode_change") and not creature.abilities_suppressed():
-			creature.on_mode_change(self, old_mode)
-		_notify_cards_of_creature_mode_change(creature, old_mode)
+	notify_creature_stance_changed(creature, old_mode)
 	return true
 
 func equip_card(equipment: Card, creature: Card) -> bool:
@@ -2065,6 +2065,9 @@ func equip_card(equipment: Card, creature: Card) -> bool:
 		return false
 	equipment.equip_to(creature)
 	creature.spend_major_creature_action()
+	if sfx_enabled:
+		EquipmentEquipSoundPlayerScript.play_sound()
+	note_ui_sound_cue("equipment_equip")
 	return true
 
 func _maybe_apply_telchine_hand_weapon_imbue(player: Player, from_zone: Zone, equipment: Card, _creature: Card) -> void:
@@ -2565,27 +2568,35 @@ func check_for_intercept(attacker: Card, defending_player: Player) -> Card:
 	print("	-> No intercepts, attacking followers directly")
 	return null
 
-func _get_combat_damage_followups(attackers: Array[Card], defender: Card) -> Array[Callable]:
-	var followups: Array[Callable] = []
-	for attacker in attackers:
-		_add_combat_damage_followup(followups, attacker, defender)
-		_add_combat_damage_followup(followups, defender, attacker)
-	return followups
+func _loving_presence_stat_delta(card: Card, opponents: Array[Card]) -> int:
+	var delta := 0
+	for opponent in opponents:
+		if _loving_presence_applies(opponent, card):
+			delta -= AphroditeActive.LOVING_PRESENCE_PENALTY
+	return delta
 
-func _add_combat_damage_followup(followups: Array[Callable], source: Card, opposing_creature: Card) -> void:
-	if not source.has_method("get_combat_damage_followup") or not source.is_creature_card() \
-			or not opposing_creature.is_creature_card() or source.current_zone == null \
-			or not source.current_zone.is_board_zone() or source.abilities_suppressed():
-		return
-	var followup: Callable = source.get_combat_damage_followup(self, opposing_creature)
-	if followup.is_valid():
-		followups.append(followup)
+func _loving_presence_applies(source: Card, target: Card) -> bool:
+	return source is AphroditeActive and is_card_on_field(source) and not source.abilities_suppressed() \
+		and source.loving_presence_affects(self, target)
 
-func _finish_combat_cleanup(defender: Card, damage_followups: Array[Callable], continue_callback: Callable) -> void:
+func _get_loving_presence_conversion(source: Card, target: Card, support: Card = null) -> Callable:
+	if not _loving_presence_applies(source, target):
+		source = support
+	if not _loving_presence_applies(source, target):
+		return Callable()
+	var controller := source.get_controller()
+	return func() -> bool:
+		if not grant_control_of_creature(target, controller):
+			return false
+		_temporary_control_effects = _temporary_control_effects.filter(func(entry: Dictionary) -> bool:
+			return entry.get("creature") != target
+		)
+		note_player_feedback("Loving Presence converted %s." % target.get_public_combat_log_display_name())
+		return true
+
+func _finish_combat_cleanup(defender: Card, continue_callback: Callable) -> void:
 	_clear_combat_engagement_state(defender)
 	_temporary_combat_follower_damage_reversed = false
-	for followup in damage_followups:
-		followup.call()
 	if continue_callback.is_valid():
 		continue_callback.call()
 
@@ -2614,11 +2625,10 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 	_begin_declared_combat(attacker, defender)
 	var attacker_controller := attacker.get_controller()
 	var defender_controller := defender.get_controller()
-	var damage_followups: Array[Callable] = []
 	var finish := func() -> void:
 		_notify_after_combat(attacker, defender)
 		_destroy_tokens_after_combat([attacker, defender])
-		_finish_combat_cleanup(defender, damage_followups, continue_callback)
+		_finish_combat_cleanup(defender, continue_callback)
 	attacker.reveal_from_combat(self)
 	attacker.mark_combat_resilience_inferable()
 	defender.reveal_from_combat(self)
@@ -2635,8 +2645,7 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 		return true
 	if defender.has_method("on_defend") and not defender.abilities_suppressed():
 		defender.on_defend(self, attacker)
-	damage_followups.append_array(_get_combat_damage_followups([attacker], defender))
-	var attacker_str = attacker.get_effective_strength()
+	var attacker_str := maxi(0, attacker.get_effective_strength() + _loving_presence_stat_delta(attacker, [defender]))
 
 	print("=== COMBAT: " + attacker.card_name + " (STR:" + str(attacker_str) + ") vs " + defender.card_name + " ===")
 	
@@ -2655,7 +2664,7 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 		var defender_label := _follower_damage_card_label(defender, combatants)
 		if defender.creature_mode == Card.CreatureMode.AGGRESSIVE:
 			# Strength vs Strength — real stats determine who wins; disdain halves for damage only
-			var defender_str_real: int = defender.get_effective_strength()
+			var defender_str_real: int = maxi(0, defender.get_effective_strength() + _loving_presence_stat_delta(defender, [attacker]))
 			var defender_str_for_damage: int = _get_giants_disdain_damage_stat(defender, [attacker], defender_str_real)
 			var attacker_str_for_damage: int = _get_giants_disdain_damage_stat(attacker, [defender], attacker_str)
 			print("	STR vs STR: " + str(attacker_str) + " vs " + str(defender_str_real) + ((" (disdain→damage as %d)" % defender_str_for_damage) if defender_str_for_damage != defender_str_real else ""))
@@ -2672,7 +2681,7 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 						_format_strength_for_damage(defender_str_for_damage, defender_str_real, defender_label),
 					]
 				)
-				print("	" + defender.card_name + " destroyed! " + defender_controller.player_name + " loses " + str(diff) + " followers")
+				print("	" + defender.card_name + " defeated! " + defender_controller.player_name + " loses " + str(diff) + " followers")
 				_combat_kill(attacker, defender)
 			elif defender_str_real > attacker_str:
 				var reversed_damaged_player2 := attacker_controller
@@ -2686,15 +2695,16 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 						_format_strength_for_damage(attacker_str_for_damage, attacker_str, attacker_label),
 					]
 				)
-				print("	" + attacker.card_name + " destroyed! " + attacker_controller.player_name + " loses " + str(diff) + " followers")
+				print("	" + attacker.card_name + " defeated! " + attacker_controller.player_name + " loses " + str(diff) + " followers")
 				_combat_kill(defender, attacker)
 			else:	# Tie — pre-compute routing before either card moves zones
-				print("	Tie! Both creatures destroyed")
+				print("	Tie! Both creatures defeated")
 				var void_attacker := _should_class_rend(defender, attacker)
 				var void_defender := _should_class_rend(attacker, defender)
 				var simultaneous_casualties := _get_simultaneous_combat_casualties(attacker, defender)
-				_combat_kill_routed(defender, attacker, void_attacker, simultaneous_casualties, defender_controller, attacker_controller)
-				_combat_kill_routed(attacker, defender, void_defender, simultaneous_casualties, attacker_controller, defender_controller)
+				var convert_defender := _get_loving_presence_conversion(attacker, defender)
+				_combat_kill_routed(defender, attacker, void_attacker, _get_loving_presence_conversion(defender, attacker), simultaneous_casualties, defender_controller, attacker_controller)
+				_combat_kill_routed(attacker, defender, void_defender, convert_defender, simultaneous_casualties, attacker_controller, defender_controller)
 		else:	# Defensive stance - real RES determines kill; Giant's Disdain only reduces the opposing attack stat.
 			var vs_defense_bonus := 0
 			for equip in attacker.equipment:
@@ -2702,11 +2712,11 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 					vs_defense_bonus += equip.get_bonus_strength_vs_defense(attacker)
 			var attacker_str_vs_res: int = attacker_str + vs_defense_bonus
 			var attacker_str_for_conversion: int = _get_giants_disdain_damage_stat(attacker, [defender], attacker_str) + vs_defense_bonus
-			var defender_res_real: int = defender.get_effective_resilience()
+			var defender_res_real: int = maxi(0, defender.get_effective_resilience() + _loving_presence_stat_delta(defender, [attacker]))
 			print("\tSTR vs RES: " + str(attacker_str_vs_res) + " vs " + str(defender_res_real))
 
 			if attacker_str_vs_res > defender_res_real:
-				print("	" + defender.card_name + " destroyed!")
+				print("	" + defender.card_name + " defeated!")
 				_combat_kill(attacker, defender)
 			elif attacker_str_vs_res < defender_res_real:
 				# Followers convert using the defender's full resilience, with Giant's Disdain reducing only the opposing attack stat.
@@ -2730,13 +2740,13 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 				print("	" + str(diff_damage) + " followers convert to " + defender_controller.player_name)
 				if diff_gain != diff_damage:
 					print("\t(disdain adjusted conversion from %d to %d)" % [diff_gain, diff_damage])
-				if _ferocious_defence_triggers(defender, attacker_str_vs_res):
-					print("	Ferocious Defence! " + attacker.card_name + " destroyed!")
+				if _ferocious_defence_triggers(defender, attacker_str_vs_res, defender_res_real):
+					print("	Ferocious Defence! " + attacker.card_name + " defeated!")
 					_combat_kill(defender, attacker)
 			else:
-				if _ferocious_defence_triggers(defender, attacker_str_vs_res):
+				if _ferocious_defence_triggers(defender, attacker_str_vs_res, defender_res_real):
 					print("	Exact match - no follower conversion")
-					print("	Ferocious Defence! " + attacker.card_name + " destroyed!")
+					print("	Ferocious Defence! " + attacker.card_name + " defeated!")
 					_combat_kill(defender, attacker)
 				else:
 					print("	Exact match - no effect")
@@ -2776,11 +2786,10 @@ func resolve_united_front_combat(
 	var defender_controller := defender.get_controller()
 	var attack_damage_recipient := attacker_controller if _temporary_combat_follower_damage_reversed else defender_controller
 	var defense_damage_recipient := defender_controller if _temporary_combat_follower_damage_reversed else attacker_controller
-	var damage_followups: Array[Callable] = []
 	var finish := func() -> void:
 		_notify_after_united_front_combat(attacker, partner, defender)
 		_destroy_tokens_after_combat([primary, support, defender])
-		_finish_combat_cleanup(defender, damage_followups, continue_callback)
+		_finish_combat_cleanup(defender, continue_callback)
 	for combatant in active_attackers:
 		combatant.reveal_from_combat(self)
 		combatant.mark_combat_resilience_inferable()
@@ -2790,9 +2799,8 @@ func resolve_united_front_combat(
 		_notify_attack_declared(combatant, defender)
 	if defender.has_method("on_defend") and not defender.abilities_suppressed():
 		defender.on_defend(self, primary)
-	damage_followups.append_array(_get_combat_damage_followups(active_attackers, defender))
-	var primary_strength := primary.get_effective_strength()
-	var support_strength := support.get_effective_strength()
+	var primary_strength := maxi(0, primary.get_effective_strength() + _loving_presence_stat_delta(primary, [defender]))
+	var support_strength := maxi(0, support.get_effective_strength() + _loving_presence_stat_delta(support, [defender]))
 	var combined_strength := primary_strength + support_strength
 	var combatants: Array[Card] = [primary, support, defender]
 	var primary_label := _follower_damage_card_label(primary, combatants)
@@ -2835,7 +2843,7 @@ func resolve_united_front_combat(
 			_format_strength_for_damage(support_str_for_damage, support_strength, support_label),
 		]
 		if defender.creature_mode == Card.CreatureMode.AGGRESSIVE:
-			var defender_str_real: int = defender.get_effective_strength()
+			var defender_str_real: int = maxi(0, defender.get_effective_strength() + _loving_presence_stat_delta(defender, active_attackers))
 			var defender_str_for_damage: int = _get_giants_disdain_damage_stat(defender, active_attackers, defender_str_real)
 			print("	Combined STR vs STR: %d vs %d" % [combined_strength, defender_str_real])
 			if combined_strength > defender_str_real:
@@ -2849,8 +2857,8 @@ func resolve_united_front_combat(
 					],
 					active_attackers
 				)
-				print("	%s destroyed! %s loses %d followers" % [defender.card_name, attack_damage_recipient.player_name, diff])
-				_combat_kill_deferred(primary, defender, finish)
+				print("	%s defeated! %s loses %d followers" % [defender.card_name, attack_damage_recipient.player_name, diff])
+				_combat_kill_deferred(primary, defender, finish, support)
 				return
 			elif defender_str_real > combined_strength:
 				var diff := _apply_combat_follower_damage(
@@ -2865,15 +2873,15 @@ func resolve_united_front_combat(
 				if is_warded_from_combat_destruction(primary, defender) or is_warded_from_combat_destruction(support, defender):
 					note_player_feedback("United Front loses the clash.")
 				else:
-					note_player_feedback("United Front loses! Both attackers are destroyed.")
+					note_player_feedback("United Front loses! Both attackers are defeated.")
 				both_attackers_defeated = true
 			else:
-				print("	Tie! Both united attackers and the defender are destroyed")
+				print("	Tie! Both united attackers and the defender are defeated")
 				var simultaneous_casualties := _get_simultaneous_combat_casualties(primary, defender, support)
 				_combat_kill_sequence_deferred([
 					{"killer": defender, "victim": primary, "do_void": _should_class_rend(defender, primary), "suppress_ally_kill_sources": simultaneous_casualties, "killer_controller": defender_controller, "victim_controller": primary_controller},
 					{"killer": defender, "victim": support, "do_void": _should_class_rend(defender, support), "suppress_ally_kill_sources": simultaneous_casualties, "killer_controller": defender_controller, "victim_controller": support_controller},
-					{"killer": primary, "victim": defender, "do_void": _should_class_rend(primary, defender), "suppress_ally_kill_sources": simultaneous_casualties, "killer_controller": primary_controller, "victim_controller": defender_controller},
+					{"killer": primary, "support": support, "victim": defender, "do_void": _should_class_rend(primary, defender), "suppress_ally_kill_sources": simultaneous_casualties, "killer_controller": primary_controller, "victim_controller": defender_controller},
 				], finish)
 				return
 		else:
@@ -2890,11 +2898,11 @@ func resolve_united_front_combat(
 					conversion_strength_text += " + " + _format_follower_damage_stat(equipment_bonus, "STR", equipment_label)
 			var attacker_str_vs_res: int = combined_strength + vs_defense_bonus
 			var attacker_str_for_conversion: int = combined_strength_for_damage + vs_defense_bonus
-			var defender_res_real: int = defender.get_effective_resilience()
+			var defender_res_real: int = maxi(0, defender.get_effective_resilience() + _loving_presence_stat_delta(defender, active_attackers))
 			print("\tCombined STR vs RES: %d vs %d" % [attacker_str_vs_res, defender_res_real])
 			if attacker_str_vs_res > defender_res_real:
-				print("	%s destroyed!" % defender.card_name)
-				_combat_kill_deferred(primary, defender, finish)
+				print("	%s defeated!" % defender.card_name)
+				_combat_kill_deferred(primary, defender, finish, support)
 				return
 			elif attacker_str_vs_res < defender_res_real:
 				var diff_damage: int = _convert_combat_follower_damage(
@@ -2906,13 +2914,13 @@ func resolve_united_front_combat(
 					defender
 				)
 				print("	%d followers convert to %s" % [diff_damage, attack_damage_recipient.player_name])
-				if _ferocious_defence_triggers(defender, attacker_str_vs_res):
-					print("	Ferocious Defence! United Front attackers destroyed!")
+				if _ferocious_defence_triggers(defender, attacker_str_vs_res, defender_res_real):
+					print("	Ferocious Defence! United Front attackers defeated!")
 					both_attackers_defeated = true
 			else:
-				if _ferocious_defence_triggers(defender, attacker_str_vs_res):
+				if _ferocious_defence_triggers(defender, attacker_str_vs_res, defender_res_real):
 					print("	Exact match - no follower conversion")
-					print("	Ferocious Defence! United Front attackers destroyed!")
+					print("	Ferocious Defence! United Front attackers defeated!")
 					both_attackers_defeated = true
 				else:
 					print("	Exact match - no effect")
@@ -2970,11 +2978,10 @@ func resolve_combat_with_continuation(
 	_begin_declared_combat(attacker, defender)
 	var attacker_controller := attacker.get_controller()
 	var defender_controller := defender.get_controller()
-	var damage_followups: Array[Callable] = []
 	var finish := func() -> void:
 		_notify_after_combat(attacker, defender)
 		_destroy_tokens_after_combat([attacker, defender])
-		_finish_combat_cleanup(defender, damage_followups, continue_callback)
+		_finish_combat_cleanup(defender, continue_callback)
 	attacker.reveal_from_combat(self)
 	attacker.mark_combat_resilience_inferable()
 	defender.reveal_from_combat(self)
@@ -2994,8 +3001,7 @@ func resolve_combat_with_continuation(
 		var defense_damage_recipient := defender_controller if _temporary_combat_follower_damage_reversed else attacker_controller
 		if defender.has_method("on_defend") and not defender.abilities_suppressed():
 			defender.on_defend(self, attacker)
-		damage_followups.append_array(_get_combat_damage_followups([attacker], defender))
-		var attacker_str := attacker.get_effective_strength()
+		var attacker_str := maxi(0, attacker.get_effective_strength() + _loving_presence_stat_delta(attacker, [defender]))
 		print("=== COMBAT: " + attacker.card_name + " (STR:" + str(attacker_str) + ") vs " + defender.card_name + " ===")
 		if defender.is_petrified() or defender.card_type == Card.CardType.STRUCTURE:
 			var defender_res := defender.get_effective_resilience()
@@ -3010,7 +3016,7 @@ func resolve_combat_with_continuation(
 			var attacker_label := _follower_damage_card_label(attacker, combatants)
 			var defender_label := _follower_damage_card_label(defender, combatants)
 			if defender.creature_mode == Card.CreatureMode.AGGRESSIVE:
-				var defender_str_real: int = defender.get_effective_strength()
+				var defender_str_real: int = maxi(0, defender.get_effective_strength() + _loving_presence_stat_delta(defender, [attacker]))
 				var defender_str_for_damage: int = _get_giants_disdain_damage_stat(defender, [attacker], defender_str_real)
 				var attacker_str_for_damage: int = _get_giants_disdain_damage_stat(attacker, [defender], attacker_str)
 				print("	STR vs STR: " + str(attacker_str) + " vs " + str(defender_str_real))
@@ -3023,7 +3029,7 @@ func resolve_combat_with_continuation(
 							_format_strength_for_damage(defender_str_for_damage, defender_str_real, defender_label),
 						]
 					)
-					print("	" + defender.card_name + " destroyed! " + attack_damage_recipient.player_name + " loses " + str(diff) + " followers")
+					print("	" + defender.card_name + " defeated! " + attack_damage_recipient.player_name + " loses " + str(diff) + " followers")
 					return _combat_kill_deferred(attacker, defender, finish)
 				if defender_str_real > attacker_str:
 					var diff := _apply_combat_follower_damage(
@@ -3034,9 +3040,9 @@ func resolve_combat_with_continuation(
 							_format_strength_for_damage(attacker_str_for_damage, attacker_str, attacker_label),
 						]
 					)
-					print("	" + attacker.card_name + " destroyed! " + defense_damage_recipient.player_name + " loses " + str(diff) + " followers")
+					print("	" + attacker.card_name + " defeated! " + defense_damage_recipient.player_name + " loses " + str(diff) + " followers")
 					return _combat_kill_deferred(defender, attacker, finish)
-				print("	Tie! Both creatures destroyed")
+				print("	Tie! Both creatures defeated")
 				var simultaneous_casualties := _get_simultaneous_combat_casualties(attacker, defender)
 				return _combat_kill_sequence_deferred([
 					{"killer": defender, "victim": attacker, "do_void": _should_class_rend(defender, attacker), "suppress_ally_kill_sources": simultaneous_casualties, "killer_controller": defender_controller, "victim_controller": attacker_controller},
@@ -3048,10 +3054,10 @@ func resolve_combat_with_continuation(
 					vs_defense_bonus += equip.get_bonus_strength_vs_defense(attacker)
 			var attacker_str_vs_res: int = attacker_str + vs_defense_bonus
 			var attacker_str_for_conversion: int = _get_giants_disdain_damage_stat(attacker, [defender], attacker_str) + vs_defense_bonus
-			var defender_res_real: int = defender.get_effective_resilience()
+			var defender_res_real: int = maxi(0, defender.get_effective_resilience() + _loving_presence_stat_delta(defender, [attacker]))
 			print("\tSTR vs RES: " + str(attacker_str_vs_res) + " vs " + str(defender_res_real))
 			if attacker_str_vs_res > defender_res_real:
-				print("	" + defender.card_name + " destroyed!")
+				print("	" + defender.card_name + " defeated!")
 				return _combat_kill_deferred(attacker, defender, finish)
 			if attacker_str_vs_res < defender_res_real:
 				var diff_damage: int = _convert_combat_follower_damage(
@@ -3066,12 +3072,12 @@ func resolve_combat_with_continuation(
 					defender
 				)
 				print("	" + str(diff_damage) + " followers convert to " + attack_damage_recipient.player_name)
-				if _ferocious_defence_triggers(defender, attacker_str_vs_res):
-					print("	Ferocious Defence! " + attacker.card_name + " destroyed!")
+				if _ferocious_defence_triggers(defender, attacker_str_vs_res, defender_res_real):
+					print("	Ferocious Defence! " + attacker.card_name + " defeated!")
 					return _combat_kill_deferred(defender, attacker, finish)
-			elif _ferocious_defence_triggers(defender, attacker_str_vs_res):
+			elif _ferocious_defence_triggers(defender, attacker_str_vs_res, defender_res_real):
 				print("	Exact match - no follower conversion")
-				print("	Ferocious Defence! " + attacker.card_name + " destroyed!")
+				print("	Ferocious Defence! " + attacker.card_name + " defeated!")
 				return _combat_kill_deferred(defender, attacker, finish)
 		elif defender.card_type == Card.CardType.EQUIPMENT and defender.equipped_on == null:
 			print("	Equipment destroyed!")
@@ -3093,9 +3099,9 @@ func capture_committed_combat_snapshot(attacker: Card, defender: Card) -> void:
 	_notify_attack_declared(attacker, defender)
 	if defender.has_method("on_defend") and not defender.abilities_suppressed():
 		defender.on_defend(self, attacker)
-	var attacker_str: int = attacker.get_effective_strength()
-	var defender_str: int = defender.get_effective_strength()
-	var defender_res: int = defender.get_effective_resilience()
+	var attacker_str := maxi(0, attacker.get_effective_strength() + _loving_presence_stat_delta(attacker, [defender]))
+	var defender_str: int = maxi(0, defender.get_effective_strength() + _loving_presence_stat_delta(defender, [attacker]))
+	var defender_res: int = maxi(0, defender.get_effective_resilience() + _loving_presence_stat_delta(defender, [attacker]))
 	var vs_defense_bonus := 0
 	for equip in attacker.equipment:
 		if equip is EquipmentCard:
@@ -3119,9 +3125,11 @@ func capture_committed_combat_snapshot(attacker: Card, defender: Card) -> void:
 		"defender_type": defender.card_type,
 		"defender_is_god": defender.is_god,
 		"defender_is_petrified": defender.is_petrified(),
+		"convert_attacker": _get_loving_presence_conversion(defender, attacker),
+		"convert_defender": _get_loving_presence_conversion(attacker, defender),
 		"attacker_halving_sources": combat_follower_damage_halving_sources(attacker, defender),
 		"defender_halving_sources": combat_follower_damage_halving_sources(attacker, defender, null, true),
-		"ferocious_defence": _ferocious_defence_triggers(defender, attacker_str + vs_defense_bonus),
+		"ferocious_defence": _ferocious_defence_triggers(defender, attacker_str + vs_defense_bonus, defender_res),
 	}
 
 func has_committed_combat_snapshot(attacker: Card, defender: Card) -> bool:
@@ -3142,7 +3150,6 @@ func _resolve_committed_combat_snapshot(
 	_committed_combat_snapshots.erase(snapshot_key)
 	if snapshot.is_empty():
 		return false
-	var damage_followups := _get_combat_damage_followups([attacker], defender)
 	var attacker_controller: Player = snapshot.get("attacker_controller", null)
 	var defender_controller: Player = snapshot.get("defender_controller", null)
 	var attack_damage_recipient := attacker_controller if _temporary_combat_follower_damage_reversed else defender_controller
@@ -3154,12 +3161,13 @@ func _resolve_committed_combat_snapshot(
 	var finish := func() -> void:
 		_notify_after_combat(attacker, defender)
 		_destroy_tokens_after_combat([attacker, defender])
-		_finish_combat_cleanup(defender, damage_followups, continue_callback)
+		_finish_combat_cleanup(defender, continue_callback)
 	var kill_if_present := func(killer: Card, victim: Card, next: Callable) -> void:
 		if victim == null or victim.current_zone == null or not victim.current_zone.is_board_zone():
 			next.call()
 			return
-		_combat_kill_deferred(killer, victim, next)
+		var conversion: Callable = snapshot["convert_attacker" if victim == attacker else "convert_defender"]
+		_combat_kill_routed_deferred(killer, victim, _should_class_rend(killer, victim), conversion, next)
 	var attacker_str := int(snapshot.get("attacker_str", 0))
 	if bool(snapshot.get("defender_is_god", false)):
 		_apply_combat_follower_damage(attacker, attack_damage_recipient, attacker_str, attacker_halving_sources)
@@ -3206,9 +3214,9 @@ func _resolve_committed_combat_snapshot(
 				return true
 			var kills: Array[Dictionary] = []
 			if attacker.current_zone != null and attacker.current_zone.is_board_zone():
-				kills.append({"killer": defender, "victim": attacker, "killer_controller": defender_controller, "victim_controller": attacker_controller})
+				kills.append({"killer": defender, "victim": attacker, "conversion": snapshot["convert_attacker"], "killer_controller": defender_controller, "victim_controller": attacker_controller})
 			if defender.current_zone != null and defender.current_zone.is_board_zone():
-				kills.append({"killer": attacker, "victim": defender, "killer_controller": attacker_controller, "victim_controller": defender_controller})
+				kills.append({"killer": attacker, "victim": defender, "conversion": snapshot["convert_defender"], "killer_controller": attacker_controller, "victim_controller": defender_controller})
 			_combat_kill_sequence_deferred(kills, finish)
 			return true
 		var attacker_str_vs_res := int(snapshot.get("attacker_str_vs_res", attacker_str))
@@ -3240,8 +3248,11 @@ func _resolve_committed_combat_snapshot(
 	finish.call()
 	return true
 
-func _combat_kill_deferred(killer: Card, victim: Card, continue_callback: Callable = Callable()) -> bool:
-	return _combat_kill_routed_deferred(killer, victim, _should_class_rend(killer, victim), continue_callback)
+func _combat_kill_deferred(
+	killer: Card, victim: Card, continue_callback: Callable = Callable(), support: Card = null
+) -> bool:
+	var conversion := _get_loving_presence_conversion(killer, victim, support)
+	return _combat_kill_routed_deferred(killer, victim, _should_class_rend(killer, victim), conversion, continue_callback)
 
 # Simultaneous kills are resolved one at a time. Pass the controllers captured before
 # the trade so a borrowed attacker that dies first still gets credit for its own kill
@@ -3250,12 +3261,13 @@ func _combat_kill_routed_deferred(
 	killer: Card,
 	victim: Card,
 	do_void: bool,
+	conversion: Callable,
 	continue_callback: Callable = Callable(),
 	suppress_ally_kill_sources: Array = [],
 	killer_controller_override: Player = null,
 	victim_controller_override: Player = null
 ) -> bool:
-	if _prevent_warded_combat_destruction(killer, victim):
+	if _prevent_warded_combat_destruction(killer, victim) or _try_replace_combat_destruction(killer, victim, do_void, conversion):
 		if continue_callback.is_valid():
 			continue_callback.call()
 		return true
@@ -3323,6 +3335,10 @@ func _combat_kill_sequence_deferred(kills: Array[Dictionary], continue_callback:
 		if continue_callback.is_valid():
 			continue_callback.call()
 		return true
+	# Capture both sides' abilities before the first casualty leaves the field.
+	for entry in kills:
+		if not entry.has("conversion"):
+			entry["conversion"] = _get_loving_presence_conversion(entry["killer"], entry["victim"], entry.get("support"))
 	var next_kills: Array[Dictionary] = kills.duplicate()
 	var kill: Dictionary = next_kills.pop_front()
 	var continue_sequence := func() -> void:
@@ -3331,6 +3347,7 @@ func _combat_kill_sequence_deferred(kills: Array[Dictionary], continue_callback:
 		kill.get("killer", null),
 		kill.get("victim", null),
 		kill.get("do_void", false) == true,
+		kill["conversion"],
 		continue_sequence,
 		kill.get("suppress_ally_kill_sources", []),
 		kill.get("killer_controller", null) as Player,
@@ -3883,11 +3900,12 @@ func _combat_kill_routed(
 	killer: Card,
 	victim: Card,
 	do_void: bool,
+	conversion: Callable,
 	suppress_ally_kill_sources: Array = [],
 	killer_controller_override: Player = null,
 	victim_controller_override: Player = null
 ) -> void:
-	if _prevent_warded_combat_destruction(killer, victim):
+	if _prevent_warded_combat_destruction(killer, victim) or _try_replace_combat_destruction(killer, victim, do_void, conversion):
 		return
 	_expect_match_destruction(victim, killer, true)
 	var killer_controller: Player = killer_controller_override
@@ -4209,7 +4227,20 @@ func _find_creature_control_destination(player: Player, zone_type: int, zone_ind
 
 # Routes a combat kill, auto-detecting Class Rend. Use _combat_kill_routed for ties.
 func _combat_kill(killer: Card, victim: Card) -> void:
-	_combat_kill_routed(killer, victim, _should_class_rend(killer, victim))
+	_combat_kill_routed(killer, victim, _should_class_rend(killer, victim), _get_loving_presence_conversion(killer, victim))
+
+func _try_replace_combat_destruction(killer: Card, victim: Card, do_void: bool, conversion: Callable) -> bool:
+	if not conversion.is_valid():
+		return false
+	if not do_void:
+		if _has_destruction_guard(victim):
+			return false
+		if victim is BaseCard and not victim.abilities_suppressed_by_effects() \
+				and not killer.can_destroy_combat_protected_creatures(victim):
+			var replacement: Zone = victim.get_self_graveyard_replacement_zone(self, true, true, false)
+			if replacement != null and replacement == victim.current_zone:
+				return false
+	return conversion.call()
 
 func _prevent_warded_combat_destruction(killer: Card, victim: Card) -> bool:
 	if not is_warded_from_combat_destruction(victim, killer):
@@ -4404,6 +4435,11 @@ func get_resolved_destruction_log_name(
 		return card.get_display_name()
 	return unresolved_fallback if not unresolved_fallback.is_empty() else card.get_target_log_display_name(viewer)
 
+func _has_destruction_guard(card: Card) -> bool:
+	return card.has_status_effect("berserker_rage_guard") \
+		or card.has_status_effect("berserker_mead_guard") \
+		or card.has_status_effect("en_hedu_anna_exaltation_guard")
+
 func _send_to_graveyard_with_hook_resolved(
 	card: Card,
 	send_to_abyss: bool,
@@ -4420,11 +4456,7 @@ func _send_to_graveyard_with_hook_resolved(
 		if continue_callback.is_valid():
 			continue_callback.call()
 		return false
-	if destruction and (
-		card.has_status_effect("berserker_rage_guard")
-		or card.has_status_effect("berserker_mead_guard")
-		or card.has_status_effect("en_hedu_anna_exaltation_guard")
-	):
+	if destruction and _has_destruction_guard(card):
 		match_statistics.cancel_destruction(card)
 		print(card.card_name + " resists destruction this turn.")
 		if continue_callback.is_valid():
@@ -4844,7 +4876,11 @@ func _notify_board_cards_of_movement(moved_card: Card, from_zone: Zone, to_zone:
 				if board_card != null and board_card.has_method("on_any_card_moved"):
 					board_card.on_any_card_moved(self, moved_card, from_zone, to_zone)
 
-func _notify_cards_of_creature_mode_change(creature: Card, old_mode: Card.CreatureMode) -> void:
+func notify_creature_stance_changed(creature: Card, old_mode: Card.CreatureMode) -> void:
+	if old_mode == creature.creature_mode:
+		return
+	if creature.has_method("on_mode_change") and not creature.abilities_suppressed():
+		creature.on_mode_change(self, old_mode)
 	for player in players:
 		for zone in [player.god_zone] + player.power_zones + player.frontline_zones + player.reserve_zones:
 			for board_card in zone.cards.duplicate():
@@ -5283,14 +5319,14 @@ func _format_strength_for_damage(strength_for_damage: int, unadjusted_strength: 
 		card_label += ", after Giant's Disdain"
 	return _format_follower_damage_stat(strength_for_damage, "STR", card_label)
 
-func _ferocious_defence_triggers(defender: Card, opposing_strength: int) -> bool:
+func _ferocious_defence_triggers(defender: Card, opposing_strength: int, defender_resilience: int) -> bool:
 	if defender == null:
 		return false
 	if defender.card_type != Card.CardType.CREATURE:
 		return false
 	if defender.creature_mode != Card.CreatureMode.DEFENSIVE:
 		return false
-	return _has_ferocious_defence(defender.get_controller()) and defender.get_effective_resilience() >= opposing_strength
+	return _has_ferocious_defence(defender.get_controller()) and defender_resilience >= opposing_strength
 
 func _get_active_structures() -> Array[StructureCard]:
 	var active_structures: Array[StructureCard] = []

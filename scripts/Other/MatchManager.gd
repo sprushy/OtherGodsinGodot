@@ -1976,7 +1976,12 @@ func get_pending_retreat_prompt_data(player: Player) -> Dictionary:
 		var data: Dictionary = entry.get("data", {})
 		var ask_uid := str(data.get("askelladen_uid", ""))
 		if ask_uid == pending_retreat_prompt_uids[0]:
-			return {"askelladen_uid": ask_uid, "_prompt_id": prompt_id}
+			return {
+				"askelladen_uid": ask_uid,
+				"opposing_uid": str(data.get("opposing_uid", "")),
+				"deck_owner_indices": data.get("deck_owner_indices", {}),
+				"_prompt_id": prompt_id,
+			}
 	return {}
 
 func has_pending_ui_interaction(player: Player, interaction_type: String, source_uid: String = "") -> bool:
@@ -2315,7 +2320,7 @@ func _remove_resolved_action(action: CardAction) -> void:
 	game_manager.action_stack.erase(action)
 
 func _resolve_ability(action: CardAction) -> void:
-	if action.card is HexCard:
+	if action.card is HexCard and not action.resolve_callback.is_valid():
 		var hex := action.card as HexCard
 		if hex.has_method("on_activate_action"):
 			var target: Card = action.target if action.target is Card else null
@@ -2568,11 +2573,7 @@ func _offer_creature_combat_prompts(action: CardAction, target: Card, reveal_bef
 			pending_retreat_prompt_uids.append(str(prompt.uid))
 		pending_retreat_guardian_blocked_uids = _get_guardian_blocked_retreat_candidate_uids(action.attacker, target)
 		_mark_deferred_authoritative_action(action, "combat_retreat_decision")
-		_emit_ui_interaction_for_player(_get_card_controller(retreat_prompts[0]), "combat_retreat", {
-			"action": action,
-			"target": target,
-			"askelladen_uid": str(retreat_prompts[0].uid),
-		})
+		_emit_pending_retreat_prompt(retreat_prompts[0])
 		return true
 	pending_humbaba_action = action
 	pending_humbaba_target = target
@@ -3219,6 +3220,8 @@ func _stack_action_should_linger_for_visibility(action: CardAction) -> bool:
 	return action.card != null and action.card.has_method("is_magical_card") and action.card.is_magical_card()
 
 func _should_linger_authoritative_stack_resolution(action: CardAction = null) -> bool:
+	if action != null and action.type == CardAction.Type.SPELL and action.card is Snowball:
+		return false
 	# Pile choices already showed the chosen card in the selection UI. Once
 	# priority is settled, resolve immediately so its move animation can begin.
 	if action != null and action.type in [CardAction.Type.SPELL, CardAction.Type.ABILITY, CardAction.Type.CHARM] \
@@ -6017,6 +6020,9 @@ func _process_command_impl(command: Dictionary) -> bool:
 				if not power_card.can_activate(game_manager):
 					move_failed.emit(_get_move_activation_failure_reason(power_card, false, power_card.card_owner))
 					return false
+				if power_card is SupplyDisruption and not power_card.can_activate_mode(game_manager, act_mode):
+					move_failed.emit("That Supply Disruption effect is unavailable.")
+					return false
 				var activation_command := command.duplicate(true)
 				var activation_discards: Array[Card] = []
 				var activation_discard_cost: int = power_card.get_activation_discard_cost()
@@ -6321,9 +6327,6 @@ func _process_command_impl(command: Dictionary) -> bool:
 			if aca_source == null:
 				move_failed.emit("activate_card_ability: source card not found")
 				return false
-			if not aca_source.has_method("activate"):
-				move_failed.emit("activate_card_ability: card has no activate method")
-				return false
 			var aca_target: Card = null
 			var aca_target_uid: String = command.get("target_uid", "")
 			if aca_target_uid != "":
@@ -6338,6 +6341,26 @@ func _process_command_impl(command: Dictionary) -> bool:
 			var aca_guardian_reason := _get_guardian_target_block_reason(aca_source, aca_target)
 			if aca_guardian_reason != "":
 				move_failed.emit(aca_guardian_reason)
+				return false
+			if aca_source is ArtOfWar:
+				var art := aca_source as ArtOfWar
+				var tactic_mode := str(aca_option.get("mode", ""))
+				var destination_data = aca_option.get("destination", {})
+				var destination := CardAction._dict_to_zone(destination_data, game_manager) if destination_data is Dictionary else null
+				if not art.can_use_tactic(game_manager, aca_target, tactic_mode, destination):
+					move_failed.emit("Art of War cannot use that tactic.")
+					return false
+				_queue_authoritative_magical_action(
+					CardAction.Type.ABILITY,
+					art,
+					aca_target,
+					art.resolve_tactic.bind(game_manager, aca_target, tactic_mode, destination)
+				)
+				move_validated.emit(command)
+				_advance_authoritative_priority()
+				return true
+			if not aca_source.has_method("activate"):
+				move_failed.emit("activate_card_ability: card has no activate method")
 				return false
 			var aca_resolve_target_uid = aca_target.uid if aca_target != null else ""
 			var aca_has_return_to_hand := command.has("return_to_hand")
@@ -7989,11 +8012,7 @@ func _process_combat_retreat_decision(command: Dictionary) -> bool:
 			_clear_pending_retreat_state()
 			move_failed.emit("combat_retreat_decision: next retreat prompt was unavailable")
 			return false
-		_emit_ui_interaction_for_player(_get_card_controller(next_prompt), "combat_retreat", {
-			"action": action,
-			"target": target,
-			"askelladen_uid": str(next_prompt.uid),
-		})
+		_emit_pending_retreat_prompt(next_prompt)
 		return true
 	_clear_pending_retreat_state()
 	_finish_creature_combat(action, target)
@@ -8103,6 +8122,20 @@ func _split_retreat_targets(ask_card: Askelladen, retreat_targets: Array[Card]) 
 		shelved.append(retreat_target)
 	return {"shelved": shelved, "negated": negated}
 
+func _emit_pending_retreat_prompt(ask_card: Askelladen) -> void:
+	var attacker := pending_retreat_action.attacker
+	var opposing_card := pending_retreat_target if ask_card == attacker else attacker
+	_emit_ui_interaction_for_player(_get_card_controller(ask_card), "combat_retreat", {
+		"action": pending_retreat_action,
+		"target": pending_retreat_target,
+		"askelladen_uid": str(ask_card.uid),
+		"opposing_uid": str(opposing_card.uid),
+		"deck_owner_indices": {
+			str(ask_card.uid): game_manager.players.find(ask_card.card_owner),
+			str(opposing_card.uid): game_manager.players.find(opposing_card.card_owner),
+		},
+	})
+
 func _get_pending_retreat_prompt() -> Askelladen:
 	if pending_retreat_prompt_uids.is_empty():
 		return null
@@ -8145,7 +8178,9 @@ func _continue_pending_end_turn() -> bool:
 	_queue_authoritative_priority_event(
 		"end_turn",
 		func() -> void:
-			game_manager.end_turn(),
+			game_manager.end_turn()
+			if not game_manager.is_game_over and game_manager.has_resolved_turn_upkeep():
+				_begin_or_continue_authoritative_turn_start_sequence(),
 		end_turn_player,
 		end_turn_player,
 		"End-turn window closed."

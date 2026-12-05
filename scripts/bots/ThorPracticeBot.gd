@@ -3937,7 +3937,7 @@ func _get_best_strategy_action(attacks: Array[Dictionary], attack: Dictionary, d
 			continue
 		if card is HildskjalfThroneOfOdin or card is AnointingStatue or card is Gambanteinn \
 				or card is ShroudOfTheAncients or card is GorgonsGaze or card is ApollyonsDemiurge \
-				or card is ErisBattleCry:
+				or card is ErisBattleCry or card is ArtOfWar:
 			var reading := _plan_special_card(card, attacks, attack, danger)
 			if _is_better_strategy_plan(reading, best_plan):
 				best_plan = reading
@@ -4702,6 +4702,8 @@ func _plan_special_card(card: Card, attacks: Array[Dictionary], attack: Dictiona
 		return _plan_demiurge(card, danger)
 	if card.current_zone == null or not card.current_zone.is_board_zone():
 		return {}
+	if card is ArtOfWar:
+		return _plan_art_of_war(card, attacks, danger)
 	if card is ShroudOfTheAncients:
 		if not card.can_activate_prepared(game_manager, bot_player):
 			return {}
@@ -5881,6 +5883,8 @@ func _plan_power_activation(required_power: PowerCard = null, danger: int = -1, 
 		command["target_uid"] = best_target.uid
 	if CardStrategy.key(best_power) == "ManaGuard":
 		command["mana_amount"] = best_guard_mana
+	elif best_power is SupplyDisruption:
+		command["mode"] = CardStrategy.supply_disruption_mode(self, best_power as SupplyDisruption)
 	var plan := {"command": command, "score": best_score}
 	var activation_price: int = best_guard_mana if CardStrategy.key(best_power) == "ManaGuard" \
 		else CardStrategy.activation_cost(self, best_power)
@@ -7694,24 +7698,23 @@ func _forecast_counterattack_lines(
 			action.source_player = bot_player
 			action.attacker = attacker
 			action.target = target
-			var replies := {target: _forecast_counterattack_outcome(action, stats, removed)}
+			var replies := {target: _forecast_counterattack_outcome(action, stats)}
 			for interceptor: Card in enemies:
 				if interceptor in removed or not match_manager._can_intercept(interceptor, declared_form, target, null, 0, speed):
 					continue
 				action.interceptor = interceptor
-				replies[interceptor] = _forecast_counterattack_outcome(action, stats, removed)
+				replies[interceptor] = _forecast_counterattack_outcome(action, stats)
 			lines.append({"attacker": attacker, "target": target, "replies": replies, "barriers": barriers, "cost": cost})
 	return lines
 
 
-func _forecast_counterattack_outcome(action: CardAction, stats: Dictionary, removed: Array = []) -> Dictionary:
+func _forecast_counterattack_outcome(action: CardAction, stats: Dictionary) -> Dictionary:
 	var result := _estimate_projected_attack_economy(action, stats)
 	var returning: Array = result.get("returning_casualties", [])
 	var casualties: Array = result.get("casualties", []).filter(func(card: Card) -> bool: return card not in returning)
 	return {
 		"damage": int(result.get("opponent_damage_before_guard", result["opponent_followers_lost"])),
 		"source": result.get("opponent_loss_source"), "casualties": casualties + result.get("converted_creatures", []),
-		"payer": opponent, "self_payer": bot_player, "prior_removals": removed,
 		"self_damage": int(result.get("bot_damage_before_guard", result["bot_followers_lost"])),
 		"self_source": result.get("bot_loss_source"),
 	}
@@ -7758,7 +7761,7 @@ func _search_turn_attacks(
 			if defender in casualties:
 				continue
 			var result: Dictionary = replies[defender]
-			var loss := _forecast_follower_damage(result, resources.y, followers, casualties)
+			var loss := _forecast_follower_damage(result, resources.y, followers)
 			if loss >= followers:
 				continue
 			var remaining := resources
@@ -7766,9 +7769,8 @@ func _search_turn_attacks(
 			remaining.y = maxi(0, remaining.y - int(result["damage"]))
 			var self_damage := int(result.get("self_damage", 0))
 			if self_damage > 0 and remaining.z > 0:
-				var self_hit := {"damage": self_damage, "source": result.get("self_source"),
-					"payer": result.get("self_payer"), "prior_removals": result.get("prior_removals", [])}
-				remaining.z -= _forecast_follower_damage(self_hit, remaining.w, remaining.z, casualties)
+				var self_hit := {"damage": self_damage, "source": result.get("self_source")}
+				remaining.z -= _forecast_follower_damage(self_hit, remaining.w, remaining.z)
 				remaining.w = maxi(0, remaining.w - self_damage)
 				if remaining.z <= 0:
 					least_damage = mini(least_damage, loss * scale - (scale - 1))
@@ -7800,7 +7802,7 @@ func _search_turn_attacks(
 
 
 func _projected_upkeep_follower_loss(removed: Array, projected_followers: int) -> int:
-	if game_manager == null or opponent == null or game_manager.has_dominion_of_love(bot_player, removed):
+	if game_manager == null or opponent == null:
 		return 0
 	var prevention: Dictionary = game_manager.turn_follower_loss_preventions.get(bot_player, {})
 	if int(prevention.get("expires_turn", -1)) > game_manager.turn_number \
@@ -7847,11 +7849,9 @@ func _forecast_incoming_combat(
 		if target != null:
 			result["casualties"].append(target)
 	_add_expiring_combat_tokens(action, defender, result)
-	_add_subjugation_outcome(action, defender, result)
 	# Her attack kills a bot creature, unlocking Violent Delights on HER turn;
 	# the follow-up enslaved value must flow to the defense forecast.
 	return {"damage": damage, "source": result.get("bot_loss_source"), "casualties": result["casualties"] + result.get("converted_creatures", []),
-		"payer": bot_player, "self_payer": opponent, "prior_removals": removed,
 		"self_damage": self_damage, "self_source": result.get("opponent_loss_source"),
 		"enslavement_risk": int(result.get("enslavement_risk", 0))}
 
@@ -7865,10 +7865,8 @@ func _forecast_raw_follower_damage(action: CardAction, result: Dictionary, defen
 	return GameManager.apply_follower_damage_halvings(int(result[side + "_followers_lost"]), halvings)
 
 
-func _forecast_follower_damage(result: Dictionary, guard: int, remaining_followers: int, casualties: Array = []) -> int:
+func _forecast_follower_damage(result: Dictionary, guard: int, remaining_followers: int) -> int:
 	var damage := maxi(0, int(result["damage"]) - guard)
-	if damage > 0 and game_manager.has_dominion_of_love(result.get("payer"), casualties + result.get("prior_removals", [])):
-		return 0
 	var source := result.get("source") as Card
 	if game_manager._source_converts_combat_follower_damage(source):
 		return game_manager._get_combat_follower_conversion_amount(source, damage, remaining_followers)
@@ -8648,8 +8646,6 @@ func _combat_outcome_with_remaining_guard(outcome: Dictionary, line: Dictionary)
 		var damage := int(raw_damage) - absorbed
 		var source := outcome.get(side + "_loss_source") as Card
 		var recipient := opponent if side == "opponent" else bot_player
-		if damage > 0 and game_manager.has_dominion_of_love(recipient, line.get("removed", []) + line.get("projected_losses", [])):
-			damage = 0
 		if source != null and source.get_controller() != recipient and CardStrategy.visible(self, source) \
 				and game_manager._source_converts_combat_follower_damage(source):
 			damage = game_manager._get_combat_follower_conversion_amount(source, damage, remaining)
@@ -8843,7 +8839,104 @@ func _plan_creature_position() -> Dictionary:
 					"player_index": player_index, "zone_type": zone.zone_type, "zone_index": zone.zone_index}}
 	return best
 
-func _score_creature_move(card: Card, zone: Zone) -> int:
+func _plan_art_of_war(art: ArtOfWar, attacks: Array[Dictionary], danger: int) -> Dictionary:
+	var counter_value := CardStrategy.MANA_VALUE
+	if art.is_prepared:
+		if not art.can_activate_prepared(game_manager, bot_player):
+			return {}
+		var cost := game_manager.get_prepared_card_activation_mana_cost(bot_player, art)
+		var gain := ArtOfWar.STARTING_COUNTERS * counter_value - CardStrategy.mana_penalty(self, cost)
+		return {"score": gain, "command": {"type": "activate_prepared_hex", "hex_uid": art.uid}} if gain > 0 else {}
+
+	var best_score := ArtOfWar.TACTIC_COST * counter_value
+	var best_target: Card = null
+	var best_destination: Zone = null
+	for creature in art.get_valid_tactic_targets(game_manager):
+		var stance_score := _score_art_of_war_stance(creature, attacks, danger)
+		if stance_score > best_score:
+			best_score = stance_score
+			best_target = creature
+			best_destination = null
+		var friendly := creature.get_controller() == bot_player
+		for destination in art.get_valid_move_zones(creature):
+			if not friendly and (creature.current_zone.zone_type != Zone.ZoneType.FRONTLINE \
+					or destination.zone_type != Zone.ZoneType.RESERVE):
+				continue
+			var move_score := _score_creature_move(creature, destination, 0) if friendly \
+				else _score_art_of_war_enemy_retreat(creature, destination, attacks, danger)
+			if move_score > best_score:
+				best_score = move_score
+				best_target = creature
+				best_destination = destination
+			if not friendly:
+				# These attack and interception forecasts depend on the row.
+				break
+	if best_target == null:
+		return {}
+	var mode := ArtOfWar.CHANGE_STANCE if best_destination == null else ArtOfWar.MOVE
+	return {
+		"score": best_score - ArtOfWar.TACTIC_COST * counter_value,
+		"command": {
+			"type": "activate_card_ability",
+			"source_uid": art.uid,
+			"target_uid": best_target.uid,
+			"option": {"mode": mode, "destination": CardAction._zone_to_dict(best_destination, game_manager)},
+		},
+	}
+
+func _score_art_of_war_stance(creature: Card, attacks: Array[Dictionary], danger: int) -> int:
+	var defensive := creature.creature_mode == Card.CreatureMode.AGGRESSIVE
+	var mode := Card.CreatureMode.DEFENSIVE if defensive else Card.CreatureMode.AGGRESSIVE
+	if creature.get_controller() == bot_player:
+		var score := _stance_casualty_savings(creature, mode) \
+			+ _follower_safety_gain(danger, {"stance": creature, "defensive": defensive}, bot_player.mana)
+		if creature.current_zone.zone_type == Zone.ZoneType.FRONTLINE and not game_manager.attack_restrictions.has(bot_player):
+			var attacker := _preview_board_creature(creature, creature.current_zone)
+			attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+			if _can_attack_after_priority(attacker) and game_manager.can_pay_creature_action_mana_cost(creature, "attack"):
+				var attack_value := _score_attack_value_from_zone(attacker, creature.current_zone)
+				score += -attack_value if defensive else attack_value
+		return score
+
+	var best := 0
+	for candidate in attacks:
+		if candidate["target"] != creature or not candidate["barriers"].is_empty() or not candidate["replies"].is_empty():
+			continue
+		if int(candidate["mana_cost"]) > bot_player.mana:
+			continue
+		var action := CardAction.new()
+		action.type = CardAction.Type.ATTACK
+		action.source_player = bot_player
+		action.attacker = candidate["attacker"]
+		action.united_front_partner = candidate["partner"]
+		action.attack_speed_override = candidate["speed"]
+		action.target = creature
+		var projected := _estimate_projected_attack_economy(action, {}, true, mode)
+		var gain := _score_attack_economy(projected) - maxi(0, _score_attack_economy(candidate["base"]))
+		best = maxi(best, gain)
+	return best
+
+func _score_art_of_war_enemy_retreat(creature: Card, destination: Zone, attacks: Array[Dictionary], danger: int) -> int:
+	var attack_gain := 0
+	for candidate in attacks:
+		if not candidate["replies"].has(creature) or int(candidate["mana_cost"]) > bot_player.mana:
+			continue
+		if match_manager._can_intercept(creature, candidate["attacker"], candidate["target"], null, 0, candidate["speed"], destination):
+			continue
+		var after := _project_attack(candidate, [creature])
+		if after.is_empty() or after["opponent_wins"]:
+			continue
+		var before := _project_attack(candidate)
+		var prior_score := 0 if before.is_empty() else maxi(0, _score_attack_economy(before))
+		attack_gain = maxi(attack_gain, _score_attack_economy(after) - prior_score)
+	# A defensive enemy normally needs two Minor Actions to move back and
+	# switch to Aggressive before attacking. An aggressive one can just return.
+	if creature.creature_mode != Card.CreatureMode.DEFENSIVE or creature.get_max_minor_creature_actions_per_turn() != 1:
+		return attack_gain
+	var change := {"moved": creature, "destination": destination}
+	return attack_gain + _follower_safety_gain(danger, change, bot_player.mana)
+
+func _score_creature_move(card: Card, zone: Zone, action_mana_cost: int = -1) -> int:
 	var from_frontline: bool = card.current_zone != null and card.current_zone in bot_player.frontline_zones
 	var to_frontline := zone in bot_player.frontline_zones
 	var score := 0
@@ -8881,7 +8974,8 @@ func _score_creature_move(card: Card, zone: Zone) -> int:
 		score += _score_freed_frontline_lane(card, card.current_zone)
 	# Advancing from a safe reserve lane can offer the same trade as a summon.
 	for reply in _get_known_entry_responses(card, zone, card.is_stealth, [], false):
-		var mana_left := bot_player.mana - game_manager.get_creature_action_mana_cost(card, "move")
+		var cost := game_manager.get_creature_action_mana_cost(card, "move") if action_mana_cost < 0 else action_mana_cost
+		var mana_left := bot_player.mana - cost
 		var trade := _score_known_entry_trade(reply, mana_left, [])
 		trade += _follower_safety_gain(_forecast_incoming_follower_loss(), {"removed": reply["victims"]}, mana_left)
 		score = mini(score, trade)
@@ -11555,50 +11649,11 @@ func _estimate_projected_attack_economy(
 				# Combat spends the trigger, even if its useful target only appears later.
 				result["reveal_bonus"] = int(result.get("reveal_bonus", 0)) - _estimate_banked_reveal_value(combatant)
 		_add_expiring_combat_tokens(action, defender, result)
-		_add_subjugation_outcome(action, defender, result)
 		_add_mummu_entropy_combat_value(action, defender, result)
 		var stand_reward := _heroic_stand_combat_reward(action, defender, result)
 		if stand_reward > 0:
 			result["heroic_stand_reward"] = stand_reward
 	return result
-
-func _add_subjugation_outcome(action: CardAction, defender: Card, result: Dictionary) -> void:
-	if defender == null or not defender.is_creature_card():
-		return
-	if not (action.attacker is AphroditeActive or action.united_front_partner is AphroditeActive or defender is AphroditeActive):
-		return
-	var attackers: Array[Card] = [action.attacker]
-	if action.united_front_partner != null:
-		attackers.append(action.united_front_partner)
-	var casualties: Array = result.get("casualties", [])
-	var converted: Array[Card] = []
-	var value := 0
-	for source: Card in attackers + [defender]:
-		if not source is AphroditeActive or not CardStrategy.visible(self, source) \
-				or source.abilities_suppressed_by_effects() or (source.is_stealth and not source.will_reveal_in_combat()):
-			continue
-		var controller := source.get_controller()
-		if controller == null:
-			continue
-		var spaces := CardStrategy.open_spaces(controller)
-		for casualty: Card in casualties:
-			if casualty.get_controller() == controller and casualty.counts_as_on_field(game_manager) \
-					and casualty not in result.get("returning_casualties", []):
-				spaces += 1
-		for target: Card in (attackers if source == defender else [defender]):
-			if spaces <= 0:
-				break
-			if target in casualties or target in converted or not target.is_creature_card() or target.is_god \
-					or target.get_controller() == controller:
-				continue
-			if CardStrategy.visible(self, target) and game_manager.is_immune_to_source(target, source, false):
-				continue
-			converted.append(target)
-			spaces -= 1
-			value += 2 * _get_card_economic_value(target) * (1 if controller == bot_player else -1)
-	if not converted.is_empty():
-		result["converted_creatures"] = converted
-		result["subjugation_value"] = value
 
 func _heroic_stand_combat_reward(action: CardAction, defender: Card, result: Dictionary) -> int:
 	if result["bot_wins"] or result["opponent_wins"] or action.attacker == null \
@@ -12087,9 +12142,14 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 		attacker_stats.x += _projected_inspired_strength_delta(attacker, known_opposing_card, projected_levels)
 		partner_stats.x += _projected_inspired_strength_delta(partner, known_opposing_card, projected_levels)
 		defender_stats.x += _projected_inspired_strength_delta(defender, attacker, projected_levels)
+	var defender_penalty := _projected_loving_presence_penalty(attacker, defender) \
+		+ _projected_loving_presence_penalty(partner, defender)
 	var attacker_strength := _get_vision_adjusted_strength(attacker, attacker_stats.x, known_opposing_card)
 	var support_strength := _get_vision_adjusted_strength(partner, partner_stats.x, known_opposing_card)
-	attacker_strength += support_strength
+	var attacker_penalty := mini(attacker_strength, _projected_loving_presence_penalty(defender, attacker))
+	var support_penalty := mini(support_strength, _projected_loving_presence_penalty(defender, partner))
+	support_strength -= support_penalty
+	attacker_strength += support_strength - attacker_penalty
 	var damage_source := attacker
 	if partner != null and not game_manager._source_converts_combat_follower_damage(attacker) and game_manager._source_converts_combat_follower_damage(partner):
 		damage_source = partner
@@ -12099,7 +12159,8 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 	if defender.is_god:
 		_add_follower_loss_to_economy(result, defender.get_controller(), attacker_strength, damage_source)
 		return result
-	var defender_resilience := maxi(0, revealed_res + defender_stats.y) if revealed_res >= 0 else defender.get_effective_resilience(defender_stats.y)
+	var defender_resilience := revealed_res + defender_stats.y if revealed_res >= 0 else defender.get_effective_resilience(defender_stats.y)
+	defender_resilience = maxi(0, defender_resilience - defender_penalty)
 	if defender.is_petrified() or defender.card_type == Card.CardType.STRUCTURE:
 		if attacker_strength > defender_resilience:
 			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
@@ -12110,9 +12171,9 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 	var attackers: Array[Card] = [attacker, partner]
 	var opposing_cards: Array[Card] = [defender]
 	if defender_mode == Card.CreatureMode.AGGRESSIVE:
-		var defender_strength := _get_vision_adjusted_strength(defender, defender_stats.x, attacker)
+		var defender_strength := maxi(0, _get_vision_adjusted_strength(defender, defender_stats.x, attacker) - defender_penalty)
 		if attacker_strength > defender_strength:
-			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
+			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender, partner)
 			var defender_damage_strength := game_manager._get_giants_disdain_damage_stat(defender, attackers, defender_strength)
 			_add_follower_loss_to_economy(result, defender.get_controller(), attacker_strength - defender_damage_strength, damage_source)
 		elif defender_strength > attacker_strength:
@@ -12124,13 +12185,14 @@ func _estimate_raw_attack_economy(action: CardAction, stats: Dictionary, project
 		else:
 			_add_combat_casualty(result, defender, attacker, her_attack, projected_guards)
 			_add_combat_casualty(result, defender, partner, her_attack, projected_guards)
-			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
+			_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender, partner)
 		return result
 
-	var attack_strength_vs_defense := _get_vision_adjusted_strength_vs_defense(attacker, attacker_stats.x, known_opposing_card)
-	attack_strength_vs_defense += _get_vision_adjusted_strength_vs_defense(partner, partner_stats.x, known_opposing_card)
+	var primary_vs_defense := _get_vision_adjusted_strength_vs_defense(attacker, attacker_stats.x, known_opposing_card)
+	var support_vs_defense := _get_vision_adjusted_strength_vs_defense(partner, partner_stats.x, known_opposing_card)
+	var attack_strength_vs_defense := maxi(0, primary_vs_defense - attacker_penalty) + maxi(0, support_vs_defense - support_penalty)
 	if attack_strength_vs_defense > defender_resilience:
-		_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender)
+		_add_combat_casualty(result, attacker, defender, her_attack, projected_guards, projected_defender, partner)
 	else:
 		if attack_strength_vs_defense < defender_resilience:
 			_add_follower_loss_to_economy(result, acting_player, defender_resilience - attack_strength_vs_defense)
@@ -12147,13 +12209,38 @@ func _projected_inspired_strength_delta(card: Card, opposing_card: Card, project
 	return card.get_inspired_strength_bonus(opposing_card, projected_levels.get(card, 0), projected_levels.get(opposing_card, 0)) \
 			- card.get_inspired_strength_bonus(opposing_card)
 
+func _projected_loving_presence_penalty(source: Card, target: Card) -> int:
+	if source is AphroditeActive and CardStrategy.visible(self, source) \
+			and not source.abilities_suppressed_by_effects() \
+			and (not source.is_face_down or source.will_reveal_in_combat()) \
+			and source.loving_presence_affects(game_manager, target):
+		return AphroditeActive.LOVING_PRESENCE_PENALTY
+	return 0
+
+func _add_loving_presence_conversion(result: Dictionary, controller: Player, victim: Card) -> bool:
+	var converted: Array = result.get_or_add("converted_creatures", [])
+	var spaces := CardStrategy.open_spaces(controller)
+	for casualty: Card in result["casualties"]:
+		if casualty.get_controller() == controller and casualty.counts_as_on_field(game_manager) \
+				and casualty not in result.get("returning_casualties", []):
+			spaces += 1
+	for captured: Card in converted:
+		spaces += 1 if captured.get_controller() == controller else -1
+	if spaces <= 0 or CardStrategy.expires_after_combat(victim):
+		return false
+	converted.append(victim)
+	var value := 2 * _get_card_economic_value(victim) * (1 if controller == bot_player else -1)
+	result["loving_presence_value"] = int(result.get("loving_presence_value", 0)) + value
+	return true
+
 func _add_combat_casualty(
 	result: Dictionary,
 	killer: Card,
 	victim: Card,
 	her_attack: bool = false,
 	projected_guards: Array = [],
-	projected_victim: Card = null
+	projected_victim: Card = null,
+	support: Card = null
 ) -> void:
 	if victim == null or victim in projected_guards:
 		return
@@ -12163,6 +12250,10 @@ func _add_combat_casualty(
 			return
 	elif _survives_combat_destruction_by(killer, victim, projected_victim):
 		return
+	if _projected_loving_presence_penalty(killer, victim) > 0 \
+			or _projected_loving_presence_penalty(support, victim) > 0:
+		if _add_loving_presence_conversion(result, killer.get_controller(), victim):
+			return
 	if killer.get_controller() == bot_player and victim.get_controller() == opponent \
 			and victim.card_type == Card.CardType.CREATURE and not victim.is_petrified():
 		result["enemy_creature_destroyed"] = true
@@ -12465,7 +12556,7 @@ func _score_attack_economy(result: Dictionary, line: Dictionary = {}) -> int:
 	# Several attacks can qualify different creatures for the same charm.
 	score += maxi(0, int(result.get("heroic_stand_reward", 0)) - int(line.get("heroic_stand_reward", 0)))
 	score -= int(result.get("enslavement_risk", 0))
-	score += int(result.get("subjugation_value", 0))
+	score += int(result.get("loving_presence_value", 0))
 	score -= int(result.get("guanyu_counter_risk", 0))
 	score += int(result.get("guanyu_counter_break", 0))
 	score += int(result.get("reveal_bonus", 0))

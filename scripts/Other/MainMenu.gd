@@ -95,7 +95,7 @@ const MATCH_PUNCH_WATCH_REPORT_INTERVAL_MSEC := 2500
 const ACTIVE_MATCH_AUTO_RESUME_SUPPRESS_SECONDS := 10.0
 const LEGACY_JOIN_WHILE_IN_ROOM_ERROR := "Leave your current room before joining a new one."
 const STARTUP_MENU_FADE_SECONDS := 0.25
-const MENU_CARD_CACHE_BATCH_SIZE := 24
+const CARD_WARM_FRAME_BUDGET_MS := 3
 const UPDATE_CHECK_TIMEOUT_SECONDS := 15.0
 const UPDATE_CHECK_RETRY_DELAY_SECONDS := 1.0
 const UPDATE_CHECK_MAX_ATTEMPTS := 2
@@ -657,6 +657,12 @@ func _configure_debug_menu_entries() -> void:
 	environment_test_btn.pressed.connect(_on_environment_test_pressed)
 	menu_container.add_child(environment_test_btn)
 	menu_container.move_child(environment_test_btn, card_test_btn.get_index() + 1)
+	var story_btn := Button.new()
+	story_btn.name = "StoryButton"
+	story_btn.text = "Story"
+	story_btn.pressed.connect(_on_story_pressed)
+	menu_container.add_child(story_btn)
+	menu_container.move_child(story_btn, environment_test_btn.get_index() + 1)
 
 func _startup_trace(message: String) -> void:
 	print("[STARTUP] t=%dms %s" % [Time.get_ticks_msec(), message])
@@ -664,16 +670,16 @@ func _startup_trace(message: String) -> void:
 func set_startup_intro(intro: YggdrasilIntroScript) -> void:
 	_startup_intro = intro
 
-func _build_startup_intro() -> void:
+func _build_startup_intro(play_opening_sequence: bool = true) -> void:
 	if _startup_intro == null:
 		_startup_intro = YggdrasilIntroScript.new()
+		_startup_intro.play_opening_sequence = play_opening_sequence
 		add_child(_startup_intro)
 	else:
 		# Keep the existing animation running through the scene handoff.
 		_startup_intro.reparent(self, false)
 		_startup_intro.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		_startup_trace("Yggdrasil intro handed off to MainMenu")
-	_startup_intro.set_menu_pending(true)
 	_startup_intro.name = "YggdrasilIntro"
 	_startup_intro.z_index = 2400
 
@@ -848,12 +854,6 @@ func _begin_startup_sequence() -> void:
 		_startup_intro.settings_requested.connect(_open_startup_settings)
 		if _startup_intro.settings_pending:
 			_open_startup_settings()
-	await _wait_for_startup_background_loads()
-	if not is_instance_valid(self):
-		return
-	if _startup_intro != null:
-		_startup_intro.set_menu_pending(false)
-	_startup_trace("intro menu revealed")
 	_finish_startup_loading()
 
 func _finish_startup_loading() -> void:
@@ -870,6 +870,12 @@ func _finish_startup_loading() -> void:
 		_warm_menu_features_in_background()
 
 func _open_intro_destination() -> void:
+	# The opening screen is already interactive. Only destinations that use
+	# deck and card data wait for the remaining catalog work.
+	while is_inside_tree() and not _menu_card_templates_built:
+		await get_tree().process_frame
+	if not is_inside_tree():
+		return
 	var opens_arena := _startup_intro != null and _startup_intro.destination == YggdrasilIntroScript.MULTIPLAYER
 	_startup_trace("_finish_startup_loading (menu reveal)")
 	# Arena owns its initial deck and seek refresh.
@@ -883,6 +889,7 @@ func _open_intro_destination() -> void:
 	_refresh_audio_mute_buttons()
 	_begin_startup_menu_fade(not opens_arena)
 	if _startup_intro != null:
+		_startup_intro.set_options_interactive(false)
 		_startup_intro.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var tween := create_tween()
 		tween.tween_property(_startup_intro, "modulate:a", 0.0, STARTUP_LOADING_FADE_SECONDS) \
@@ -902,10 +909,9 @@ func _show_opening_menu() -> void:
 	if _startup_intro != null:
 		return
 	menu_container.hide()
-	_build_startup_intro()
+	_build_startup_intro(false)
 	_startup_intro.settings_requested.connect(_open_startup_settings)
 	_startup_intro.destination_requested.connect(_open_intro_destination)
-	_startup_intro.set_menu_pending(false)
 
 func _warm_menu_features_in_background() -> void:
 	if _menu_feature_warm_started or not _smoke_config.is_empty():
@@ -938,6 +944,8 @@ func _load_menu_feature(path: String, loading_message: String) -> Resource:
 
 func _open_startup_settings() -> void:
 	_startup_intro.settings_pending = false
+	_startup_intro.set_loading_status("")
+	_startup_intro.set_options_interactive(false)
 	_open_settings_overlay()
 
 # Deck, seek-list and resume refreshes depend on the card catalog and the
@@ -968,8 +976,10 @@ func prepare_startup_background() -> void:
 			ResourceLoader.load_threaded_request(path)
 	_start_local_profile_preload()
 
-# Polled by Main3D during the pre-attach prep window.
-func is_startup_background_ready() -> bool:
+# Use the time spent waiting for assets and the profile to start warming cards.
+# Any remaining card work continues after attach, without holding up Settings.
+func poll_startup_background() -> bool:
+	_warm_startup_card_catalog_frame()
 	if _startup_background_thread != null and _startup_background_thread.is_alive():
 		return false
 	for path in _startup_preloaded_asset_paths:
@@ -1020,15 +1030,6 @@ func _set_startup_loading_progress(value: float, duration: float = 0.0) -> void:
 		clampf(value, 0.0, 1.0),
 		duration
 	).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-
-func _wait_for_startup_background_loads() -> void:
-	while not _menu_card_templates_built:
-		var tree := get_tree()
-		if tree == null:
-			return
-		await tree.process_frame
-		if not is_instance_valid(self):
-			return
 
 func _ensure_startup_splash_background() -> void:
 	if _startup_splash_background != null and is_instance_valid(_startup_splash_background):
@@ -2671,24 +2672,15 @@ func _should_reuse_active_lobby_connection(target_lobby_ip: String) -> bool:
 func _build_menu_card_template_cache_backgrounded() -> void:
 	if _menu_card_templates_built:
 		return
-	# Yield one frame so the startup loading overlay paints before we start the
-	# card-script warm-up.
+	# Give the opening menu a frame before continuing the catalog warm-up.
 	await get_tree().process_frame
 	if not is_instance_valid(self):
 		return
-	# Warm the shared CardCatalog cache a batch of scripts per frame so the
-	# ~230-script load never blocks one frame for longer than a single batch.
 	var warm_started_ms := Time.get_ticks_msec()
-	var batch_index := 0
-	while not CardCatalogScript.warm_cache_batch(MENU_CARD_CACHE_BATCH_SIZE):
-		batch_index += 1
-		_startup_trace("card warm batch %d done (%dms cumulative)" % [
-			batch_index,
-			Time.get_ticks_msec() - warm_started_ms
-		])
-		if not is_instance_valid(self):
-			return
+	while is_inside_tree() and not _warm_startup_card_catalog_frame():
 		await get_tree().process_frame
+	if not is_inside_tree():
+		return
 	_startup_trace("card warm complete: %dms total" % (Time.get_ticks_msec() - warm_started_ms))
 	# Hold the shared cached templates directly instead of duplicating all 225
 	# cards with fresh UIDs -- the menu only reads art/names from these
@@ -2710,6 +2702,13 @@ func _build_menu_card_template_cache_backgrounded() -> void:
 	# so the menu is not refreshed twice while the intro hands off.
 	if is_instance_valid(self) and not _startup_deferred_menu_refresh_pending:
 		_refresh_multiplayer_deck_options()
+
+func _warm_startup_card_catalog_frame() -> bool:
+	var started_ms := Time.get_ticks_msec()
+	while not CardCatalogScript.warm_cache_batch(1):
+		if Time.get_ticks_msec() - started_ms >= CARD_WARM_FRAME_BUDGET_MS:
+			return false
+	return true
 
 func _build_menu_card_template_cache() -> void:
 	if _menu_card_templates_built:

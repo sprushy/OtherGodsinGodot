@@ -40,22 +40,22 @@ static func create(preview: Control, count: int = 1) -> PanelContainer:
 	badge.add_theme_stylebox_override("panel", style)
 	badge.add_child(preview)
 
-	if count > 1:
-		var count_label := Label.new()
-		count_label.text = str(count)
-		count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		count_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		count_label.add_theme_font_size_override("font_size", 9)
-		count_label.add_theme_color_override("font_color", Color(1.0, 0.94, 0.94))
-		count_label.add_theme_color_override("font_shadow_color", Color(0.22, 0.0, 0.0, 0.9))
-		count_label.add_theme_constant_override("shadow_offset_x", 1)
-		count_label.add_theme_constant_override("shadow_offset_y", 1)
-		count_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-		count_label.offset_left = -10
-		count_label.offset_top = -10
-		count_label.offset_right = 0
-		count_label.offset_bottom = 0
-		count_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		badge.add_child(count_label)
-
+	add_stack_count(preview, count, Color(1.0, 0.28, 0.24))
 	return badge
+
+static func add_stack_count(preview: Control, count: int, color: Color) -> void:
+	if count <= 1:
+		return
+	var count_label := Label.new()
+	count_label.text = "x%d" % count
+	count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	count_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	count_label.add_theme_font_size_override("font_size", 18)
+	count_label.add_theme_color_override("font_color", color)
+	count_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	count_label.add_theme_constant_override("outline_size", 4)
+	count_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview.add_child(count_label)
+	count_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	count_label.offset_right = -3
+	count_label.offset_bottom = -2

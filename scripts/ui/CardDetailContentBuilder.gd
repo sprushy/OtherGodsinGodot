@@ -566,8 +566,10 @@ static func build_board_popup_body(card: Card, viewer: Player, config: Dictionar
 
 	if card.card_type == Card.CardType.CREATURE and not card.is_god:
 		if not is_hidden_card:
-			var stats_rtl := _make_rich_text(_build_board_creature_stats_text(card), 14, Color.WHITE, 0.0)
-			var tooltip_lines := _build_board_creature_tooltips(card)
+			var excluded_buffs: Array[Dictionary] = []
+			excluded_buffs.assign(config.get("unlanded_snowball_buffs", []))
+			var stats_rtl := _make_rich_text(_build_board_creature_stats_text(card, excluded_buffs), 14, Color.WHITE, 0.0)
+			var tooltip_lines := _build_board_creature_tooltips(card, excluded_buffs)
 			if tooltip_lines.size() > 0:
 				stats_rtl.tooltip_text = "\n\n".join(tooltip_lines)
 				stats_rtl.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -893,10 +895,16 @@ static func build_keywords_panel(keywords: Array[String], status_sections: Dicti
 
 	return panel
 
-static func _build_board_creature_stats_text(card: Card) -> String:
+static func get_displayed_strength(card: Card, excluded_buffs: Array[Dictionary]) -> int:
+	var strength_offset := 0
+	for buff in excluded_buffs:
+		strength_offset -= int(buff.get("str", 0))
+	return card.get_effective_strength(strength_offset)
+
+static func _build_board_creature_stats_text(card: Card, excluded_buffs: Array[Dictionary]) -> String:
 	var stat_parts: Array[String] = []
 	for stat_info in [
-		["STR", card.get_effective_strength(), card.get_base_strength()],
+		["STR", get_displayed_strength(card, excluded_buffs), card.get_base_strength()],
 		["RES", card.get_effective_resilience(), card.get_base_resilience()],
 		["SPD", card.get_effective_speed(), card.speed]
 	]:
@@ -909,10 +917,10 @@ static func _build_board_creature_stats_text(card: Card) -> String:
 			stat_parts.append(label_text)
 	return " ".join(stat_parts)
 
-static func _build_board_creature_tooltips(card: Card) -> Array[String]:
+static func _build_board_creature_tooltips(card: Card, excluded_buffs: Array[Dictionary]) -> Array[String]:
 	var tooltip_lines: Array[String] = []
 	for stat_info in [["STR", "str"], ["RES", "res"], ["SPD", "spd"]]:
-		var breakdown := card.get_buff_tooltip(stat_info[1])
+		var breakdown := card.get_buff_tooltip(stat_info[1], excluded_buffs)
 		if breakdown != "":
 			tooltip_lines.append(stat_info[0] + ":\n" + breakdown)
 	return tooltip_lines

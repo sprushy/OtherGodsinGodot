@@ -216,7 +216,7 @@ func _draw() -> void:
 		empty.set_border_width_all(1)
 		empty.set_corner_radius_all(7)
 		draw_style_box(empty, top)
-		_draw_centered_text("EMPTY", center.y + 5.0, 16, Color(GOLD, 0.55))
+		_draw_centered_text("EMPTY", center + Vector2(0.0, 5.0), 16, Color(GOLD, 0.55))
 	if _card_protector_enabled:
 		_draw_card_protector(center)
 	if _is_draw_available() and _deck_count > 0:
@@ -386,7 +386,7 @@ func _draw_peeled_card(tint: Color) -> void:
 	draw_polyline(outline, Color(PAPER_EDGE, 0.7 * peel), 1.4, true)
 	draw_polyline(outline, Color(0.12, 0.10, 0.065, 0.8), 0.6, true)
 
-func _draw_centered_text(value: String, baseline: float, font_size: int, color: Color) -> void:
+func _draw_centered_text(value: String, baseline_center: Vector2, font_size: int, color: Color) -> void:
 	var font := get_theme_font("font")
 	var width := font.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	draw_string(font, Vector2((size.x - width) * 0.5, baseline), value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
+	draw_string(font, baseline_center - Vector2(width * 0.5, 0.0), value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)

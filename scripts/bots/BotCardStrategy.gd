@@ -57,9 +57,9 @@ const TACTICAL_CARDS := [
 	"Banishment", "SpellDemolition", "Sap", "SepLemutti", "Smite", "VoidShield", "ObsidianReflection",
 	"TheInferno", "TheDeluge", "Dromi", "Gleipnir", "SapStrength", "VisionOfTartarus", "VisionOfOdin", "Hermes",
 	"Drought", "HeavySnow", "Storm", "SavingGrace", "JiangZiyaFisherOfKings", "ShroudOfTheAncients", "WildMagic",
-	"FairyBlast", "TheChangelingExchange", "CompelledByTheSecretName", "GorgonsGaze", "ErisBattleCry",
+	"FairyBlast", "TheChangelingExchange", "CompelledByTheSecretName", "GorgonsGaze", "ErisBattleCry", "ArtOfWar",
 ]
-const ACTIVE_POWERS := ["AcceleratedFate", "OraclesSight", "BerserkerMead", "MechFactory", "Palisade", "ManaGuard"]
+const ACTIVE_POWERS := ["AcceleratedFate", "OraclesSight", "BerserkerMead", "MechFactory", "Palisade", "ManaGuard", "SupplyDisruption"]
 const BOARD_ABILITIES := ["Alu", "Lindwyrm", "Lamashatu", "ClayEaters", "AncientPyre", "Watchtower", "Gawain", "Beyla", "Nimue", "JiangZiyaFisherOfKings",
 	"Berserker", "EnHeduAnna", "GududPriest", "HariiShaman", "Isimud", "Mopsus", "SeventhSageUtuabzu", "WingedLion"]
 # Creatures whose face-up value stealth suppresses, so they must not be summoned
@@ -193,9 +193,6 @@ static func value(bot, card: Card) -> int:
 	if card.is_god and _would_destroying_god_cause_god_death(bot, card):
 		var owner := card.get_controller()
 		score += bot._score_follower_loss(owner, GameManager.GOD_DEATH_FOLLOWER_LOSS) + MANA_VALUE
-	if card is AphroditeActive and card.current_zone != null and card.current_zone.is_board_zone() \
-			and card.protects_followers(card.get_controller()):
-		score += roundi(CARD_VALUE * 0.65)
 	if expires_after_combat(card):
 		return roundi(score * 0.65)
 	return score
@@ -2297,6 +2294,8 @@ static func sweeper_hold_value(card: Card) -> int:
 
 static func preparation_score(bot, card: Card) -> int:
 	var id := key(card)
+	if card is ArtOfWar:
+		return ArtOfWar.STARTING_COUNTERS * MANA_VALUE
 	if card is ObsidianReflection:
 		var score := 750
 		for attacker: Card in bot._get_board_creatures(bot.opponent):
@@ -2695,15 +2694,17 @@ static func manifestation_payoff(bot, card: Card, mana_left: int, danger: int) -
 	var player: Player = bot.bot_player
 	var game: GameManager = bot.game_manager
 	if card is AphroditeActive:
-		var protection := maxi(0, danger) * FOLLOWER_VALUE
-		if danger >= player.followers and player.followers > 0:
-			protection += CARD_VALUE * 2
 		var conversion := 0
 		if open_spaces(player) > 1:
 			for creature in game.get_field_cards(bot.opponent, false):
-				if creature.is_creature_card() and visible(bot, creature) and not game.is_immune_to_source(creature, card, false):
+				if not visible(bot, creature) or not card.loving_presence_affects(game, creature):
+					continue
+				var opposing_stat := creature.get_effective_strength() if creature.creature_mode == Card.CreatureMode.AGGRESSIVE \
+					else creature.get_effective_resilience()
+				var reduced_stat := maxi(0, opposing_stat - AphroditeActive.LOVING_PRESENCE_PENALTY)
+				if card.get_effective_strength() > reduced_stat and not bot._survives_combat_destruction_by(card, creature):
 					conversion = maxi(conversion, roundi(value(bot, creature) * 0.35))
-		return protection + conversion
+		return conversion
 	if card is OdinActive:
 		var ravens: Array[Card] = []
 		for raven in player.deck_zone.cards:
@@ -2795,7 +2796,32 @@ static func power_score(bot, power: PowerCard, target: Card = null, available_ma
 			gain = palisade_gain(bot)
 		"ManaGuard":
 			return int(mana_guard_plan(bot, budget).get("score", BAD))
+		"SupplyDisruption":
+			match supply_disruption_mode(bot, power as SupplyDisruption):
+				SupplyDisruption.PREVENT_UPKEEP_CHOICE:
+					gain = supply_disruption_upkeep_value(bot)
+				SupplyDisruption.SHUFFLE_OPPONENT_DECK:
+					gain = CARD_VALUE / 2
 	return gain - mana_penalty(bot, cost) if gain > BAD else BAD
+
+static func supply_disruption_mode(bot, power: SupplyDisruption) -> String:
+	if power.can_activate_mode(bot.game_manager, SupplyDisruption.PREVENT_UPKEEP_CHOICE) \
+			and supply_disruption_upkeep_value(bot) >= MIN_POWER_ACTIVATION_SCORE:
+		return SupplyDisruption.PREVENT_UPKEEP_CHOICE
+	if power.tactic_counters % SupplyDisruption.PREVENT_UPKEEP_COST >= SupplyDisruption.SHUFFLE_COST \
+			and power.can_activate_mode(bot.game_manager, SupplyDisruption.SHUFFLE_OPPONENT_DECK):
+		var deck: Zone = bot.opponent.deck_zone
+		var primed := deck.get_primed_top_card()
+		if deck.get_card_count() > 1 and primed != null and deck.is_deck_card_publicly_known(primed):
+			return SupplyDisruption.SHUFFLE_OPPONENT_DECK
+	return ""
+
+static func supply_disruption_upkeep_value(bot) -> int:
+	var mana_gain: int = bot.game_manager.get_effective_upkeep_mana_gain(
+		bot.game_manager.get_base_upkeep_mana_gain(), bot.opponent
+	)
+	var draw_value := 0 if bot.opponent.deck_zone.cards.is_empty() else CARD_VALUE
+	return maxi(mana_gain * MANA_VALUE, draw_value)
 
 static func palisade_gain(bot) -> int:
 	if open_spaces(bot.bot_player) == 0 or bot.game_manager.attack_restrictions.has(bot.opponent):
@@ -2855,6 +2881,8 @@ static func unlock_score(bot, power: PowerCard, unlock_cost: int = -1) -> int:
 	if power is ManaGuard:
 		var score := int(mana_guard_plan(bot, bot.bot_player.mana, unlock_cost).get("score", BAD))
 		return score if score >= MIN_POWER_ACTIVATION_SCORE else BAD
+	if power is SupplyDisruption:
+		return supply_disruption_upkeep_value(bot) - mana_penalty(bot, unlock_cost)
 	if id in ACTIVE_POWERS:
 		var budget: int = bot.bot_player.mana - unlock_cost
 		if budget < 0:

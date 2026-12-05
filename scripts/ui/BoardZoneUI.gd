@@ -154,6 +154,7 @@ const DECEPTIVE_SPEED_TARGET_AURA_TINT := Color(0.31, 1.0, 0.70, 1.0)
 const HOVER_BOARD_Z_INDEX := 2260
 const POPUP_Z_INDEX := 2290
 const CARD_HOVER_POPUP_DELAY := 0.33
+const BLOCK_CARD_HOVER_GROUP := &"blocks_board_card_hover"
 
 func _get_badge_row_top() -> float:
 	return BADGE_ROW_TOP
@@ -318,31 +319,41 @@ class TiamatBroodSlotArt extends Control:
 
 class AttackAura extends Control:
 	const _ARC_STEPS := 8
+	const _FIGHT_COLORS := [
+		Color(1.0, 0.10, 0.08, 0.10), Color(1.0, 0.12, 0.10, 0.18),
+		Color(1.0, 0.16, 0.12, 0.30), Color(0.98, 0.20, 0.14, 0.95),
+		Color(1.0, 0.58, 0.34, 0.78),
+	]
+	const _RETREAT_COLORS := [
+		Color(0.10, 1.0, 0.17, 0.10), Color(0.12, 1.0, 0.20, 0.18),
+		Color(0.16, 1.0, 0.24, 0.30), Color(0.20, 0.98, 0.34, 0.95),
+		Color(0.62, 1.0, 0.66, 0.78),
+	]
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		queue_redraw()
 
 	func _draw() -> void:
-		var outer_rect := Rect2(Vector2(5.0, 5.0), size - Vector2(10.0, 10.0))
-		if outer_rect.size.x <= 0.0 or outer_rect.size.y <= 0.0:
+		draw_card_outline(self, Rect2(Vector2.ZERO, size))
+
+	static func draw_card_outline(canvas: CanvasItem, card_rect: Rect2, retreat: bool = false) -> void:
+		var outer_rect := card_rect.grow(-5.0)
+		if not outer_rect.has_area():
 			return
 
-		_draw_rounded_outline(outer_rect, 11.0, Color(1.0, 0.10, 0.08, 0.10), 12.0)
-		_draw_rounded_outline(outer_rect, 11.0, Color(1.0, 0.12, 0.10, 0.18), 8.0)
-		_draw_rounded_outline(outer_rect, 11.0, Color(1.0, 0.16, 0.12, 0.30), 4.0)
-		_draw_rounded_outline(outer_rect, 11.0, Color(0.98, 0.20, 0.14, 0.95), 2.2)
+		var colors := _RETREAT_COLORS if retreat else _FIGHT_COLORS
+		var outline := _build_rounded_rect_points(outer_rect, 11.0)
+		canvas.draw_polyline(outline, colors[0], 12.0, true)
+		canvas.draw_polyline(outline, colors[1], 8.0, true)
+		canvas.draw_polyline(outline, colors[2], 4.0, true)
+		canvas.draw_polyline(outline, colors[3], 2.2, true)
 
 		var inner_rect := outer_rect.grow(-5.0)
-		if inner_rect.size.x > 0.0 and inner_rect.size.y > 0.0:
-			_draw_rounded_outline(inner_rect, 7.0, Color(1.0, 0.58, 0.34, 0.78), 1.2)
+		if inner_rect.has_area():
+			canvas.draw_polyline(_build_rounded_rect_points(inner_rect, 7.0), colors[4], 1.2, true)
 
-	func _draw_rounded_outline(rect: Rect2, radius: float, color: Color, width: float) -> void:
-		var points := _build_rounded_rect_points(rect, radius)
-		if points.size() >= 2:
-			draw_polyline(points, color, width, true)
-
-	func _build_rounded_rect_points(rect: Rect2, radius: float) -> PackedVector2Array:
+	static func _build_rounded_rect_points(rect: Rect2, radius: float) -> PackedVector2Array:
 		var clamped_radius := minf(radius, minf(rect.size.x * 0.5, rect.size.y * 0.5))
 		var points := PackedVector2Array()
 		points.append(rect.position + Vector2(clamped_radius, 0.0))
@@ -377,7 +388,7 @@ class AttackAura extends Control:
 		points.append(points[0])
 		return points
 
-	func _append_arc(
+	static func _append_arc(
 		points: PackedVector2Array,
 		center: Vector2,
 		from_angle: float,
@@ -602,6 +613,7 @@ var zone_index: int
 var _drop_callback: Callable
 var _is_enemy: bool = false
 var _popup: Control = null
+var _popup_hidden_by_badge: bool = false
 var _preview_card: Card = null
 var _preview_refresh_queued: bool = false
 var viewer_override: Player = null
@@ -3844,11 +3856,16 @@ func _add_debuff_affordances(overlay: Control, card: Card) -> void:
 		badge_position += position_step
 
 func _flash_dromi_drain_badge(badge: Control, entry: Dictionary) -> void:
-	var dromi := entry.get("source_card", null) as Dromi
-	if dromi == null:
-		return
-	var source_uid := BoardZoneUI.get_action_point_card_uid(dromi)
 	var now := Time.get_ticks_msec()
+	var started_ms := -1
+	for binding in entry.get("bindings", [entry.get("source_card")]):
+		if binding is Dromi:
+			started_ms = maxi(started_ms, _get_dromi_drain_flash_start(binding, now))
+	if started_ms >= 0:
+		DebuffBadgeScript.flash_red(badge, float(now - started_ms) / 1000.0)
+
+func _get_dromi_drain_flash_start(dromi: Dromi, now: int) -> int:
+	var source_uid := BoardZoneUI.get_action_point_card_uid(dromi)
 	# Keep the count and flash start across redraws and network card replacements.
 	# The first snapshot establishes a baseline so joining does not replay old drains.
 	var state: Dictionary = _dromi_drain_visual_states.get(source_uid, {
@@ -3859,9 +3876,7 @@ func _flash_dromi_drain_badge(badge: Control, entry: Dictionary) -> void:
 		state["flash_started_ms"] = now
 	state["count"] = dromi.follower_drain_count
 	_dromi_drain_visual_states[source_uid] = state
-	var started_ms := int(state["flash_started_ms"])
-	if started_ms >= 0:
-		DebuffBadgeScript.flash_red(badge, float(now - started_ms) / 1000.0)
+	return int(state["flash_started_ms"])
 
 func _is_card_publicly_identified(card: Card) -> bool:
 	return card != null and card.is_publicly_identified(game_manager)
@@ -3926,7 +3941,7 @@ func _add_boon_affordances(overlay: Control, card: Card) -> void:
 
 		var badge := PanelContainer.new()
 		badge.mouse_filter = Control.MOUSE_FILTER_PASS
-		badge.tooltip_text = str(entry.get("tooltip", "Good Fortune"))
+		badge.tooltip_text = str(entry["tooltip"])
 		badge.set_anchors_preset(Control.PRESET_TOP_LEFT)
 		badge.offset_left = badge_left
 		badge.offset_top = badge_top
@@ -3947,6 +3962,7 @@ func _add_boon_affordances(overlay: Control, card: Card) -> void:
 		badge.add_theme_stylebox_override("panel", badge_style)
 		overlay.add_child(badge)
 		badge.add_child(preview)
+		DebuffBadgeScript.add_stack_count(preview, int(entry["count"]), Color(0.4, 1.0, 0.4))
 
 		badge_left += DEBUFF_BADGE_SIZE + DEBUFF_AFFORDANCE_GAP
 
@@ -3956,70 +3972,73 @@ func _get_boon_affordance_entries(card: Card) -> Array[Dictionary]:
 		return entries
 	var seen: Dictionary = {}
 	for buff in card._get_effective_buffs():
-		if str(buff.get("effect_type", "")) != EN_HEDU_ANNA_EXALTATION_EFFECT_TYPE:
+		var effect_type := str(buff.get("effect_type", ""))
+		var is_exaltation := effect_type == EN_HEDU_ANNA_EXALTATION_EFFECT_TYPE
+		var stat_changes: Array[int] = [buff.get("str", 0), buff.get("res", 0), buff.get("spd", 0), buff.get("lvl", 0)]
+		if not is_exaltation and (stat_changes.min() < 0 or stat_changes.max() <= 0):
 			continue
-		var source_key := _get_debuff_source_key(buff)
-		var key := "exaltation:%s" % source_key
+		var key := "buff:%s:%s:%s" % [_get_effect_source_group_key(buff), effect_type, buff.get("source", "")]
+		var entry: Dictionary
 		if seen.has(key):
-			continue
-		seen[key] = entries.size()
-		entries.append({
-			"key": key,
-			"source_card": buff.get("source_card", null),
-			"source": buff.get("source", EN_HEDU_ANNA_EXALTATION_SOURCE),
-			"label": "EX",
-			"tooltip": _get_exaltation_boon_tooltip(buff),
-		})
+			entry = entries[seen[key]]
+			entry["count"] += 1
+			var totals: Array[int] = entry["stat_changes"]
+			for index in range(totals.size()):
+				totals[index] += stat_changes[index]
+		else:
+			entry = {
+				"source_card": buff.get("source_card", null),
+				"label": "EX" if is_exaltation else "+",
+				"count": 1,
+				"stat_changes": stat_changes,
+			}
+			seen[key] = entries.size()
+			entries.append(entry)
+		entry["tooltip"] = _get_stat_boon_tooltip(buff, entry["stat_changes"], is_exaltation)
 	for status in card.active_statuses:
 		if str(status.get("name", "")) != THIRD_SAGE_GOOD_FORTUNE_STATUS:
 			continue
-		var source_key := _get_debuff_source_key(status)
-		var key := "good_fortune:%s" % source_key
+		var key := "good_fortune:%s" % _get_effect_source_group_key(status)
+		var source_instance := _get_effect_source_instance_key(status)
 		var ward_kind := str(status.get("ward_kind", "")).strip_edges()
 		if seen.has(key):
-			var index := int(seen[key])
-			var merged := entries[index]
-			var ward_kinds: Array = merged.get("ward_kinds", [])
+			var merged := entries[seen[key]]
+			var ward_kinds: Array = merged["ward_kinds"]
 			if ward_kind != "" and ward_kind not in ward_kinds:
 				ward_kinds.append(ward_kind)
-			merged["ward_kinds"] = ward_kinds
+			# One Good Fortune source applies both ward kinds together.
+			var sources: Dictionary = merged["sources"]
+			sources[source_instance] = true
+			merged["count"] = sources.size()
 			merged["tooltip"] = _get_good_fortune_tooltip(status, ward_kinds)
-			entries[index] = merged
 			continue
 
 		var initial_ward_kinds: Array = []
 		if ward_kind != "":
 			initial_ward_kinds.append(ward_kind)
 		var entry := {
-			"key": key,
 			"source_card": status.get("source_card", null),
-			"source": status.get("source", "Good Fortune"),
 			"label": "GF",
 			"ward_kinds": initial_ward_kinds,
+			"sources": {source_instance: true},
+			"count": 1,
 			"tooltip": _get_good_fortune_tooltip(status, initial_ward_kinds),
 		}
 		seen[key] = entries.size()
 		entries.append(entry)
 	return entries
 
-func _get_exaltation_boon_tooltip(buff: Dictionary) -> String:
+func _get_stat_boon_tooltip(buff: Dictionary, stat_changes: Array[int], is_exaltation: bool) -> String:
 	var bonuses: Array[String] = []
-	var str_bonus := int(buff.get("str", 0))
-	var res_bonus := int(buff.get("res", 0))
-	var spd_bonus := int(buff.get("spd", 0))
-	if str_bonus != 0:
-		bonuses.append("%+d STR" % str_bonus)
-	if res_bonus != 0:
-		bonuses.append("%+d RES" % res_bonus)
-	if spd_bonus != 0:
-		bonuses.append("%+d SPD" % spd_bonus)
-	var bonus_text := ", ".join(bonuses)
-	if bonus_text == "":
-		bonus_text = "Exaltation"
-	return "%s from %s\nCannot attack, be destroyed, or be targeted until the end of the next turn." % [
-		bonus_text,
-		_get_effect_source_label(buff),
-	]
+	var stat_labels := ["STR", "RES", "SPD", "LVL"]
+	for index in range(stat_labels.size()):
+		if stat_changes[index] != 0:
+			bonuses.append("%+d %s" % [stat_changes[index], stat_labels[index]])
+	var bonus_text := "Exaltation" if bonuses.is_empty() else ", ".join(bonuses)
+	var tooltip := "%s from %s" % [bonus_text, _get_effect_source_label(buff)]
+	if is_exaltation:
+		tooltip += "\nCannot attack, be destroyed, or be targeted until the end of the next turn."
+	return tooltip
 
 func _get_good_fortune_tooltip(status: Dictionary, ward_kinds: Array) -> String:
 	var source := _get_effect_source_label(status)
@@ -4152,6 +4171,8 @@ func _append_debuff_affordance_entry(entries: Array[Dictionary], seen: Dictionar
 		var index := int(seen[key])
 		var merged := entries[index]
 		merged["count"] = int(merged.get("count", 1)) + int(entry.get("count", 1))
+		if entry.has("bindings"):
+			merged["bindings"].append_array(entry["bindings"])
 		entries[index] = merged
 		return
 	if not entry.has("count"):
@@ -4311,11 +4332,9 @@ func _build_debuff_entry_from_binding(binding: Card) -> Dictionary:
 	if not (binding is PermanentHexCard):
 		return {}
 	return {
-		"key": "binding:%s" % _get_debuff_source_key({
-			"source_card": binding,
-			"source": binding.card_name,
-		}),
+		"key": "binding:%s" % binding.card_name,
 		"source_card": binding,
+		"bindings": [binding],
 		"count": 1,
 	}
 
@@ -4347,7 +4366,7 @@ func _build_debuff_entry_from_status(card: Card, status: Dictionary) -> Dictiona
 		return {}
 	if _is_debuff_status_from_attached_binding(card, status):
 		return {}
-	var source_key := _get_debuff_source_key(status)
+	var source_key := _get_effect_source_group_key(status)
 	var source_card := status.get("source_card", null) as Card
 	if status_name == "sleep":
 		var source_name := str(status.get("source", ""))
@@ -4413,14 +4432,20 @@ func _build_debuff_entry_from_buff(buff: Dictionary) -> Dictionary:
 	if effect_type.contains("poison") or lower_source.contains("poison"):
 		return {}
 
-	var source_key := _get_debuff_source_key(buff)
+	var source_key := _get_effect_source_group_key(buff)
 	return {
 		"key": "source:%s" % source_key,
 		"source_card": buff.get("source_card", null),
 		"count": 1,
 	}
 
-func _get_debuff_source_key(entry: Dictionary) -> String:
+func _get_effect_source_group_key(entry: Dictionary) -> String:
+	var source_card := entry.get("source_card", null) as Card
+	if source_card != null and source_card.card_name != "":
+		return source_card.card_name
+	return _get_effect_source_instance_key(entry)
+
+func _get_effect_source_instance_key(entry: Dictionary) -> String:
 	var source_card := entry.get("source_card", null) as Card
 	if source_card != null and source_card.uid != "":
 		return source_card.uid
@@ -4497,6 +4522,12 @@ func _get_targeting_scene_root() -> Node:
 		if candidate is Node and is_instance_valid(candidate):
 			return candidate as Node
 	return tree.current_scene
+
+func _get_unlanded_snowball_buffs(card: Card) -> Array[Dictionary]:
+	var scene_root := _get_targeting_scene_root()
+	if scene_root != null and scene_root.has_method("_get_unlanded_snowball_buffs"):
+		return scene_root.call("_get_unlanded_snowball_buffs", card)
+	return []
 
 func _get_hover_card_options_card(scene_root: Node = null) -> Card:
 	var root := scene_root if scene_root != null else _get_targeting_scene_root()
@@ -5433,6 +5464,9 @@ func _refresh_display() -> void:
 	_refresh_mouse_cursor_shape(card)
 
 	var targeting_scene := _get_targeting_scene_root()
+	var suppress_combat_highlights: bool = card != null and targeting_scene != null \
+		and targeting_scene.has_method("_is_retreat_prompt_card") \
+		and targeting_scene.call("_is_retreat_prompt_card", card) == true
 	if targeting_scene != null and targeting_scene.has_method("_is_legal_ability_zone_target") \
 			and targeting_scene.call("_is_legal_ability_zone_target", zone) == true:
 		_add_target_aura(self, LEGAL_ABILITY_ZONE_TINT)
@@ -5573,7 +5607,9 @@ func _refresh_display() -> void:
 			if (card.get_controller() == face_down_viewer or _viewer_reveals_hidden_cards(face_down_viewer)) and card.is_prepared and card.is_magical_card():
 				_add_speed_badge(fd_overlay, card)
 				_add_prepared_magical_mana_badge(fd_overlay, card)
-			if _is_card_attacking_on_stack(card) or _is_card_intercepting_on_stack(card) or _is_card_selected_attacker(card) or _is_card_selected_interceptor(card):
+			if not suppress_combat_highlights and (_is_card_attacking_on_stack(card) \
+					or _is_card_intercepting_on_stack(card) \
+					or _is_card_selected_attacker(card) or _is_card_selected_interceptor(card)):
 				_add_attack_aura(fd_overlay)
 			if _is_card_usable_for_priority(card):
 				_add_priority_response_aura(fd_overlay)
@@ -5583,7 +5619,8 @@ func _refresh_display() -> void:
 				or _is_card_pending_attack_target(card) \
 				or _is_card_attack_targeted_on_stack(card)
 			var is_face_down_target_icon_candidate := _has_card_target_icon_candidate(card)
-			if is_face_down_stack_target or is_face_down_pending_target or is_face_down_attack_target or is_face_down_target_icon_candidate:
+			if not suppress_combat_highlights and (is_face_down_stack_target \
+					or is_face_down_pending_target or is_face_down_attack_target or is_face_down_target_icon_candidate):
 				if is_face_down_attack_target:
 					_add_attack_target_aura(fd_overlay)
 				elif is_face_down_stack_target or is_face_down_pending_target:
@@ -5811,7 +5848,9 @@ func _refresh_display() -> void:
 		card_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		card_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		add_child(card_overlay)
-		if _is_card_attacking_on_stack(card) or _is_card_intercepting_on_stack(card) or _is_card_selected_attacker(card) or _is_card_selected_interceptor(card):
+		if not suppress_combat_highlights and (_is_card_attacking_on_stack(card) \
+				or _is_card_intercepting_on_stack(card) \
+				or _is_card_selected_attacker(card) or _is_card_selected_interceptor(card)):
 			_add_attack_aura(card_overlay)
 		if _should_show_playing_aura(card):
 			_add_playing_aura(card_overlay)
@@ -5821,7 +5860,7 @@ func _refresh_display() -> void:
 			or _is_card_pending_attack_target(card) \
 			or _is_card_attack_targeted_on_stack(card)
 		var is_target_icon_candidate := _has_card_target_icon_candidate(card)
-		if is_stack_target or is_pending_target or is_attack_target or is_target_icon_candidate:
+		if not suppress_combat_highlights and (is_stack_target or is_pending_target or is_attack_target or is_target_icon_candidate):
 			if is_attack_target:
 				_add_attack_target_aura(card_overlay)
 			elif is_stack_target or is_pending_target:
@@ -5830,7 +5869,8 @@ func _refresh_display() -> void:
 				_add_attack_target_icon(card_overlay, card)
 			elif is_stack_target or is_pending_target:
 				_add_stack_target_indicator(card_overlay)
-		if _is_card_intercepting_followers_attack(card) or _is_card_pending_intercepting_followers_attack(card):
+		if not suppress_combat_highlights and (_is_card_intercepting_followers_attack(card) \
+				or _is_card_pending_intercepting_followers_attack(card)):
 			_add_followers_attack_target_tint(card_overlay)
 
 		# Art background; stealth shows hazed art (own) or cardback (opponent)
@@ -5906,7 +5946,8 @@ func _refresh_display() -> void:
 		var has_hover_stat_badge := false
 		var is_own_stealth_faceup := card.is_stealth and (card.get_controller() == board_viewer or card.is_temporarily_revealed() or _viewer_reveals_hidden_cards(board_viewer))
 		if card.card_type == Card.CardType.CREATURE and not card.is_god and (not card.is_stealth or is_own_stealth_faceup):
-			var eff_str := card.get_effective_strength()
+			var excluded_buffs := _get_unlanded_snowball_buffs(card)
+			var eff_str := CardDetailContentBuilderScript.get_displayed_strength(card, excluded_buffs)
 			var eff_res := card.get_effective_resilience()
 			var eff_spd := card.get_effective_speed()
 			var is_def := card.creature_mode == Card.CreatureMode.DEFENSIVE
@@ -5930,7 +5971,7 @@ func _refresh_display() -> void:
 				-6,
 				left_font_color
 			)
-			var left_breakdown := card.get_full_stat_breakdown(left_stat)
+			var left_breakdown := card.get_full_stat_breakdown(left_stat, excluded_buffs)
 			if left_badge != null and left_breakdown != "":
 				left_badge.tooltip_text = left_breakdown
 				# Equipment and buffs add tooltips, but the badge must still let
@@ -6508,6 +6549,18 @@ func _should_show_hover_popup_for_card(card: Card, viewer: Player) -> bool:
 		return true
 	return card.card_type == Card.CardType.CREATURE and card.is_stealth
 
+func _is_card_hover_blocked() -> bool:
+	var hovered_control := get_viewport().gui_get_hovered_control()
+	return hovered_control != null and hovered_control.is_in_group(BLOCK_CARD_HOVER_GROUP)
+
+func _sync_card_hover_popup_visibility() -> void:
+	if _is_card_hover_blocked():
+		_popup_hidden_by_badge = _popup_hidden_by_badge or _popup.visible
+		_popup.hide()
+	elif _popup_hidden_by_badge:
+		_popup_hidden_by_badge = false
+		_popup.show()
+
 func _input(event: InputEvent) -> void:
 	if not _pinned:
 		return
@@ -6521,6 +6574,8 @@ func _input(event: InputEvent) -> void:
 func _process(_delta: float) -> void:
 	if not is_inside_tree() or is_queued_for_deletion() or get_viewport() == null:
 		return
+	if is_instance_valid(_popup):
+		_sync_card_hover_popup_visibility()
 	# A board relayout can move the card into an already placed popup.
 	if is_instance_valid(_popup) and _popup.visible:
 		var avoid_rect := _get_card_hover_avoid_rect()
@@ -6568,6 +6623,8 @@ func _show_ability_popup() -> void:
 	if zone == null or zone.cards.size() == 0:
 		return
 	if not is_inside_tree() or is_queued_for_deletion():
+		return
+	if _is_card_hover_blocked():
 		return
 	var card := zone.cards[0]
 	# Show the manifestation's regular details instead of nesting a second full
@@ -6659,6 +6716,7 @@ func _show_ability_popup() -> void:
 			"binding_lines": binding_lines_shared,
 			"cost_lines": cost_lines_shared,
 			"power_cost_lines": power_cost_lines_shared,
+			"unlanded_snowball_buffs": _get_unlanded_snowball_buffs(card),
 			"show_status_keyword_row": false,
 			"game_manager": game_manager
 		}
@@ -6717,12 +6775,15 @@ func _layout_ability_popup(popup_root: Control, popup: Control, keywords_panel: 
 	CardDetailContentBuilderScript.place_hover_panel(
 		popup_root, card_rect, _get_card_hover_avoid_rect(), prefer_sides
 	)
+	_popup_hidden_by_badge = false
+	_sync_card_hover_popup_visibility()
 
 func _hide_ability_popup() -> void:
 	if _popup and is_instance_valid(_popup):
 		_popup.hide()
 		_popup.queue_free()
 	_popup = null
+	_popup_hidden_by_badge = false
 	_update_hover_polling()
 
 func is_valid_hand_drag_target(card: Card) -> bool:

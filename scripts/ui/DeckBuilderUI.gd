@@ -24,6 +24,7 @@ signal send_deck_to_friend_requested(friend_username: String, deck: Dictionary)
 const CARD_W    := 140
 const CARD_H    := 192
 const MIN_REGULAR_CARDS := 40
+const GUAN_YU_TACTIC_COUNTER_PICK_WEIGHT := 3.0
 const DEFAULT_COLLECTION_ROWS := 3
 const COLLECTION_GAP  := 8.0
 const SAVED_DECK_COVER_MARGIN := 12
@@ -3248,14 +3249,14 @@ func _autofill_deck_to_minimum() -> void:
 		return
 
 	var target_legendary_total := mini(int(MIN_REGULAR_CARDS / 10.0), _count_regular_legendary_cards_in_current_deck() + cards_needed)
-	var legendary_cards_needed := maxi(0, target_legendary_total - _count_regular_legendary_cards_in_current_deck())
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 
 	var undo_history_size_before := _deck_undo_history.size()
 	_push_current_deck_undo_state()
 	var regular_added := 0
-	regular_added += _add_preferred_autofill_regular_cards(rng, mini(cards_needed, 7))
+	regular_added += _add_preferred_autofill_regular_cards(rng, mini(cards_needed, 7), target_legendary_total)
+	var legendary_cards_needed := maxi(0, target_legendary_total - _count_regular_legendary_cards_in_current_deck())
 	regular_added += _add_random_regular_cards(rng, mini(legendary_cards_needed, cards_needed - regular_added), true)
 	regular_added += _add_random_regular_cards(rng, cards_needed - regular_added, false)
 	var powers_added := _add_random_powers(rng, powers_needed)
@@ -3284,11 +3285,12 @@ func _autofill_deck_to_minimum() -> void:
 
 func _add_random_regular_cards(rng: RandomNumberGenerator, count: int, legendary_only: bool) -> int:
 	var added := 0
+	var god := _get_selected_god_template() as GodCard
 	while added < count:
 		var candidates := _get_autofill_candidates(legendary_only)
 		if candidates.is_empty():
 			break
-		var chosen: Card = candidates[rng.randi_range(0, candidates.size() - 1)]
+		var chosen: Card = _pick_autofill_card(rng, candidates, god)
 		var copies_to_add := _get_autofill_regular_copy_count(chosen)
 		if copies_to_add <= 0:
 			break
@@ -3296,19 +3298,45 @@ func _add_random_regular_cards(rng: RandomNumberGenerator, count: int, legendary
 		added += copies_to_add
 	return added
 
-func _add_preferred_autofill_regular_cards(rng: RandomNumberGenerator, count: int) -> int:
+func _add_preferred_autofill_regular_cards(rng: RandomNumberGenerator, count: int, legendary_limit: int) -> int:
 	var added := 0
+	var god := _get_selected_god_template() as GodCard
 	while added < count:
 		var candidates := _get_preferred_autofill_regular_candidates()
+		if _count_regular_legendary_cards_in_current_deck() >= legendary_limit:
+			candidates = candidates.filter(func(card: Card) -> bool: return not card.is_legendary)
 		if candidates.is_empty():
 			break
-		var chosen: Card = candidates[rng.randi_range(0, candidates.size() - 1)]
+		var chosen: Card = _pick_autofill_card(rng, candidates, god)
 		var copies_to_add := mini(_get_autofill_regular_copy_count(chosen), count - added)
 		if copies_to_add <= 0:
 			break
 		_deck[chosen.card_name] = int(_deck.get(chosen.card_name, 0)) + copies_to_add
 		added += copies_to_add
 	return added
+
+func _pick_autofill_card(rng: RandomNumberGenerator, candidates: Array[Card], god: GodCard) -> Card:
+	if candidates.is_empty():
+		return null
+	var total_weight := 0.0
+	for card in candidates:
+		total_weight += _get_autofill_card_weight(card, god)
+	if total_weight <= 0.0:
+		return candidates[rng.randi_range(0, candidates.size() - 1)]
+	var roll := rng.randf() * total_weight
+	for card in candidates:
+		roll -= _get_autofill_card_weight(card, god)
+		if roll <= 0.0:
+			return card
+	return candidates[candidates.size() - 1]
+
+func _get_autofill_card_weight(card: Card, god: GodCard) -> float:
+	if card != null and god != null and god.card_name == "Guan Yu" and _is_tactic_counter_card(card):
+		return GUAN_YU_TACTIC_COUNTER_PICK_WEIGHT
+	return 1.0
+
+func _is_tactic_counter_card(card: Card) -> bool:
+	return card != null and not card.is_god and "tactic_counters" in card
 
 func _get_autofill_regular_copy_count(card: Card) -> int:
 	if card == null:
@@ -3323,11 +3351,12 @@ func _get_autofill_regular_copy_count(card: Card) -> int:
 
 func _add_random_powers(rng: RandomNumberGenerator, count: int) -> int:
 	var added := 0
+	var god := _get_selected_god_template() as GodCard
 	while added < count and _count_powers_in_current_deck() < 3:
 		var candidates := _get_autofill_power_candidates()
 		if candidates.is_empty():
 			break
-		var chosen: Card = candidates[rng.randi_range(0, candidates.size() - 1)]
+		var chosen: Card = _pick_autofill_card(rng, candidates, god)
 		_deck[chosen.card_name] = int(_deck.get(chosen.card_name, 0)) + 1
 		added += 1
 	return added
@@ -5246,6 +5275,8 @@ func _is_preferred_autofill_card_for_god(card: Card, god: GodCard) -> bool:
 			return card.has_type("Warrior") and card.culture == "Norse"
 		"Tezcatlipoca, the Smoking Mirror":
 			return card.has_type("Shapeshifter")
+		"Guan Yu":
+			return _is_tactic_counter_card(card)
 		_:
 			return false
 

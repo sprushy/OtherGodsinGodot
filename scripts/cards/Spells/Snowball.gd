@@ -20,7 +20,15 @@ func _init() -> void:
 	ability_text = "Reduce a creature's Str by 2 until end of turn."
 
 func resolve(game_manager: GameManager, target = null) -> void:
-	var creature := target as Card
+	_resolve_hit(game_manager, target as Card, false)
+
+func resolve_from_command(game_manager: GameManager, command: Dictionary) -> void:
+	var target := game_manager.get_card_by_uid(str(command.get("target_uid", "")))
+	var launch_from_hand: bool = command.get("snowball_from_hand", false) == true \
+		and current_zone != null and current_zone.zone_type == Zone.ZoneType.HAND
+	_resolve_hit(game_manager, target, launch_from_hand)
+
+func _resolve_hit(game_manager: GameManager, creature: Card, launch_from_hand: bool) -> void:
 	if not is_valid_target(game_manager, creature):
 		if game_manager != null:
 			game_manager.note_player_feedback("Snowball fizzles: choose a creature on the field.")
@@ -35,6 +43,7 @@ func resolve(game_manager: GameManager, target = null) -> void:
 		DEBUFF_EFFECT_TYPE,
 		{"expires_turn": game_manager.turn_number}
 	)
+	game_manager.request_card_effect("snowball_from_hand" if launch_from_hand else "snowball", creature, self)
 	var target_name := creature.get_target_log_display_name(game_manager.get_feedback_viewer())
 	game_manager.note_player_feedback(
 		"Snowball reduced %s's Str by %d until end of turn." % [target_name, STRENGTH_REDUCTION]

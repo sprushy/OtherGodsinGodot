@@ -20,6 +20,8 @@ const CERNUNNOS_MIN_LEVEL_5_ANIMALS := 3
 const KEY_OF_SOLOMON_MIN_SOURCES := 2
 const KEY_OF_SOLOMON_MIN_TARGETS := 4
 const VISION_OF_TARTARUS_MIN_VOID_SOURCES := 3
+const GUAN_YU_TACTIC_COUNTER_PICK_WEIGHT := 3.0
+const GUAN_YU_TACTIC_POWER_CHANCE := 0.60
 const TABLET_OF_LIFE_CARD_NAME := "Tablet of Life"
 const TABLET_OF_LIFE_MIN_ANCIENT_CREATURES := 6
 # Ranked bot decks pick one of four fill rubrics: 10% the old mixed fill,
@@ -99,6 +101,9 @@ func build_random_deck(seed_value: int, forced_god_name: String = "", ranked: bo
 			deck_cards["Harii Warrior"] = 1
 			_seed_creature_subtype(deck_cards, god, rng, ranked, "Raven", 2)
 			preloaded_regular_count = _count_regular_cards(deck_cards)
+		elif god is GuanYu and rng.randf() < 0.30:
+			deck_cards["Art of War"] = 1
+			preloaded_regular_count = 1
 		if not _fill_regular_cards_for_god(deck_cards, god, rng, ranked, preloaded_regular_count):
 			continue
 		if god is Cernunnos:
@@ -653,6 +658,8 @@ func _fill_regular_cards_for_god(
 	var rubric := RUBRIC_LEGACY
 	var focus_category := -1
 	var support_target := RANKED_SUPPORT_CAP
+	var preloaded_legendary_count := _count_regular_legendary_cards(deck_cards)
+	var preloaded_support_count := maxi(0, preloaded_regular_count - _count_card_type(deck_cards, Card.CardType.CREATURE))
 	var committed := {"regular": 0, "support": 0, "legendary": 0}
 	if ranked:
 		rubric = _roll_fill_rubric(rng)
@@ -670,11 +677,11 @@ func _fill_regular_cards_for_god(
 			focus_category = NON_CREATURE_CATEGORIES[rng.randi_range(0, NON_CREATURE_CATEGORIES.size() - 1)]
 		if rubric == RUBRIC_BALANCED or rubric == RUBRIC_CATEGORY:
 			var remaining := DEFAULT_REGULAR_CARD_COUNT - preloaded_regular_count - int(committed["regular"])
-			support_target = int(committed["support"]) + remaining / 2
+			support_target = preloaded_support_count + int(committed["support"]) + remaining / 2
 	var regular_count := preloaded_regular_count + int(committed["regular"])
-	var legendary_count := int(committed["legendary"])
+	var legendary_count := preloaded_legendary_count + int(committed["legendary"])
 	var preferred_added := 0
-	var support_added := int(committed["support"])
+	var support_added := preloaded_support_count + int(committed["support"])
 	while regular_count < DEFAULT_REGULAR_CARD_COUNT:
 		var only_legendary := legendary_count < LEGENDARY_DECK_TARGET and rng.randf() < 0.12
 		var candidates := _get_regular_candidates(god, deck_cards, only_legendary, ranked)
@@ -703,7 +710,7 @@ func _fill_regular_cards_for_god(
 			candidates = candidates.filter(func(card: Card) -> bool: return card.card_type == Card.CardType.CREATURE)
 			if candidates.is_empty():
 				candidates = _get_regular_candidates(god, deck_cards, false, ranked)
-		var chosen := candidates[rng.randi_range(0, candidates.size() - 1)]
+		var chosen := candidates[_weighted_pick_index(_build_regular_pick_weights(candidates, god), rng)]
 		if preferred_added < 7 and not preferred_candidates.is_empty() and rng.randf() < 0.35 \
 				and (not ranked or rubric == RUBRIC_LEGACY or chosen.card_type == Card.CardType.CREATURE):
 			chosen = preferred_candidates[rng.randi_range(0, preferred_candidates.size() - 1)]
@@ -1182,6 +1189,20 @@ func _weighted_pick_index(weights: Array[float], rng: RandomNumberGenerator) -> 
 			return index
 	return weights.size() - 1
 
+func _build_regular_pick_weights(candidates: Array[Card], god: GodCard) -> Array[float]:
+	var weights: Array[float] = []
+	for card in candidates:
+		weights.append(_regular_pick_weight(card, god))
+	return weights
+
+func _regular_pick_weight(card: Card, god: GodCard) -> float:
+	if card != null and god is GuanYu and _is_tactic_counter_card(card):
+		return GUAN_YU_TACTIC_COUNTER_PICK_WEIGHT
+	return 1.0
+
+func _is_tactic_counter_card(card: Card) -> bool:
+	return card != null and not card.is_god and "tactic_counters" in card
+
 func _get_tiamat_occupied_slot_count(special_setup) -> int:
 	var occupied := 0
 	for slot_cards in TiamatThePrimordial.get_slot_card_names_from_setup(special_setup):
@@ -1506,6 +1527,10 @@ func _choose_power_for_god(candidates: Array[Card], god: GodCard, rng: RandomNum
 		for power in candidates:
 			if power is TonalExtraction:
 				return power
+	if god is GuanYu:
+		for power in candidates:
+			if power is SupplyDisruption and rng.randf() < GUAN_YU_TACTIC_POWER_CHANCE:
+				return power
 	if god is AphroditeAreia or god is AphroditeSkotia or god is Cernunnos or god is ManannanMacLir or god is Odin:
 		for power in candidates:
 			if power is TakeTheField and rng.randf() < 0.30:
@@ -1568,6 +1593,8 @@ func _is_preferred_card_for_god(card: Card, god: GodCard) -> bool:
 			return card.has_type("Shapeshifter")
 		"Cernunnos":
 			return _is_level_5_or_higher_animal(card)
+		"Guan Yu":
+			return _is_tactic_counter_card(card)
 		_:
 			return false
 

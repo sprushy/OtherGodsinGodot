@@ -7,6 +7,7 @@ const PLAQUE_TEXTURE := preload("res://images/ui/clocktower/stone_plaque.png")
 # Solid stone bounds; get_used_rect() also includes faint alpha far outside it.
 const PLAQUE_REGION := Rect2(12.0, 148.0, 1960.0, 492.0)
 const BELL_SOUND := preload("res://audio/turn_bell.mp3")
+const BELL_VOLUME_DB := -2.5 # 25% lower linear volume than the default.
 const SETTINGS_PATH := "user://settings.cfg"
 const BELL_MUTED_KEY := "turn_bell_muted"
 const ART_SIZE := Vector2(168.0, 252.0)
@@ -101,6 +102,7 @@ func _ready() -> void:
 	_bell_player = AudioStreamPlayer.new()
 	_bell_player.name = "BellSound"
 	_bell_player.stream = BELL_SOUND
+	_bell_player.volume_db = BELL_VOLUME_DB
 	_bell_player.bus = "SFX"
 	add_child(_bell_player)
 	var settings := ConfigFile.new()
