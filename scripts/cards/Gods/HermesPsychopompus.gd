@@ -18,7 +18,7 @@ func _init() -> void:
 	speed = 7
 	culture = "Olympic"
 	targets = true
-	ability_text = "[b]%s[/b] ([b]Once per turn[/b], discard half the Ghost's Level, min 1, and %d mana): Summon a Ghost from your deck to an empty friendly lane in aggressive stance.\n[b]%s[/b] ([b]Once per turn[/b], X mana): Pay up to 1 mana for each Ghost in your Graveyard. Target creature gains +1 SPD per mana paid until end of turn." % [CALL_OF_THE_CROSSING, SUMMON_MANA_COST, WINGS_OF_THE_DEPARTED]
+	ability_text = "[b]%s[/b] ([b]Once per turn[/b], discard half the Ghost's Level, min 1, and %d mana): Summon a Ghost from your deck to an empty friendly lane in aggressive stance.\n[b]%s[/b] ([b]Once per turn[/b], X mana): Pay up to 1 mana for each Ghost in your Graveyard. Target face-up creature gains +1 SPD per mana paid until end of turn." % [CALL_OF_THE_CROSSING, SUMMON_MANA_COST, WINGS_OF_THE_DEPARTED]
 	art_path = ART_PATH
 	art_variants = [ART_PATH, ALT_ART_PATH]
 	name_at_bottom = true

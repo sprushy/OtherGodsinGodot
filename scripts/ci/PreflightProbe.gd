@@ -2059,12 +2059,72 @@ func _check_ranked_bot_deck_generation(failures: PackedStringArray) -> void:
 		["Vision of Tartarus", {"Bit Meseri": 2}, false],
 		["Vision of Tartarus", {"Bit Meseri": 1, "Void Shield": 1}, false],
 		["Vision of Tartarus", {"Bit Meseri": 1, "Void Shield": 1, "Wheel of Fire": 1}, true],
+		["Call of the Valkyrie", {"Blessed Knights": 3}, false],
+		["Call of the Valkyrie", {"Harii Warrior": 1}, true],
+		["Hringhorni", {"Blessed Knights": 3}, false],
+		["Hringhorni", {"Valkyrie Warrior": 1}, true],
+		["Harii Jarl", {"Harii Jarl": 1}, false],
+		["Harii Jarl", {"Harii Warrior": 1}, true],
+		["Harii Shaman", {"Blessed Knights": 3}, false],
+		["Harii Shaman", {"Harii Warrior": 1}, true],
+		["Fire and Gold", {"Lindwyrm": 3}, false],
+		["Fire and Gold", {"Tianlong, Holy Dragon": 1}, true],
+		["Norse Bloodlust", {"Harii Warrior": 1}, false],
+		["Norse Bloodlust", {"Blessed Knights": 3, "Wolf Cub": 1}, false],
+		["Norse Bloodlust", {"Harii Warrior": 1, "Wolf Cub": 1}, true],
+		["Raven Storm", {"Valkyrie Warrior": 3}, false],
+		["Raven Storm", {"Harii Warrior": 1}, true],
+		["Walk of the Sage", {"Seventh Sage Utuabzu": 1}, false],
+		["Walk of the Sage", {"Seventh Sage Utuabzu": 1, "First Sage Adapa": 1}, true],
+		["Giant Master Architect", {}, false],
+		["Giant Master Architect", {"Watchtower": 1}, true],
+		["Allfather's Sacrifice", {"Heroic Stand": 1}, false],
+		["Allfather's Sacrifice", {"Fires of Judgment": 1}, true],
+		["Huginn", {"Fires of Judgment": 1}, false],
+		["Huginn", {"Banishment": 1}, true],
+		["Muninn", {"Banishment": 1}, false],
+		["Muninn", {"Heroic Stand": 1}, true],
+		["Hunting Tactics", {"Harii Warrior": 1}, false],
+		["Hunting Tactics", {"Harii Warrior": 2, "Raven Storm": 1}, true],
 	]
 	for entry in requirement_cases:
 		var ruled_card: Card = factory._cards_by_name.get(str(entry[0]), null)
 		var supported: bool = factory._has_deckbuilding_requirements(ruled_card, entry[1], thor)
 		if supported != bool(entry[2]):
 			failures.append("Ranked bot deck support rule mismatch for %s" % str(entry[0]))
+
+	var freyja := Freyja.new()
+	var caleuche: Card = factory._cards_by_name.get("Caleuche, the Ghost Ship", null)
+	if factory._has_deckbuilding_requirements(caleuche, {"Blessed Knights": 3}, freyja) \
+			or not factory._has_deckbuilding_requirements(caleuche, {"Harii Warrior": 2}, freyja):
+		failures.append("Ranked Freyja Caleuche Norse Warrior rule mismatch")
+	var thor_powers := factory._get_power_candidates(thor, {thor.card_name: 1, "Harii Warrior": 1}, true)
+	if not thor_powers.any(func(card: Card) -> bool: return card is CallOfTheValkyrie):
+		failures.append("Ranked Thor with a Norse Warrior did not offer Call of the Valkyrie")
+	var thor_packages := factory._eligible_support_packages(thor)
+	var harii_warrior: Card = factory._cards_by_name.get("Harii Warrior", null)
+	var blessed_knights: Card = factory._cards_by_name.get("Blessed Knights", null)
+	var banishment: Card = factory._cards_by_name.get("Banishment", null)
+	var heroic_stand: Card = factory._cards_by_name.get("Heroic Stand", null)
+	var has_norse_warrior_pkg := false
+	var huginn_matches_banishment := false
+	var muninn_matches_charm := false
+	for pkg in thor_packages:
+		var pkg_card: Card = pkg.get("card", null)
+		var pkg_matches: Callable = pkg["matches"]
+		if pkg_card == null and bool(pkg_matches.call(harii_warrior)) \
+				and not bool(pkg_matches.call(blessed_knights)):
+			has_norse_warrior_pkg = true
+		elif pkg_card != null and pkg_card.card_name == "Huginn" and bool(pkg_matches.call(banishment)):
+			huginn_matches_banishment = true
+		elif pkg_card != null and pkg_card.card_name == "Muninn" and bool(pkg_matches.call(heroic_stand)):
+			muninn_matches_charm = true
+	if not has_norse_warrior_pkg:
+		failures.append("Thor support package matcher failed to match Norse Warriors exclusively")
+	if not huginn_matches_banishment:
+		failures.append("Huginn support package matcher failed to match Hexes without a Hex subtype tag")
+	if not muninn_matches_charm:
+		failures.append("Muninn support package matcher failed to match Charms")
 
 	var unsupported_practice_candidates := factory._get_regular_candidates(thor, {"Brown Bear": 2}, false)
 	if unsupported_practice_candidates.any(func(card: Card) -> bool: return card.card_name == "Key of Solomon"):

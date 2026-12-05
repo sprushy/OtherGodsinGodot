@@ -21,7 +21,7 @@ func _init() -> void:
 	flavor_text = ""
 	culture = "Neutral"
 	art_path = "res://images/card_art/spells/fall_of_the_mighty.jpg"
-	ability_text = "Destroy all non-stealthed creatures on the field with the highest strength."
+	ability_text = "Destroy face-up creatures on the field with the highest strength."
 
 static func counts_for_strength_check(card: Card) -> bool:
 	return card != null \

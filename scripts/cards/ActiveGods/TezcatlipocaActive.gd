@@ -337,7 +337,6 @@ func _is_valid_titlacauan_target(game_manager: GameManager, target: Card, check_
 	return target != null \
 		and target.card_type == Card.CardType.CREATURE \
 		and not target.is_god \
-		and not target.is_face_down \
 		and target.current_zone != null \
 		and target.current_zone.is_board_zone() \
 		and target.get_controller() != get_controller() \

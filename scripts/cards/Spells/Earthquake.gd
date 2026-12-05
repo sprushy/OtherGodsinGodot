@@ -14,7 +14,7 @@ func _init() -> void:
 	culture = "Neutral"
 	artist = "Lorinda Tomko"
 	art_path = "res://images/card_art/spells/EarthquakeAIEdit.png"
-	ability_text = "Destroy all structures and face-up non-aerial machines on the field."
+	ability_text = "Destroy all face-up structures and face-up non-aerial machines on the field."
 
 func resolve(game_manager: GameManager, _target = null) -> void:
 	if game_manager == null:

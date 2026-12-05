@@ -486,8 +486,8 @@ func _build_support_packages() -> void:
 	_add_support_package("Caleuche, the Ghost Ship", 2, _type_matcher(["Spirit"]))
 	_add_support_package("E2-abzu", 2, _type_matcher(["Mer"]))
 	_add_support_package("Vision of Tartarus", VISION_OF_TARTARUS_MIN_VOID_SOURCES, _named_matcher(VOID_SOURCE_CARD_NAMES))
-	_add_support_package("Huginn", 1, _type_matcher(["Hex"], false))
-	_add_support_package("Muninn", 1, _type_matcher(["Charm"], false))
+	_add_support_package("Huginn", 1, _card_type_matcher([Card.CardType.HEX]))
+	_add_support_package("Muninn", 1, _card_type_matcher([Card.CardType.CHARM]))
 	_add_support_package("Wild Magic", 1, _card_type_matcher([Card.CardType.SPELL, Card.CardType.HEX, Card.CardType.CHARM]))
 
 func _add_support_package(card_name: String, required: int, matcher: Callable) -> void:
@@ -515,7 +515,7 @@ func _eligible_support_packages(god: GodCard) -> Array[Dictionary]:
 	# Norse Warrior requirement rather than a single named payoff card.
 	var rules: Array[Dictionary] = []
 	if god is Thor or god is Freyja:
-		rules.append(_make_god_autofill_package(6, _type_matcher(["Norse", "Warrior"])))
+		rules.append(_make_god_autofill_package(6, _type_matcher(["Warrior"], true, "Norse")))
 	elif god is TezcatlipocaTheSmokingMirror:
 		rules.append(_make_god_autofill_package(4, _type_matcher(["Shapeshifter"])))
 	elif god is NuskuFirebearer:
@@ -612,16 +612,13 @@ func _card_type_matcher(types: Array) -> Callable:
 	return func(card: Card) -> bool:
 		return card != null and not card.is_god and int(card.card_type) in types
 
-func _type_matcher(tags: Array, require_creature: bool = true) -> Callable:
+func _type_matcher(tags: Array, require_creature: bool = true, required_culture: String = "") -> Callable:
 	return func(card: Card) -> bool:
 		if card == null or card.is_god:
 			return false
 		if require_creature and card.card_type != Card.CardType.CREATURE:
 			return false
-		for tag in tags:
-			if not card.has_type(str(tag)):
-				return false
-		return true
+		return _card_matches_tags_and_culture(card, tags, required_culture)
 
 func _any_type_matcher(tags: Array) -> Callable:
 	return func(card: Card) -> bool:
@@ -1262,13 +1259,13 @@ func _has_deckbuilding_requirements(card: Card, cards: Dictionary, god: GodCard)
 		"Tatzelwurm":
 			return _count_other_matching(cards, card, ["Dragon"]) > 0
 		"Caleuche, the Ghost Ship":
-			return _count_other_matching(cards, card, ["Spirit"]) >= 2 or (god.card_name == "Freyja" and _count_matching(cards, ["Norse", "Warrior"]) >= 2)
+			return _count_other_matching(cards, card, ["Spirit"]) >= 2 or (god != null and god.card_name == "Freyja" and _count_matching(cards, ["Warrior"], 0, "Norse") >= 2)
 		"E2-abzu":
 			return _count_matching(cards, ["Mer"]) >= 2
 		"Walk of the Sage":
 			return _walk_of_the_sage_has_payoff(cards)
-		"Huginn": return _count_tagged(cards, "Hex") > 0
-		"Muninn": return _count_tagged(cards, "Charm") > 0
+		"Huginn": return _count_card_type(cards, Card.CardType.HEX) > 0
+		"Muninn": return _count_card_type(cards, Card.CardType.CHARM) > 0
 		"Wild Magic":
 			return _count_card_type(cards, Card.CardType.SPELL) + _count_card_type(cards, Card.CardType.HEX) \
 				+ _count_card_type(cards, Card.CardType.CHARM) > int(cards.get(name, 0))
@@ -1281,13 +1278,13 @@ func _has_deckbuilding_requirements(card: Card, cards: Dictionary, god: GodCard)
 				and _count_card_type(cards, Card.CardType.SPELL) + _count_card_type(cards, Card.CardType.HEX) > 0
 		"A Cost to Walk the Worlds": return _count_named(cards, VOID_SOURCE_CARD_NAMES) > 0
 		"Vision of Tartarus": return _vision_of_tartarus_has_void_sources(cards)
-		"Allfather's Sacrifice": return _count_tagged(cards, "Spell") > 0
-		"Giant Master Architect": return _count_tagged(cards, "Structure") > 0
+		"Allfather's Sacrifice": return _count_card_type(cards, Card.CardType.SPELL) > 0
+		"Giant Master Architect": return _count_card_type(cards, Card.CardType.STRUCTURE) > 0
 		"Wolf Cub": return _count_other_matching(cards, card, ["Lupine"], 4) > 0
 		"Wolf Adolescent": return _count_other_matching(cards, card, ["Lupine"], 5) > 0
-		"Hringhorni": return _count_other_matching(cards, card, ["Norse", "Warrior"]) > 0
-		"Harii Jarl": return _count_other_matching(cards, card, ["Harii"]) > 0
-		"Harii Shaman": return _count_matching(cards, ["Norse", "Warrior"]) + _count_matching(cards, ["Animal"]) > 0
+		"Hringhorni": return _count_other_matching(cards, card, ["Warrior"], 0, "Norse") > 0
+		"Harii Jarl": return _count_other_name_matching(cards, card, "harii") > 0
+		"Harii Shaman": return _count_matching(cards, ["Warrior"], 0, "Norse") + _count_matching(cards, ["Animal"]) > 0
 		"Gungnir, the Spear of Odin": return _count_culture_creatures(cards, "Norse") > 0
 		"Gambanteinn": return _restricted_equipment_has_bearers(card, cards)
 		"Breidablik": return _count_matching(cards, ["Priest"]) > 0
@@ -1299,13 +1296,13 @@ func _has_deckbuilding_requirements(card: Card, cards: Dictionary, god: GodCard)
 						and not target.get_tonal_extraction_spirit_profile().is_empty():
 					return true
 			return false
-		"Fire and Gold": return _count_matching(cards, ["Tian", "Dragon"]) > 0
-		"Call of the Valkyrie": return _count_matching(cards, ["Norse", "Warrior"]) > 0
+		"Fire and Gold": return _count_matching(cards, ["Dragon"], 0, "Tian") > 0
+		"Call of the Valkyrie": return _count_matching(cards, ["Warrior"], 0, "Norse") > 0
 		"Myrkwood": return _count_matching(cards, ["Animal"]) >= 2
 		"Hunting Tactics": return _has_hunting_tactics_pair(cards)
-		"Norse Bloodlust": return _count_matching(cards, ["Norse", "Warrior"]) > 0 and _count_matching(cards, ["Lupine"]) > 0
+		"Norse Bloodlust": return _count_matching(cards, ["Warrior"], 0, "Norse") > 0 and _count_matching(cards, ["Lupine"]) > 0
 		"Rally the Troops": return _count_matching(cards, ["Warrior"]) >= 6 and _count_matching(cards, ["Warrior"], 5) > 0
-		"Raven Storm": return _count_matching(cards, ["Norse", "Warrior"]) + _count_matching(cards, ["Lupine"]) > 0
+		"Raven Storm": return _count_matching(cards, ["Human", "Warrior"], 0, "Norse") + _count_matching(cards, ["Lupine"]) > 0
 		"Fifa the Magical Arrow": return _count_matching(cards, ["Warrior"]) > 0
 	# Equipment that restricts which creatures can bear it (e.g. Gambanteinn,
 	# Sharur) is only worth adding with enough legal bearers in the deck.
@@ -1348,22 +1345,25 @@ func _count_named(cards: Dictionary, names: Array) -> int:
 		total += int(cards.get(name, 0))
 	return total
 
-func _count_matching(cards: Dictionary, tags: Array, minimum_level: int = 0) -> int:
+func _card_matches_tags_and_culture(card: Card, tags: Array, required_culture: String = "") -> bool:
+	if not required_culture.is_empty() and str(card.culture).strip_edges() != required_culture:
+		return false
+	for tag in tags:
+		if not card.has_type(str(tag)):
+			return false
+	return true
+
+func _count_matching(cards: Dictionary, tags: Array, minimum_level: int = 0, required_culture: String = "") -> int:
 	var total := 0
 	for name in cards:
 		var candidate: Card = _cards_by_name.get(str(name), null)
 		if candidate == null or candidate.card_type != Card.CardType.CREATURE or candidate.is_god or candidate.level < minimum_level:
 			continue
-		var matches := true
-		for tag in tags:
-			if not candidate.has_type(str(tag)):
-				matches = false
-				break
-		if matches:
+		if _card_matches_tags_and_culture(candidate, tags, required_culture):
 			total += int(cards[name])
 	return total
 
-func _count_other_matching(cards: Dictionary, source: Card, tags: Array, maximum_level: int = 0) -> int:
+func _count_other_matching(cards: Dictionary, source: Card, tags: Array, maximum_level: int = 0, required_culture: String = "") -> int:
 	var total := 0
 	for name in cards:
 		var candidate: Card = _cards_by_name.get(str(name), null)
@@ -1371,12 +1371,18 @@ func _count_other_matching(cards: Dictionary, source: Card, tags: Array, maximum
 			continue
 		if maximum_level > 0 and candidate.level > maximum_level:
 			continue
-		var matches := true
-		for tag in tags:
-			if not candidate.has_type(str(tag)):
-				matches = false
-				break
-		if matches:
+		if _card_matches_tags_and_culture(candidate, tags, required_culture):
+			total += int(cards[name])
+	return total
+
+func _count_other_name_matching(cards: Dictionary, source: Card, needle: String) -> int:
+	var total := 0
+	var lower_needle := needle.to_lower()
+	for name in cards:
+		var candidate: Card = _cards_by_name.get(str(name), null)
+		if candidate == null or candidate.card_type != Card.CardType.CREATURE or candidate.is_god or candidate == source:
+			continue
+		if candidate.card_name.to_lower().contains(lower_needle):
 			total += int(cards[name])
 	return total
 
@@ -1465,7 +1471,7 @@ func _walk_of_the_sage_has_payoff(cards: Dictionary) -> bool:
 	if not has_mage:
 		return false
 	var has_abzu_payoff := int(cards.get("E2-abzu", 0)) > 0 and _deck_has_mer_mage(cards)
-	var has_sage_payoff := int(cards.get("Seventh Sage Utuabzu", 0)) > 0 and _count_matching(cards, ["Ancient", "Mage", "Sage"]) > 1
+	var has_sage_payoff := int(cards.get("Seventh Sage Utuabzu", 0)) > 0 and _count_matching(cards, ["Mage", "Sage"], 0, "Ancient") > 1
 	var has_vision_payoff := int(cards.get("Vision of Tartarus", 0)) > 0 and _count_matching(cards, ["Mage"]) > 0
 	return has_abzu_payoff or has_sage_payoff or has_vision_payoff
 
@@ -1479,7 +1485,7 @@ func _has_hunting_tactics_pair(cards: Dictionary) -> bool:
 		var count := int(cards[name])
 		if candidate.has_type("Lupine") or (candidate.culture == "Norse" and candidate.has_type("Human") and candidate.has_type("Warrior")):
 			attackers += count
-		if candidate.card_name == "Huginn" or candidate.card_name == "Muninn" or candidate.has_type("Lupine"):
+		if candidate.has_type("Raven") or candidate.has_type("Lupine"):
 			supporters += count
 	return attackers > 0 and supporters > 0 and (attackers > 1 or supporters > 1)
 

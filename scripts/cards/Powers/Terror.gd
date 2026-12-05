@@ -14,7 +14,7 @@ func _init() -> void:
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	targets = true
-	ability_text = "Your Demons gain [b]Terror[/b] ([b]Impact[/b]): Return an opponent's lower-level creature to its owner's hand."
+	ability_text = "Your Demons gain [b]Terror[/b] ([b]Impact[/b]): Return an opponent's lower-level face-up creature to its owner's hand."
 	artist = "Lorinda Tomiko"
 	art_path = ART_PATH
 

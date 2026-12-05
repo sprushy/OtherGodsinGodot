@@ -2907,6 +2907,10 @@ static func unlock_score(bot, power: PowerCard, unlock_cost: int = -1) -> int:
 		# The unlock is the held line's own step: it must not pay the hold
 		# charge that keeps the stock for exactly this spend.
 		return gain - mana_penalty(bot, unlock_cost, -1, true)
+	elif id == "HuntingTactics":
+		for card in bot._get_board_creatures(bot.bot_player) + bot.bot_player.hand_zone.cards:
+			if _is_hunting_tactics_attacker(card) or card.has_type("Raven"):
+				gain += 1700 if card.current_zone != bot.bot_player.hand_zone else 700
 	elif PASSIVE_TYPES.has(id):
 		for card in bot._get_board_creatures(bot.bot_player) + bot.bot_player.hand_zone.cards:
 			for type in PASSIVE_TYPES[id]:

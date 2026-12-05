@@ -238,12 +238,14 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | [Famine](../scripts/cards/Spells/Famine.gd) | “Reveal all face-down creatures, then destroy all non-Spirit creatures on the field.” Keep the order. |
 | [Fires of Judgment](../scripts/cards/Spells/FiresOfJudgment.gd) | “Destroy all face-up creatures, Structures and Equipment your opponent controls.” |
 | [Foolish Optimism](../scripts/cards/Spells/FoolishOptimism.gd) | “Force your opponent’s face-up creature with the lowest LVL to attack your face-up creature with the highest LVL.” Verify who chooses among ties if the card needs that detail. |
+| [Heavy Snow](../scripts/cards/Spells/HeavySnow.gd) | Put the Weather sweep on its own line. Group the Anguine/Amphibious penalties together, then give the attack restriction a separate “While face-up” clause so it clearly applies to all creatures. |
 | [Key of Solomon](../scripts/cards/Spells/KeyOfSolomon.gd) | “Sacrifice an Animal. Add up to 2 Demons from your Graveyard and/or Abyss to your hand.” The selection pools both zones and the resolver caps returns at two. Keep the sacrifice recognizable as a cost. |
 | [Light of Morning's Doors](../scripts/cards/Spells/LightOfMorningsDoors.gd) | Keep “Reveal all of your opponent’s face-down cards.” |
 | [Occult Singularity](../scripts/cards/Spells/OccultSingularity.gd) | Keep “Destroy all magical cards on the field.” |
 | [Runic Spellbreaker](../scripts/cards/Spells/RunicSpellbreaker.gd) | “Destroy a face-up or revealed magical card. Send copies of it from your opponent’s deck to their Graveyard.” Keep “or revealed” to cover the additional target state. |
 | [Siren's Song](../scripts/cards/Spells/SirensSong.gd) | “Take control of an opposing face-up creature until end of turn. If you have not attacked this turn, restore all of its action points.” |
 | [Snowball](../scripts/cards/Spells/Snowball.gd) | “A creature gets −2 STR until end of turn.” |
+| [Storm](../scripts/cards/Spells/Storm.gd) | Separate the Weather sweep from the recurring aura. Group loss of Aerial with its STR/SPD penalties and give the non-passive ability restriction its own sentence. |
 | [Tablet of Life](../scripts/cards/Spells/TabletOfLife.gd) | “Resurrect one of your Ancient creatures. Silence it and give it Undead. If it’s level 3 or higher, destroy it at end of turn.” Use Silence only if it matches the implemented suppression. |
 | [The Changeling Exchange](../scripts/cards/Spells/TheChangelingExchange.gd) | Keep both sentences in controller order. Use “Exchange control” only if the game requires both transfers to succeed together. |
 | [Wild Magic](../scripts/cards/Spells/WildMagic.gd) | “Shelve cards from the top of your deck until you find a magical card. Prepare that card revealed.” Verify that “find” preserves any actual draw interaction. |
@@ -277,12 +279,10 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | [Exorcism](../scripts/cards/Charms/Exorcism.gd) | “Cannot be negated. Choose a friendly creature. Negate all effects on it except its own until the end of your next turn. As this resolves, also destroy enemy cards still targeting it.” The destruction happens when Exorcism resolves. |
 | [Fifa the Magical Arrow](../scripts/cards/Charms/FifaTheMagicalArrow.gd) | “Give a friendly Warrior +5 STR through its next combat. If it was an Archer and destroys its attack target this turn, you may pay 4 mana to return Fifa from your Graveyard to your hand.” The activation spends ordinary mana. |
 | [Gungnir, the Spear of Odin](../scripts/cards/Charms/GungnirTheSpearOfOdin.gd) | Keep the attack trigger and target together. Preserve “attack target,” which is broader than creature. |
-| [Heavy Snow](../scripts/cards/Charms/HeavySnow.gd) | Put the Weather sweep on its own line. Group the Anguine/Amphibious penalties together, then give the attack restriction a separate “While face-up” clause so it clearly applies to all creatures. |
 | [Heroic Stand](../scripts/cards/Charms/HeroicStand.gd) | “If a creature you control has intercepted at least twice this turn, gain 7 mana.” Keep the count tied to a single creature. |
 | [Hringhorni](../scripts/cards/Charms/Hringhorni.gd) | Lead with “When a Norse Warrior you control is destroyed.” Keep the deck source and the destroyed Warrior’s level as the cap. |
 | [Mead of Poetry](../scripts/cards/Charms/MeadOfPoetry.gd) | Keep both short sentences. The preparation requirement is the important exception. |
 | [Namburbi Apotropaeon](../scripts/cards/Charms/NamburbiApotropaeon.gd) | “This turn, combat and enemy card effects can’t destroy your creatures. You lose no Followers from combat.” Keep combat destruction broad enough to include Abyss replacement effects. |
-| [Storm](../scripts/cards/Charms/Storm.gd) | Separate the Weather sweep from the recurring aura. Group loss of Aerial with its STR/SPD penalties and give the non-passive ability restriction its own sentence. |
 
 ### Equipment
 
