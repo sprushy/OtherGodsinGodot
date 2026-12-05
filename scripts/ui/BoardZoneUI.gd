@@ -5022,6 +5022,9 @@ func _is_card_usable_for_priority(card: Card) -> bool:
 		return false
 	if _is_hidden_board_card_for_priority_visuals(card):
 		return false
+	var scene_root := _get_targeting_scene_root()
+	if scene_root != null and scene_root.has_method("_is_card_usable_for_priority"):
+		return bool(scene_root.call("_is_card_usable_for_priority", card))
 	if _should_suppress_priority_response_visuals():
 		return false
 	if game_manager.has_authoritative_priority_response_snapshot:

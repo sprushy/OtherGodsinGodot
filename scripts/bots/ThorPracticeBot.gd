@@ -9222,6 +9222,9 @@ func _try_attack() -> bool:
 	var supported_attack := _get_best_supported_attack(attackers, opposing_creatures)
 	if not supported_attack.is_empty():
 		return _submit_attack(supported_attack.get("attacker", null), supported_attack.get("target", null))
+	var habrok_removal := _get_best_habrok_breakout_removal(attackers, opposing_creatures)
+	if not habrok_removal.is_empty():
+		return _submit_attack(habrok_removal.get("attacker", null), habrok_removal.get("target", null))
 	# Stealth kills outrank standard attacks: a stealth body pokes
 	# un-interceptable every turn it lives, so removing it is the best
 	# recurring-income denial available, and the plan is filtered to clean
@@ -10185,6 +10188,48 @@ func _get_best_safe_followers_attack(attackers: Array[Card]) -> Dictionary:
 	if best_attacker == null:
 		return {}
 	return {"attacker": best_attacker}
+
+func _lowest_creature_value(creatures: Array[Card]) -> int:
+	if creatures.is_empty():
+		return ECON_CARD_VALUE
+	var lowest := creatures[0]
+	for c in creatures:
+		if c.get_effective_strength() < lowest.get_effective_strength():
+			lowest = c
+	return _get_card_economic_value(lowest) + ECON_CARD_VALUE
+
+func _get_best_habrok_breakout_removal(attackers: Array[Card], opposing_creatures: Array[Card]) -> Dictionary:
+	if opponent == null or game_manager == null or match_manager == null:
+		return {}
+	var best_attacker: Card = null
+	var best_target: Card = null
+	var best_score := -1000000
+	for attacker in attackers:
+		if attacker == null or not match_manager.can_attack(attacker):
+			continue
+		for target in opposing_creatures:
+			if not (target is HabrokParagonOfHawks):
+				continue
+			var habrok := target as HabrokParagonOfHawks
+			# Only a lone Habrok at the end of the bot's turn actually breaks out.
+			if not habrok.can_trigger_breakout(game_manager, bot_player):
+				continue
+			if not _can_attack_creature(attacker, target):
+				continue
+			if not _is_attack_safe_from_interceptors(attacker, target):
+				continue
+			if not _would_destroy_target_in_battle(attacker, target):
+				continue
+			var attack_cost := game_manager.get_creature_action_mana_cost(attacker, "attack") * _mana_rate()
+			var survives := _would_attacker_survive_battle(attacker, target)
+			var score := (100000 if survives else 0) - attack_cost - _get_card_economic_value(attacker)
+			if best_attacker == null or score > best_score:
+				best_attacker = attacker
+				best_target = target
+				best_score = score
+	if best_attacker == null:
+		return {}
+	return {"attacker": best_attacker, "target": best_target}
 
 func _has_gidim_ensi_removal_before_followers(attackers: Array[Card]) -> bool:
 	# Returns true when a distinct ready attacker can cleanly kill a face-up
@@ -12605,6 +12650,51 @@ func _score_attack_economy(result: Dictionary, line: Dictionary = {}) -> int:
 			# Ahead on the locked clock: protect the board and let fatigue win.
 			@warning_ignore("integer_division")
 			score -= ECON_CARD_VALUE / 2
+	# Habrok Breakout swing: becoming/leaving a lone Habrok changes future
+	# removals, so price it in the same economy pass multi-attack lines use.
+	var line_removed: Array = line.get("removed", [])
+	var opponent_creatures_before: Array[Card] = []
+	for c in _get_board_creatures(opponent):
+		if c not in line_removed:
+			opponent_creatures_before.append(c)
+	var bot_creatures_before: Array[Card] = []
+	for c in _get_board_creatures(bot_player):
+		if c not in line_removed:
+			bot_creatures_before.append(c)
+	var opponent_casualties: Array[Card] = []
+	var bot_casualties: Array[Card] = []
+	for c in result.get("casualties", []):
+		if c is CreatureCard and not c.is_god:
+			if c.get_controller() == opponent:
+				opponent_casualties.append(c)
+			elif c.get_controller() == bot_player:
+				bot_casualties.append(c)
+	var opponent_habrok: HabrokParagonOfHawks = null
+	for c in opponent_creatures_before:
+		if c is HabrokParagonOfHawks:
+			opponent_habrok = c
+			break
+	var bot_habrok: HabrokParagonOfHawks = null
+	for c in bot_creatures_before:
+		if c is HabrokParagonOfHawks:
+			bot_habrok = c
+			break
+	var opponent_creatures_after: Array[Card] = opponent_creatures_before.duplicate()
+	for c in opponent_casualties:
+		opponent_creatures_after.erase(c)
+	var bot_creatures_after: Array[Card] = bot_creatures_before.duplicate()
+	for c in bot_casualties:
+		bot_creatures_after.erase(c)
+	if opponent_habrok != null:
+		if opponent_habrok in opponent_casualties:
+			score += _lowest_creature_value(bot_creatures_before)
+		elif opponent_creatures_before.size() > 1 and opponent_creatures_after.size() == 1 and opponent_creatures_after.has(opponent_habrok):
+			score -= _lowest_creature_value(bot_creatures_after)
+	if bot_habrok != null:
+		if bot_habrok in bot_casualties:
+			score -= _lowest_creature_value(opponent_creatures_before)
+		elif bot_creatures_before.size() > 1 and bot_creatures_after.size() == 1 and bot_creatures_after.has(bot_habrok) and not opponent_creatures_after.is_empty():
+			score += _lowest_creature_value(opponent_creatures_after)
 	return score
 
 # The current marginal per-mana rate. Card plays should prefer

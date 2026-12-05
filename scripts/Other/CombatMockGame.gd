@@ -8843,7 +8843,16 @@ func _is_card_usable_for_priority(card: Card) -> bool:
 		return false
 	if should_suppress_priority_response_visuals():
 		return false
+	if _is_networked_client:
+		return _is_priority_prompt_visible() and not game_manager.action_stack.is_empty() \
+			and not _get_network_priority_response_option(card).is_empty()
 	return game_manager.can_card_respond_to_priority(card, game_manager.priority_player)
+
+func _get_network_priority_response_option(card: Card) -> Dictionary:
+	for response in _network_priority_prompt_data.get("responses", []):
+		if response is Dictionary and str(response.get("card_uid", "")) == card.uid:
+			return response
+	return {}
 
 func should_suppress_priority_response_visuals() -> bool:
 	if game_manager == null or game_manager.action_stack.is_empty() or game_manager.priority_player == null:
@@ -23562,6 +23571,9 @@ func _on_creature_drag_started(card: Card, from_zone: Zone) -> void:
 		_on_board_card_pressed(card)
 		return
 	if _is_turn_choice_pending():
+		if _is_card_usable_for_priority(card):
+			_on_board_card_pressed(card)
+			return
 		_reject_pre_turn_action()
 		return
 	if awaiting_god_ability_target and god_ability_source != null:
@@ -25590,7 +25602,7 @@ func _begin_priority_response_target_selection(
 	response_data: Dictionary,
 	reveal_hidden_cards: bool = false
 ) -> void:
-	if game_manager != null and card != null:
+	if not _is_networked_client and game_manager != null and card != null:
 		targets = game_manager.filter_guardian_targets(targets, card)
 	_mark_priority_response_target_selection_pending(card, response_data)
 	var confirm_target := func(chosen_card: Card) -> void:
@@ -25631,6 +25643,8 @@ func _try_submit_authoritative_priority_response(card: Card) -> bool:
 		return false
 	if game_manager == null or game_manager.action_stack.is_empty() or card == null:
 		return false
+	if _is_networked_client:
+		return _try_submit_network_priority_response(card, _get_network_priority_response_option(card))
 	var top: CardAction = game_manager.action_stack.back()
 	if card is HexCard:
 		var hex := card as HexCard
@@ -25724,7 +25738,50 @@ func _on_priority_response_chosen(card: Card) -> void:
 	_begin_priority_prompt_command_context()
 	_hide_priority_prompt()
 	if not _try_submit_authoritative_priority_response(card):
+		_clear_priority_prompt_command_context()
 		_show_priority_response_submit_failure(card)
+		_restore_priority_prompt_from_authoritative_state()
+
+func _try_submit_network_priority_response(card: Card, response: Dictionary) -> bool:
+	var command := {"target_uid": ""}
+	match str(response.get("response_type", "")):
+		"hex":
+			command["type"] = "play_hex_response"
+			command["hex_uid"] = card.uid
+			command["target_is_attacker"] = bool(response.get("target_is_attacker", false))
+		"charm":
+			var from_hand := bool(response.get("from_hand", false))
+			if card is CompelledByTheSecretName:
+				_show_compelled_secret_name_prompt(card as CompelledByTheSecretName, true, from_hand)
+				return true
+			command["type"] = "play_charm_response"
+			command["charm_uid"] = card.uid
+			command["from_hand"] = from_hand
+		"spell":
+			if card is Metamorphosis:
+				_show_metamorphosis_subtype_prompt(card as Metamorphosis, null, true)
+				return true
+			command["type"] = "cast_spell"
+			command["spell_uid"] = card.uid
+		"god", "ability":
+			command["type"] = "play_priority_ability"
+			command["source_uid"] = card.uid
+		_:
+			return false
+	var target_uids: Array = response.get("target_uids", [])
+	if target_uids.is_empty():
+		return _submit_authoritative_priority_command(command)
+	var targets: Array = []
+	for target_uid in target_uids:
+		var target := game_manager.get_card_by_uid(str(target_uid))
+		if target != null:
+			targets.append(target)
+	if targets.is_empty():
+		return false
+	_begin_priority_response_target_selection(
+		card, targets, command, response, _should_reveal_charm_target_cards(card as CharmCard, targets)
+	)
+	return true
 
 func _get_retreat_opponent(ask_card: Askelladen, attacker: Card, defender: Card) -> Card:
 	return defender if ask_card == attacker else attacker
@@ -33301,6 +33358,8 @@ func _apply_priority_prompt_for_player(player_index: int, data: Dictionary) -> v
 		return
 	if _is_networked_client or network_manager != null:
 		_show_remote_priority_prompt(responses, msg)
+		if _is_networked_client:
+			update_ui()
 		return
 	_show_priority_seal(game_manager.players[player_index].player_name + " has priority", msg, has_responses)
 

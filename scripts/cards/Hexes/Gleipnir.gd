@@ -12,7 +12,7 @@ func _init() -> void:
 	is_legendary = true
 	level = 5
 	mana_cost = 0
-	speed = 4
+	speed = 6
 	culture = "Norse"
 	card_types = ["Hex", "Permanent", "Binding", "Legendary", "Targeting"]
 	ability_text = "Bind a face-up creature. It can't attack or intercept, and its abilities are negated. Gleipnir stays on the field as long as the bound creature does."
