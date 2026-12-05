@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	is_legendary = true
 	flavor_text = ""
-	ability_text = "Gain 10 followers. Summon a non-machine creature from your hand and [b]Silence[/b] it."
+	ability_text = "Gain 10 followers. Summon a non-machine creature from your hand and [b]Quell[/b] it."
 	artist = ""
 	art_path = "res://images/card_art/spells/BoofofLifeAIedit.png"
 

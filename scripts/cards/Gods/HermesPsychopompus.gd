@@ -3,7 +3,7 @@ class_name HermesPsychopompus
 
 const CALL_OF_THE_CROSSING := "Call of the Crossing"
 const WINGS_OF_THE_DEPARTED := "Wings of the Departed"
-const SUMMON_MANA_COST := 1
+const SUMMON_MANA_COST := 2
 const ART_PATH := "res://images/card_art/gods/hermes_psychopompus_alt_art.png"
 const ALT_ART_PATH := "res://images/card_art/gods/hermes_psychopompus.png"
 
@@ -53,7 +53,7 @@ func get_activation_failure_reason(game_manager: GameManager) -> String:
 	if _was_ability_used_this_turn(game_manager, CALL_OF_THE_CROSSING) \
 			and _was_ability_used_this_turn(game_manager, WINGS_OF_THE_DEPARTED):
 		return card_name + " has already used both abilities this turn."
-	return "Call of the Crossing needs a Ghost in your deck, 1 mana, enough cards in hand to discard, and an open lane. Wings of the Departed needs mana, a Ghost in your Graveyard, and a valid creature target."
+	return "Call of the Crossing needs a Ghost in your deck, %d mana, enough cards in hand to discard, and an open lane. Wings of the Departed needs mana, a Ghost in your Graveyard, and a valid creature target." % SUMMON_MANA_COST
 
 func get_summonable_ghosts() -> Array[Card]:
 	var ghosts: Array[Card] = []

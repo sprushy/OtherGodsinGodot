@@ -4003,6 +4003,8 @@ func card_destroyed_attack_target_since(card: Card, from_event_index: int = 0) -
 func _is_protected_from_enslavement(creature: Card) -> bool:
 	if creature == null:
 		return false
+	if creature.negates_external_effects():
+		return true
 	for player in players:
 		for god in player.god_zone.cards:
 			if god != null and god.has_method("prevents_enslave") and god.prevents_enslave(creature):

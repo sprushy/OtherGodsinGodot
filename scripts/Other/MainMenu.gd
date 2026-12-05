@@ -1893,7 +1893,7 @@ func _refresh_server_version_overlay_visibility() -> void:
 	_server_version_label.visible = (
 		menu_container != null
 		and menu_container.visible
-		and not _is_lobby_screen_active()
+		and not _is_tournament_screen_active()
 		and not game_visible
 		and not _is_deck_builder_open()
 	)

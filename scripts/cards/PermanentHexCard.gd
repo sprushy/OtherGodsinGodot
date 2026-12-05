@@ -27,6 +27,8 @@ func can_activate_on_target(game_manager: GameManager, target: Card) -> bool:
 		return false
 	if current_zone == null or not current_zone.is_board_zone():
 		return false
+	if target != null and target != self and target.negates_external_effects():
+		return false
 	if not can_attach_to_target(game_manager, target):
 		return false
 	var target_zone := target.current_zone
@@ -55,6 +57,10 @@ func on_impact(game_manager: GameManager) -> void:
 		return
 	var target := _pending_attach_target
 	_pending_attach_target = null
+	if target != null and target != self and target.negates_external_effects():
+		if current_zone != null:
+			card_owner.move_card(self, card_owner.graveyard_zone)
+		return
 	if not can_attach_to_target(game_manager, target):
 		if current_zone != null:
 			card_owner.move_card(self, card_owner.graveyard_zone)

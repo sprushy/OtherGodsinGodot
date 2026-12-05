@@ -6004,8 +6004,8 @@ func _check_bot_hermes_speed(failures: PackedStringArray) -> void:
 	for _step in range(8):
 		manager.advance_priority()
 	if ghost.current_zone not in player.frontline_zones or ghost.creature_mode != Card.CreatureMode.AGGRESSIVE \
-			or discard.current_zone != player.graveyard_zone or player.mana != 3:
-		failures.append("Call of the Crossing did not summon the bot's chosen Ghost for one hand discard and 1 mana")
+			or discard.current_zone != player.graveyard_zone or player.mana != 2:
+		failures.append("Call of the Crossing did not summon the bot's chosen Ghost for one hand discard and 2 mana")
 
 	attacker.speed = 2
 	opponent.followers = 15
@@ -6374,8 +6374,8 @@ func _check_bot_aspect_shift(failures: PackedStringArray) -> void:
 		failures.append("Bot did not follow through with Call of the Crossing after shifting")
 	for _step in range(8):
 		manager.advance_priority()
-	if ghost.current_zone not in player.frontline_zones or discard.current_zone != player.graveyard_zone or player.mana != 1:
-		failures.append("Shifting and discarding for the bot's Ghost did not resolve for the 4-mana unlock and 1-mana summon")
+	if ghost.current_zone not in player.frontline_zones or discard.current_zone != player.graveyard_zone or player.mana != 0:
+		failures.append("Shifting and discarding for the bot's Ghost did not resolve for the 4-mana unlock and 2-mana summon")
 
 	# Empty graveyard means the Hades aspect cannot outrun the prepared shield.
 	player.mana = 6
@@ -6481,7 +6481,7 @@ func _check_bot_call_of_the_crossing_safety(failures: PackedStringArray) -> void
 	elif not bot._plan_aspect_shift([], {}, danger, {}, player.mana).is_empty():
 		failures.append("Bot planned to shift and summon without leaving mana for Sap against Champion's Call")
 	player.mana += game.get_prepared_card_activation_mana_cost(player, sap)
-	# Already Psychopompus: the summon costs 1 mana and a hand discard, so it is
+	# Already Psychopompus: the summon costs 2 mana and a hand discard, so it is
 	# worth taking when that extra mana is available while keeping Sap's reserve.
 	var crossing := shift.make_hades_aspect() as HermesPsychopompus
 	var funded := bot._plan_call_of_the_crossing(crossing, bot._forecast_incoming_follower_loss(), [], {}, player.mana)
@@ -6575,7 +6575,7 @@ func _check_bot_call_of_the_crossing_holistic(failures: PackedStringArray) -> vo
 	var crossing := shift.make_hades_aspect() as HermesPsychopompus
 	player.mana = 5
 	if not bot._plan_call_of_the_crossing(crossing, 0, [], {}, 0).is_empty():
-		failures.append("Bot planned Call of the Crossing without the 1-mana summon cost")
+		failures.append("Bot planned Call of the Crossing without the 2-mana summon cost")
 	# Attacks already resolved and no Spirit/Mage to engage: Incorporeal Edimmu is
 	# a do-nothing body this turn, so the discard's opportunity cost decides the
 	# trade. Tossing an average playable body for it is poor.

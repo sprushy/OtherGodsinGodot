@@ -454,6 +454,7 @@ Cards explain their own rules text, and keyword hints appear in card detail view
 - Sleep: the Creature cannot take actions or intercept.
 - Paralyze: the Creature cannot move, switch stance, attack, or intercept.
 - Mute: suppresses abilities; muted Powers cannot be unlocked or activated.
+- Quell: all of that creature's abilities and effects are negated/suppressed (for example, Gleipnir, Tablet of Life, Minotaur Footsoldier's Stun, Book of Life, or Conjure Eidolon). Distinct from Mute, which is a temporary or permanent mute state.
 - Passive: always active while the card remains in play.
 - Impact: triggers when the card enters the field from your hand.
 - Universal Impact: also triggers when entering from other zones.

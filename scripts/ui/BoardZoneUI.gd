@@ -85,6 +85,9 @@ const MANA_ORB_TEXTURE := preload("res://images/ui/ManaOrb.png")
 const SWITCH_TO_AGGRESSIVE_SYMBOL_TEXTURE := preload("res://images/ui/SwitchToAggressiveSymbol.png")
 const SWITCH_TO_DEFENSIVE_SYMBOL_TEXTURE := preload("res://images/ui/SwitchToDefensiveSymbol.png")
 const PREPARED_MAGICAL_CARD_COVER_TEXTURE := preload("res://images/PreparedMagicalCardCoverDimRuntime.png")
+const BANISHMENT_CHAINS_TEXTURE := preload("res://images/ui/banishment_chains.png")
+const GLEIPNIR_BINDING_TEXTURE := preload("res://images/ui/gleipnir_binding.png")
+const SPELL_DEMOLITION_OVERLAY_TEXTURE := preload("res://images/ui/spell_demolition_overlay.png")
 const PREPARED_MAGICAL_CARD_COVER_HOVER_TEXTURE := preload("res://images/PreparedMagicalCardCoverHoverRuntime.png")
 const BOARD_ZONE_SLAB_TEXTURE_PATHS := [
 	"res://images/board/stone_zone_slab.png",
@@ -631,6 +634,12 @@ var _defense_overlay: Control = null
 var _raised_overlay: Control = null  # non-null for DEF or stealth - floats above the zone row
 var _prepared_magical_cover_art: TextureRect = null
 var _prepared_magical_cover_overlay: Control = null
+var _banishment_chains_alpha: float = 0.0
+var _banishment_chains_overlay: TextureRect = null
+var _gleipnir_binding_alpha: float = 0.0
+var _gleipnir_binding_overlay: TextureRect = null
+var _spell_demolition_alpha: float = 0.0
+var _spell_demolition_overlay: TextureRect = null
 var _prepared_magical_hover_tween: Tween = null
 var _visual_state_card: Card = null
 var _visual_state_refresh_queued: bool = false
@@ -6126,6 +6135,9 @@ func _refresh_display() -> void:
 			_add_followers_attack_result_label(god_overlay)
 
 	_add_move_indicator_overlay()
+	_apply_banishment_chains_overlay()
+	_apply_gleipnir_binding_overlay()
+	_apply_spell_demolition_overlay()
 
 func _add_creature_action_symbols(overlay: Control, card: Card, has_hover_stat_badge: bool = false) -> void:
 	if overlay == null or card == null or card.card_type != Card.CardType.CREATURE:
@@ -6450,6 +6462,75 @@ func _notification(what: int) -> void:
 				_schedule_hover_exit_refresh()
 			_schedule_hide()
 			_update_hover_polling()
+
+func set_banishment_chains_alpha(alpha: float) -> void:
+	_banishment_chains_alpha = clampf(alpha, 0.0, 1.0)
+	_apply_banishment_chains_overlay()
+
+func _apply_banishment_chains_overlay() -> void:
+	if _banishment_chains_overlay != null and is_instance_valid(_banishment_chains_overlay):
+		_banishment_chains_overlay.queue_free()
+		_banishment_chains_overlay = null
+	if _banishment_chains_alpha <= 0.001:
+		return
+	if not is_inside_tree():
+		return
+	var overlay := TextureRect.new()
+	overlay.texture = BANISHMENT_CHAINS_TEXTURE
+	overlay.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	overlay.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay.modulate = Color(1.0, 1.0, 1.0, _banishment_chains_alpha)
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.z_index = 100
+	add_child(overlay)
+	_banishment_chains_overlay = overlay
+
+func set_gleipnir_binding_alpha(alpha: float) -> void:
+	_gleipnir_binding_alpha = clampf(alpha, 0.0, 1.0)
+	_apply_gleipnir_binding_overlay()
+
+func _apply_gleipnir_binding_overlay() -> void:
+	if _gleipnir_binding_overlay != null and is_instance_valid(_gleipnir_binding_overlay):
+		_gleipnir_binding_overlay.queue_free()
+		_gleipnir_binding_overlay = null
+	if _gleipnir_binding_alpha <= 0.001:
+		return
+	if not is_inside_tree():
+		return
+	var overlay := TextureRect.new()
+	overlay.texture = GLEIPNIR_BINDING_TEXTURE
+	overlay.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	overlay.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay.modulate = Color(1.0, 1.0, 1.0, _gleipnir_binding_alpha)
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.z_index = 100
+	add_child(overlay)
+	_gleipnir_binding_overlay = overlay
+
+func set_spell_demolition_alpha(alpha: float) -> void:
+	_spell_demolition_alpha = clampf(alpha, 0.0, 1.0)
+	_apply_spell_demolition_overlay()
+
+func _apply_spell_demolition_overlay() -> void:
+	if _spell_demolition_overlay != null and is_instance_valid(_spell_demolition_overlay):
+		_spell_demolition_overlay.queue_free()
+		_spell_demolition_overlay = null
+	if _spell_demolition_alpha <= 0.001:
+		return
+	if not is_inside_tree():
+		return
+	var overlay := TextureRect.new()
+	overlay.texture = SPELL_DEMOLITION_OVERLAY_TEXTURE
+	overlay.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	overlay.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay.modulate = Color(1.0, 1.0, 1.0, _spell_demolition_alpha)
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.z_index = 100
+	add_child(overlay)
+	_spell_demolition_overlay = overlay
 
 func _set_prepared_magical_cover_hovered(is_hovered: bool) -> bool:
 	if _prepared_magical_cover_art == null or not is_instance_valid(_prepared_magical_cover_art):

@@ -39,6 +39,40 @@ func get_priority_targets(game_manager: GameManager, _action: CardAction) -> Arr
 					valid_targets.append(card)
 	return valid_targets
 
+func can_activate_prepared(game_manager: GameManager, player: Player) -> bool:
+	if game_manager == null or player == null:
+		return false
+	if player != game_manager.current_player:
+		return false
+	if card_owner != null and player != card_owner:
+		return false
+	if not is_prepared:
+		return false
+	if current_zone == null or not current_zone.is_board_zone():
+		return false
+	if not game_manager.action_stack.is_empty():
+		return false
+	if game_manager.prepared_hexes.get(self, game_manager.turn_number) >= game_manager.turn_number:
+		return false
+	if is_activation_locked(game_manager):
+		return false
+	if not game_manager.can_pay_prepared_card_activation_cost(self, player):
+		return false
+	return true
+
+func get_valid_targets(game_manager: GameManager) -> Array[Card]:
+	var valid_targets: Array[Card] = []
+	if game_manager == null:
+		return valid_targets
+	for player in game_manager.players:
+		if player == null:
+			continue
+		for zone in player.frontline_zones + player.reserve_zones:
+			for card in zone.cards:
+				if is_valid_target(game_manager, card):
+					valid_targets.append(card)
+	return valid_targets
+
 func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 	var target := action.target as Card
 	if not is_valid_target(game_manager, target):

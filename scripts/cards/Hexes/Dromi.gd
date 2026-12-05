@@ -44,6 +44,27 @@ func get_priority_targets(game_manager: GameManager, _action: CardAction) -> Arr
 				valid_targets.append(creature)
 	return valid_targets
 
+func can_activate_prepared(game_manager: GameManager, player: Player) -> bool:
+	if game_manager == null or player == null:
+		return false
+	if player != game_manager.current_player:
+		return false
+	if card_owner != null and player != card_owner:
+		return false
+	if not is_prepared:
+		return false
+	if current_zone == null or not current_zone.is_board_zone():
+		return false
+	if not game_manager.action_stack.is_empty():
+		return false
+	if game_manager.prepared_hexes.get(self, game_manager.turn_number) >= game_manager.turn_number:
+		return false
+	if is_activation_locked(game_manager):
+		return false
+	if not game_manager.can_pay_prepared_card_activation_cost(self, player):
+		return false
+	return true
+
 func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 	var target := action.target as Card
 	if not activate_on_target(game_manager, target):
@@ -76,7 +97,7 @@ func on_turn_start(game_manager: GameManager) -> void:
 	if not _is_target_still_bound():
 		_release_self(game_manager)
 		return
-	if game_manager != null and game_manager.is_immune_to_source(attached_target, self):
+	if game_manager != null and (game_manager.is_immune_to_source(attached_target, self) or attached_target.negates_external_effects()):
 		return
 	var controller := attached_target.get_controller()
 	if controller == null:
@@ -96,7 +117,7 @@ func get_projected_upkeep_follower_loss(
 ) -> int:
 	if game_manager == null or self in removed or attached_target == null or attached_target in removed \
 			or get_controller() != turn_player or attached_target.get_controller() != affected_player \
-			or not _is_target_still_bound() or game_manager.is_immune_to_source(attached_target, self):
+			or not _is_target_still_bound() or game_manager.is_immune_to_source(attached_target, self) or attached_target.negates_external_effects():
 		return 0
 	return FOLLOWER_LOSS
 

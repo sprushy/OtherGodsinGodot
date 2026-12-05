@@ -20,7 +20,7 @@ func _init() -> void:
 	flavor_text = ""
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH
-	ability_text = "Resurrect one of your Ancient creatures; its abilities are negated and it gains [b]Undead[/b]. If it is level 3 or higher, destroy it at turn's end."
+	ability_text = "Resurrect one of your Ancient creatures; it is [b]Quelled[/b] and gains [b]Undead[/b]. If it is level 3 or higher, destroy it at turn's end."
 
 func get_valid_targets(_game_manager: GameManager) -> Array[Card]:
 	var valid_targets: Array[Card] = []
@@ -73,7 +73,7 @@ func resolve(game_manager: GameManager, target = null) -> void:
 		return
 
 	_apply_tablet_of_life(creature, game_manager)
-	var feedback := "%s resurrects %s. Its abilities are negated and it gains Undead." % [
+	var feedback := "%s resurrects %s. It is Quelled and gains Undead." % [
 		card_name,
 		creature.get_target_log_display_name(game_manager.get_feedback_viewer())
 	]

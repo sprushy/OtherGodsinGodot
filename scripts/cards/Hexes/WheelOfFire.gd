@@ -47,6 +47,27 @@ func get_priority_targets(game_manager: GameManager, _action: CardAction) -> Arr
 				valid_targets.append(creature)
 	return valid_targets
 
+func can_activate_prepared(game_manager: GameManager, player: Player) -> bool:
+	if game_manager == null or player == null:
+		return false
+	if player != game_manager.current_player:
+		return false
+	if card_owner != null and player != card_owner:
+		return false
+	if not is_prepared:
+		return false
+	if current_zone == null or not current_zone.is_board_zone():
+		return false
+	if not game_manager.action_stack.is_empty():
+		return false
+	if game_manager.prepared_hexes.get(self, game_manager.turn_number) >= game_manager.turn_number:
+		return false
+	if is_activation_locked(game_manager):
+		return false
+	if not game_manager.can_pay_prepared_card_activation_cost(self, player):
+		return false
+	return true
+
 func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 	var target := action.target as Card
 	if not activate_on_target(game_manager, target):
@@ -84,6 +105,8 @@ func on_global_turn_start(game_manager: GameManager, starting_player: Player) ->
 		return
 	if not _is_binding_active():
 		_release_self(game_manager)
+		return
+	if attached_target != null and attached_target.negates_external_effects():
 		return
 	if not _is_active():
 		return
@@ -161,6 +184,8 @@ func get_creature_action_tax_amount(creature: Card, _game_manager: GameManager =
 	if creature == null or creature != attached_target:
 		return 0
 	if creature.current_zone == null or not creature.current_zone.is_board_zone():
+		return 0
+	if creature.negates_external_effects():
 		return 0
 	return ACTION_TAX_AMOUNT if _is_active() else 0
 

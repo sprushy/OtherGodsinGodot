@@ -15,7 +15,7 @@ func _init() -> void:
 	speed = 6
 	culture = "Norse"
 	card_types = ["Hex", "Permanent", "Binding", "Legendary", "Targeting"]
-	ability_text = "Bind a face-up creature. It can't attack or intercept, and its abilities are negated. Gleipnir stays on the field as long as the bound creature does."
+	ability_text = "Bind a face-up creature. It is [b]Paralyzed[/b] and [b]Quelled[/b]. Gleipnir stays on the field as long as the bound creature does."
 	art_path = ART_PATH
 	artist = "Lorinda Tomko"
 
@@ -44,6 +44,27 @@ func get_priority_targets(game_manager: GameManager, _action: CardAction) -> Arr
 				valid_targets.append(creature)
 	return valid_targets
 
+func can_activate_prepared(game_manager: GameManager, player: Player) -> bool:
+	if game_manager == null or player == null:
+		return false
+	if player != game_manager.current_player:
+		return false
+	if card_owner != null and player != card_owner:
+		return false
+	if not is_prepared:
+		return false
+	if current_zone == null or not current_zone.is_board_zone():
+		return false
+	if not game_manager.action_stack.is_empty():
+		return false
+	if game_manager.prepared_hexes.get(self, game_manager.turn_number) >= game_manager.turn_number:
+		return false
+	if is_activation_locked(game_manager):
+		return false
+	if not game_manager.can_pay_prepared_card_activation_cost(self, player):
+		return false
+	return true
+
 func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 	var target := action.target as Card
 	if not activate_on_target(game_manager, target):
@@ -62,7 +83,7 @@ func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 			)
 		else:
 			game_manager.note_player_feedback(
-				"%s binds %s. It cannot attack, intercept, or use abilities while Gleipnir remains attached."
+				"%s binds %s. It is Paralyzed and Quelled while Gleipnir remains attached."
 				% [card_name, target_name]
 			)
 
@@ -88,6 +109,7 @@ func on_removed(_game_manager: GameManager) -> void:
 		attached_target.remove_status_effects_from_source_card(self, ATTACK_LOCK_STATUS)
 		attached_target.remove_status_effects_from_source_card(self, INTERCEPT_LOCK_STATUS)
 		attached_target.remove_status_effects_from_source_card(self, Card.ABILITY_NEGATED_STATUS)
+		attached_target.remove_status_effects_from_source_card(self, Card.PARALYZED_STATUS)
 	attached_target = null
 	_pending_attach_target = null
 
@@ -122,6 +144,17 @@ func _apply_binding_to_target(target: Card) -> void:
 		card_owner,
 		{
 			"display_name": "Abilities negated (Gleipnir)",
+			"blocked_by_source_immunity": true,
+		}
+	)
+	target.remove_status_effects_from_source_card(self, Card.PARALYZED_STATUS)
+	target.add_status_effect(
+		Card.PARALYZED_STATUS,
+		STATUS_SOURCE,
+		self,
+		card_owner,
+		{
+			"display_name": "Paralyzed (Gleipnir)",
 			"blocked_by_source_immunity": true,
 		}
 	)

@@ -1160,6 +1160,11 @@ func add_buff(
 	effect_type: String = "buff",
 	extra_metadata: Dictionary = {}
 ) -> void:
+	# Universal Exorcism-style negation: externally sourced buffs are suppressed
+	# while this creature negates external effects. The creature's own effects
+	# (source_card == self) and Exorcism's own marker are exempt.
+	if source_card != null and source_card != self and negates_external_effects():
+		return
 	var buff := {
 		"source": source,
 		"str": str_bonus,
@@ -1183,6 +1188,13 @@ func add_status_effect(
 ) -> void:
 	# Sleep-immune creatures (e.g. Incorporeal) are immune to Sleep.
 	if status_name == "sleep" and is_immune_to_sleep():
+		return
+	# Universal Exorcism-style negation: externally sourced statuses are
+	# suppressed while this creature negates external effects. The creature's
+	# own effects and Exorcism's own marker are exempt.
+	if status_name != EXTERNAL_EFFECT_NEGATION_STATUS \
+			and source_card != null and source_card != self \
+			and negates_external_effects():
 		return
 	var status := {
 		"name": status_name,

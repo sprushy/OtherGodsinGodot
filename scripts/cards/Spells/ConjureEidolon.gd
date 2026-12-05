@@ -11,7 +11,7 @@ func _init() -> void:
 	targets = true
 	artist = "User provided"
 	art_path = "res://images/card_art/spells/conjure_eidolon.png"
-	ability_text = "Summon a token copy of a creature. [b]Silence[/b] it and add [b]Spirit[/b] to its types. Destroy it after it participates in combat."
+	ability_text = "Summon a token copy of a creature. [b]Quell[/b] it and add [b]Spirit[/b] to its types. Destroy it after it participates in combat."
 
 func get_valid_targets(game_manager: GameManager) -> Array[Card]:
 	var valid_targets: Array[Card] = []

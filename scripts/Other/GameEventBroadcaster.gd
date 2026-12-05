@@ -724,6 +724,8 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 				null,
 				viewer
 			)
+		"shroud_reposition":
+			return "Shroud reposition"
 		"activate_card_ability":
 			return _label_for_stack_move(
 				game_manager.get_card_by_uid(move.get("source_uid", "")),

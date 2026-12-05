@@ -124,7 +124,7 @@ func _activate_target_impact(game_manager: GameManager, target: Card, source_nam
 			target.get_target_log_display_name(game_manager.get_feedback_viewer())
 		]
 	if target.abilities_suppressed():
-		return "%s could not activate %s's impact because its abilities are negated." % [
+		return "%s could not activate %s's impact because it is Quelled." % [
 			card_name,
 			target.get_target_log_display_name(game_manager.get_feedback_viewer())
 		]

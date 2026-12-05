@@ -11,7 +11,7 @@ func _init() -> void:
 	speed = 4
 	culture = "Ancient"
 	card_types = ["Cloak", "Stealth"]
-	ability_text = "Change all creatures to stealth stance and exhaust their minor actions."
+	ability_text = "Change all creatures to stealth stance and exhaust their minor actions. If a side has multiple creatures in Stealth afterward, that player may swap their positions; if a side has only one Stealth creature that was face-up, it is revealed."
 	flavor_text = ""
 	artist = ""
 	art_path = "res://images/card_art/hexes/ShroudoftheAncientsArt.jpg"
@@ -49,6 +49,8 @@ func on_activate_action(game_manager: GameManager, _action: CardAction) -> void:
 
 	var affected_count := 0
 	var immune_count := 0
+	var previously_face_up: Dictionary = {}
+	var affected_creatures: Array[Card] = []
 	for player in game_manager.players:
 		if player == null:
 			continue
@@ -56,11 +58,35 @@ func on_activate_action(game_manager: GameManager, _action: CardAction) -> void:
 			for creature in zone.cards:
 				if not _is_valid_creature(creature):
 					continue
+				previously_face_up[creature] = (not creature.is_stealth and not creature.is_face_down)
 				if game_manager.is_immune_to_source(creature, self):
 					immune_count += 1
 					continue
 				_apply_stealth_stance(creature)
 				affected_count += 1
+				affected_creatures.append(creature)
+
+	# Reveal a side's lone Stealth creature when it was previously face-up and
+	# no other Stealth creature exists on that side to create ambiguity.
+	for player in game_manager.players:
+		if player == null:
+			continue
+		var stealth_creatures: Array[Card] = []
+		for zone in player.frontline_zones + player.reserve_zones:
+			for creature in zone.cards:
+				if _is_valid_creature(creature) and creature.is_stealth:
+					stealth_creatures.append(creature)
+		if stealth_creatures.size() != 1:
+			continue
+		var lone: Card = stealth_creatures[0]
+		if not affected_creatures.has(lone):
+			continue
+		if not bool(previously_face_up.get(lone, false)):
+			continue
+		lone.remove_status_effects_by_name("publicly_revealed")
+		lone.add_status_effect("publicly_revealed", card_name, self, player, {"remove_when_leaves_board": true})
+		if game_manager.has_method("notify_card_revealed_by_effect"):
+			game_manager.notify_card_revealed_by_effect(lone, self)
 
 	if affected_count <= 0:
 		var no_effect_feedback := "%s settled over the field, but no creatures were changed to stealth stance." % card_name

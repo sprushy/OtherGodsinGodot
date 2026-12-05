@@ -5907,10 +5907,13 @@ func _process_command_impl(command: Dictionary) -> bool:
 			if not game_manager.activate_prepared_card(hex, acting_player):
 				move_failed.emit(_get_move_cost_payment_failure_reason(hex, true, acting_player))
 				return false
+			var target_uid: String = str(command.get("target_uid", "")).strip_edges()
 			var hex_action := CardAction.new()
 			hex_action.type = CardAction.Type.ABILITY
 			hex_action.source_player = hex.card_owner
 			hex_action.card = hex
+			if target_uid != "":
+				hex_action.target = game_manager.get_card_by_uid(target_uid)
 			hex_action.resolution_text = hex.card_name + " resolved."
 			game_manager.push_to_stack(hex_action)
 			_advance_authoritative_priority()
@@ -7615,6 +7618,41 @@ func _process_command_impl(command: Dictionary) -> bool:
 			_advance_authoritative_priority()
 			move_validated.emit(command)
 			return true
+		"shroud_reposition":
+			var sr_player := acting_player
+			if sr_player == null:
+				move_failed.emit("shroud_reposition: no acting player")
+				return false
+			var stealth_count := 0
+			for zone in sr_player.frontline_zones + sr_player.reserve_zones:
+				for c in zone.cards:
+					if c is Card and (c as Card).card_type == Card.CardType.CREATURE and (c as Card).is_stealth:
+						stealth_count += 1
+			if stealth_count <= 1:
+				move_failed.emit("shroud_reposition: need multiple stealth creatures")
+				return false
+			var sr_dc := DivineCaprice.new()
+			sr_dc.card_owner = sr_player
+			var raw_sr_plan: Array = command.get("plan", [])
+			var sr_plan: Array = []
+			for step in raw_sr_plan:
+				var src_zone := resolve_zone(step.get("source_zone", {}))
+				var tgt_zone := resolve_zone(step.get("target_zone", {}))
+				if src_zone != null and tgt_zone != null and sr_dc.can_reposition_between(src_zone, tgt_zone):
+					sr_plan.append({"source_zone": src_zone, "target_zone": tgt_zone})
+			if sr_plan.is_empty():
+				move_failed.emit("shroud_reposition: plan is empty or all zones invalid")
+				return false
+			_queue_authoritative_magical_action(
+				CardAction.Type.ABILITY,
+				sr_dc,
+				sr_plan,
+				func() -> void:
+					sr_dc.apply_reposition_plan(sr_plan)
+			)
+			_advance_authoritative_priority()
+			move_validated.emit(command)
+			return true
 		"compelled_attack_choice":
 			var ca_attacker_uid := str(command.get("attacker_uid", "")).strip_edges()
 			var ca_attacker := game_manager.get_card_by_uid(ca_attacker_uid) if ca_attacker_uid != "" else null
@@ -8116,9 +8154,8 @@ func _split_retreat_targets(ask_card: Askelladen, retreat_targets: Array[Card]) 
 		if retreat_target.current_zone == null or not retreat_target.current_zone.is_board_zone():
 			# Already left the board since retreat was chosen; leave it where it is.
 			continue
-		if retreat_target != ask_card and retreat_target.negates_external_effects():
-			negated.append(retreat_target)
-			continue
+		# Tactical Retreat is a one-shot effect, not an ongoing effect or status,
+		# so Exorcism-style negation does not block it.
 		shelved.append(retreat_target)
 	return {"shelved": shelved, "negated": negated}
 

@@ -512,10 +512,13 @@ static func removal_score(bot, source: Card, target: Card, action: CardAction = 
 	# A Siren's Song-style steal only lends the body: destroying a creature we
 	# own while the opponent borrows it sends OUR card to the graveyard instead
 	# of taking it back at end of turn. Price that destruction as a loss and
-	# keep only the avoided-combat credit. Enslavement is a permanent flip, so
-	# an enslaved body stays a normal removal target.
+	# keep only the avoided-combat credit. Permanent control (enslavement, The
+	# Changeling Exchange, Loving Presence) is a real flip, so only an actual
+	# temporary borrow is priced as an owner loss; everything else is a normal
+	# removal target priced by its controller.
 	if destruction and target.card_owner == bot.bot_player \
-			and target.get_controller() != target.card_owner and not target.is_enslaved():
+			and target.get_controller() != target.card_owner \
+			and bot.game_manager != null and bot.game_manager.is_temporarily_controlled(target):
 		return -value(bot, target) + bot._combat_response_removal_gain(action, [target])
 	var score := value(bot, target)
 	score -= _debilitation_discount(bot, target)
@@ -552,6 +555,21 @@ static func _debilitation_discount(bot, target: Card) -> int:
 	weight += 0.75 * float(other_effects.get("destroy_at_turn_end", 0.0))
 	weight += 0.6 * float(other_effects.get("freyja_active_open_sessrumnir", 0.0))
 	weight += 0.1 * float(other_effects.get("tonal_extraction_no_shift", 0.0))
+	# Active binding hexes (Wheel of Fire, Dromi, Gleipnir) partially spend
+	# the target, so a follow-up debuff on the same creature is worth less.
+	if bot.game_manager != null:
+		for field_card in bot.game_manager.get_field_cards(bot.bot_player) + bot.game_manager.get_field_cards(bot.opponent):
+			if not visible(bot, field_card):
+				continue
+			if not (field_card is WheelOfFire or field_card is Dromi or field_card is Gleipnir):
+				continue
+			if field_card.get("attached_target") != target:
+				continue
+			var binding_zone: Zone = field_card.current_zone
+			if binding_zone == null or not binding_zone.is_board_zone() or field_card.is_face_down:
+				continue
+			weight = minf(0.85, weight + 0.5)
+			break
 	# Strength and resilience penalties are already in value(); only speed
 	# needs a separate adjustment.
 	var speed_loss := maxi(0, target.speed - target.get_effective_speed()) * 150
@@ -905,6 +923,19 @@ static func stat_gain(bot, card: Card, target: Card, action: CardAction = null, 
 	var combat := combat_gain(bot, target, strength, resilience, action, speed, future_turns, level)
 	if lasting and action == null and not current_turn_only:
 		combat = maxi(combat, lasting_stat_gain(bot, target, strength, resilience, speed, level))
+	# A follow-up debuff on a hard-disabled enemy is rarely worth much: the
+	# target already cannot act, so further stat changes seldom change an
+	# outcome. Price it as a small fraction of its nominal combat gain.
+	if target.get_controller() == bot.opponent:
+		var hard_disabled := target.is_paralyzed() or target.is_sleeping
+		if not hard_disabled:
+			for status in target._get_effective_statuses():
+				var status_name := str(status.get("name", ""))
+				if status_name in ["cannot_attack", "cannot_intercept"]:
+					hard_disabled = true
+					break
+		if hard_disabled:
+			combat = int(round(float(combat) * 0.25))
 	return combat
 
 static func lasting_stat_gain(bot, target: Card, strength: int, resilience: int, speed: int, level_delta: int = 0, removed: Card = null) -> int:

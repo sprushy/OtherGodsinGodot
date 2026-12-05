@@ -1280,10 +1280,16 @@ func _execute_best_main_phase_line(
 			line["line_score"] += mini(ECON_MANA_VALUE, int(action.get("summon_attack_gain", 0)))
 			if action["command"].get("type") == "request_attack":
 				line["line_score"] -= baseline
+			# Move-order preferences: do not expose a new board card before a
+			# setup/removal line when the outcomes are close, and draw before
+			# spending when the bot already intends to draw. These are ordering
+			# hints only; lethal and clearly superior lines still win.
+			line["info_exposure"] = _action_info_exposure(line.get("command", {}))
+			line["draws_card"] = _action_draws_card(line.get("command", {}))
 			candidates.append(line)
 	for attack: Dictionary in attacks:
 		if not attack.is_empty():
-			candidates.append(attack.merged({"line_score": attack["score"]}))
+			candidates.append(attack.merged({"line_score": attack["score"], "info_exposure": 0, "draws_card": false}))
 	candidates.sort_custom(_main_phase_line_precedes)
 	_compare_main_phase_continuations(candidates, baseline, danger, mana_budget)
 	candidates.sort_custom(_main_phase_line_precedes)
@@ -1315,6 +1321,16 @@ func _main_phase_line_precedes(a: Dictionary, b: Dictionary) -> bool:
 	var score_b := int(b["line_score"])
 	if score_a <= 0 or score_b <= 0:
 		return score_a > score_b
+	# Draw before spending: if the bot already intends to draw, doing it first
+	# can change the following play. Keep this as a bounded preference rather
+	# than an absolute override.
+	var draws_a := bool(a.get("draws_card", false))
+	var draws_b := bool(b.get("draws_card", false))
+	if draws_a != draws_b:
+		if draws_a and score_a > 0 and score_a + ECON_MANA_VALUE * 2 >= score_b:
+			return true
+		if draws_b and score_b > 0 and score_b + ECON_MANA_VALUE * 2 >= score_a:
+			return false
 	# Estimates within half a mana are noisy. Prefer the more productive
 	# combat continuation when two outcomes have comparable total value.
 	var range_a := roundi(float(score_a) / ECON_MANA_VALUE)
@@ -1323,7 +1339,43 @@ func _main_phase_line_precedes(a: Dictionary, b: Dictionary) -> bool:
 		return range_a > range_b
 	var combat_a := int(a.get("combat_score", a.get("attack_line", {}).get("score", 0)))
 	var combat_b := int(b.get("combat_score", b.get("attack_line", {}).get("score", 0)))
+	# Tie-break close combat outcomes toward revealing less to the opponent:
+	# prefer setup/removal/spells over deploying a new board card.
+	if abs(combat_a - combat_b) <= ECON_MANA_VALUE / 2:
+		var info_a := int(a.get("info_exposure", 0))
+		var info_b := int(b.get("info_exposure", 0))
+		if info_a != info_b:
+			return info_a < info_b
 	return combat_a > combat_b if combat_a != combat_b else score_a > score_b
+
+func _action_info_exposure(command: Dictionary) -> int:
+	var command_type := str(command.get("type", ""))
+	if command_type in ["play_creature", "play_card"]:
+		return 2
+	if command_type in ["cast_spell", "cast_charm"]:
+		return 1
+	return 0
+
+
+func _action_draws_card(command: Dictionary) -> bool:
+	var command_type := str(command.get("type", ""))
+	if command_type == "activate_power":
+		var power := game_manager.get_card_by_uid(str(command.get("power_uid", "")))
+		if power == null:
+			return false
+		if power is AcceleratedFate:
+			return true
+		return str(power.ability_text).to_lower().contains("draw a card") \
+			or str(power.ability_text).to_lower().contains("draw a card")
+	if command_type in ["cast_spell", "cast_charm"]:
+		var uid_key := "spell_uid" if command_type == "cast_spell" else "charm_uid"
+		var card := game_manager.get_card_by_uid(str(command.get(uid_key, "")))
+		return card != null and str(card.ability_text).to_lower().contains("draw")
+	if command_type == "play_creature":
+		var card := game_manager.get_card_by_uid(str(command.get("card_uid", "")))
+		return card != null and str(card.ability_text).to_lower().contains("draw")
+	return false
+
 
 func _new_turn_projection_bot(game: GameManager, rules: MatchManager, seat: int) -> ThorPracticeBot:
 	var bot := ThorPracticeBot.new()
@@ -7116,7 +7168,8 @@ func _single_creature_removal_discount(source: Card, removed: Array) -> int:
 			or target.card_type != Card.CardType.CREATURE:
 		return 0
 	var hold_value := SINGLE_TARGET_REMOVAL_HOLD_VALUE
-	if target.card_owner == bot_player and not target.is_enslaved():
+	if target.card_owner == bot_player \
+			and game_manager != null and game_manager.is_temporarily_controlled(target):
 		return hold_value
 	var this_turn := game_manager.current_player == bot_player
 	if game_manager.attack_restrictions.has(bot_player) or (this_turn and game_manager.turn_number <= 1):
@@ -12089,11 +12142,29 @@ func _estimate_reveal_trigger_value(card: Card) -> int:
 		return CardStrategy.mana_gain_value(self, _pictish_beast_mana(card, []))
 	if card is Lailoken:
 		# Magic Drain only targets prepared magical cards, whose covers are
-		# public, but their real value is hidden. Price the trigger at the
-		# generic card value whenever any opposing target exists.
+		# public, but their real value is hidden. Price an opposing target at the
+		# generic card value. Destroying one of the bot's own prepared cards is
+		# a real cost, so price that as the loss of the cheapest legal own
+		# target, plus the persistent +5 Str the drain grants.
+		var has_enemy_target := false
+		var cheapest_own_target_value := 0
+		var has_own_target := false
 		for lailoken_target in card.get_valid_targets(game_manager):
-			if lailoken_target != null and lailoken_target.get_controller() == opponent:
-				return CardStrategy.CARD_VALUE
+			if lailoken_target == null:
+				continue
+			if lailoken_target.get_controller() == opponent:
+				has_enemy_target = true
+			elif lailoken_target.get_controller() == bot_player:
+				var target_value := CardStrategy.value(self, lailoken_target)
+				if not has_own_target or target_value < cheapest_own_target_value:
+					cheapest_own_target_value = target_value
+					has_own_target = true
+		var strength_gain := CardStrategy._strength_reach_points(card.get_effective_strength() + Lailoken.MAGIC_DRAIN_STR_BONUS) \
+			- CardStrategy._strength_reach_points(card.get_effective_strength())
+		if has_enemy_target:
+			return CardStrategy.CARD_VALUE + strength_gain
+		if has_own_target:
+			return strength_gain - cheapest_own_target_value
 		return 0
 	if card is MasmassuPriest or card is Grindylow:
 		var target := _choose_combat_reveal_removal(card, _get_reveal_removal_targets(card))
@@ -12846,15 +12917,20 @@ func _add_destroyed_card_to_economy(result: Dictionary, card: Card, value_overri
 	elif loss_owner == opponent:
 		result["opponent_cards_lost"] = int(result.get("opponent_cards_lost", 0)) + value
 
-# The player that really loses when this card leaves play. Control effects
-# (Siren's Song steals, enslavement) move the body between boards, but
-# destruction still empties the owner's board for good, so a temporarily
-# borrowed creature dying is the owner's loss, never the borrower's.
+# The player that really loses when this card leaves play. Temporary control
+# effects (Siren's Song steals) move the body between boards, but destruction
+# still empties the owner's board for good, so a temporarily borrowed creature
+# dying is the owner's loss, never the borrower's. Permanent control effects
+# (enslavement, The Changeling Exchange, Loving Presence) flip the body for
+# good, so its destruction is the controller's loss instead, exactly as for
+# any non-stolen creature that controller owns.
 func _get_card_loss_owner(card: Card) -> Player:
 	if card == null:
 		return null
 	if card.get_controller() != card.card_owner:
-		return card.card_owner
+		if game_manager != null and game_manager.is_temporarily_controlled(card):
+			return card.card_owner
+		return card.get_controller()
 	return card.get_controller()
 
 func _add_follower_loss_to_economy(result: Dictionary, player: Player, amount: int, source: Card = null) -> void:

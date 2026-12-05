@@ -260,7 +260,7 @@ func load_featured_card_test_scenario() -> void:
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen]
+	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new()]
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
@@ -272,6 +272,8 @@ func load_featured_card_test_scenario() -> void:
 				load_gala_tura_test_scenario()
 			elif chosen == askelladen:
 				load_card_selection_test_scenario(true)
+			elif chosen is Banishment:
+				load_banishment_chains_test_scenario()
 			else:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		Callable(), "", "", true, false
@@ -629,7 +631,7 @@ func load_hermes_dodge_test_scenario() -> void:
 	action_label.text = (
 		"Choose an upkeep option, then cast Metamorphosis and search for Knight or Raven. "
 		+ "Reveal a reserve creature to see it gain the chosen typing. Cast Occult Singularity to remove the Aura. "
-		+ "Aspect Shift is locked in P1's first power slot: unlock for 4 to become Hermes Psychopompos, then use Call of the Crossing on a Ghost/Spirit in deck by spending 1 mana and discarding half its Level (min 1), or Wings of the Departed with the Ghost/Spirit cards in your grave. Return to Form shifts back for 4. "
+		+ "Aspect Shift is locked in P1's first power slot: unlock for 4 to become Hermes Psychopompos, then use Call of the Crossing on a Ghost/Spirit in deck by spending 2 mana and discarding half its Level (min 1), or Wings of the Departed with the Ghost/Spirit cards in your grave. Return to Form shifts back for 4. "
 		+ "You can also use Hermes's Deceptive Speed to test Dodge against Gullinbursti. "
 		+ "On P1's next turn, attack P2's Followers with Enkidu to test Guardian. Then attack with Asaruludu to test Smite against Asaruludu himself."
 	)
@@ -968,6 +970,50 @@ func load_void_whorl_test_scenario() -> void:
 		+ "Pass priority to resolve it: the purple whorl should appear at the creature's former position and in its owner's Abyss gate. "
 		+ "Both players have three BitMeseri and 20 starting mana for repeated tests. "
 		+ "P1 also has unlocked Walk of the Sage: pay 2 mana to void Nimue or Lailoken from the deck and check the deck-position whorl."
+	)
+	update_ui()
+
+func load_banishment_chains_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+
+	# P1 prepares a Mead of Poetry so it can be activated to create a stack target.
+	_place_test_prepared_card(player1, player1.reserve_zones[1], MeadOfPoetry.new())
+
+	# P2 prepares Banishment so it can respond to P1's Mead activation.
+	_place_test_prepared_card(player2, player2.reserve_zones[1], Banishment.new())
+
+	_add_test_hand_card(player1, MeadOfPoetry.new())
+	_add_test_hand_card(player2, Banishment.new())
+
+	player1.spend_mana(player1.mana)
+	player1.gain_mana(8)
+	player2.spend_mana(player2.mana)
+	player2.gain_mana(8)
+	player1.followers = 100
+	player2.followers = 100
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+	player1.has_summoned_this_turn = false
+	player2.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	player1.is_turn_player = true
+	player2.is_turn_player = false
+	selected_card = null
+	selected_attacker = null
+	selected_interceptor = null
+	_test_turn_owner = player1
+	_test_turn_opponent = player2
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = (
+		"Banishment Chains Test. Choose Mana for upkeep, then activate P1's prepared Mead of Poetry. "
+		+ "P2's prepared Banishment should show purple chains on the Mead while aiming, solid on commit, and void with it."
 	)
 	update_ui()
 

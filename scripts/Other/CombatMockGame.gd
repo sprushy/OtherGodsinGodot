@@ -65,6 +65,7 @@ const CardDrawAnimationScript = preload("res://scripts/ui/CardDrawAnimation.gd")
 const CardShelveAnimationScript = preload("res://scripts/ui/CardShelveAnimation.gd")
 const CardGraveAnimationScript = preload("res://scripts/ui/CardGraveAnimation.gd")
 const CardVoidEffectScript = preload("res://scripts/ui/CardVoidEffect.gd")
+const SPELL_DEMOLITION_OVERLAY_TEXTURE = preload("res://images/ui/spell_demolition_overlay.png")
 const MeteorStormEffectScript = preload("res://scripts/ui/MeteorStormEffect.gd")
 const DivineLightningEffectScript = preload("res://scripts/ui/DivineLightningEffect.gd")
 const SnowballThrowEffectScript = preload("res://scripts/ui/SnowballThrowEffect.gd")
@@ -336,6 +337,15 @@ var _pending_priority_prompt_command_signature: Dictionary = {}
 var _handled_priority_prompt_keys: Dictionary = {}
 var _pending_priority_response_submission: Dictionary = {}
 var _pending_priority_response_target_selection: Dictionary = {}
+var _banishment_chains_zone_ui: BoardZoneUI = null
+var _banishment_chains_target_uid: String = ""
+var _banishment_chains_alpha: float = 0.0
+var _banishment_chains_committed: bool = false
+var _spell_demolition_zone_ui: BoardZoneUI = null
+var _spell_demolition_target_uid: String = ""
+var _spell_demolition_alpha: float = 0.0
+var _spell_demolition_committed: bool = false
+var _gleipnir_chains_zones: Array[BoardZoneUI] = []
 var _pending_priority_auto_pass_signature: Dictionary = {}
 var _pending_turn_action_after_opponent_priority: Callable = Callable()
 var _pending_turn_action_after_opponent_priority_description: String = ""
@@ -648,6 +658,12 @@ var _pending_divine_caprice_power: DivineCaprice = null
 var _pending_divine_caprice_selected_zone: Zone = null
 var _pending_divine_caprice_plan: Array[Dictionary] = []
 var _pending_divine_caprice_virtual_slots: Dictionary = {}
+var _pending_shroud_reposition: bool = false
+var _pending_shroud_reposition_power: DivineCaprice = null
+var _pending_shroud_reposition_selected_zone: Zone = null
+var _pending_shroud_reposition_plan: Array[Dictionary] = []
+var _pending_shroud_reposition_virtual_slots: Dictionary = {}
+var _shroud_reposition_panel: Control = null
 var _stack_resolution_paused: bool = false
 var _pending_post_execute_source_player: Player = null
 var _priority_recovery_check_scheduled: bool = false
@@ -7775,6 +7791,9 @@ func _do_update_ui(expected_generation: int = -1) -> void:
 	_sync_board_drag_followers_highlight()
 	_refresh_visible_mana_globes()
 	_refresh_zone_info_icons()
+	_sync_banishment_chains()
+	_sync_spell_demolition_chains()
+	_sync_gleipnir_chains()
 	_sync_network_turn_controls()
 	_sync_stack_zone_previews()
 	_sync_visual_stack_overlay()
@@ -8847,6 +8866,141 @@ func _is_card_usable_for_priority(card: Card) -> bool:
 		return _is_priority_prompt_visible() and not game_manager.action_stack.is_empty() \
 			and not _get_network_priority_response_option(card).is_empty()
 	return game_manager.can_card_respond_to_priority(card, game_manager.priority_player)
+
+func _sync_banishment_chains() -> void:
+	if game_manager == null or _game_finished:
+		_banishment_chains_committed = false
+		_update_banishment_chains_visual("", 0.0)
+		return
+	if game_manager.action_stack.is_empty():
+		_banishment_chains_committed = false
+		_update_banishment_chains_visual("", 0.0)
+		return
+	var top: CardAction = game_manager.action_stack.back()
+	var target_card: Card = top.card
+	if _banishment_chains_committed:
+		var committed_target: Card = game_manager.get_card_by_uid(_banishment_chains_target_uid) if _banishment_chains_target_uid != "" else null
+		if committed_target == null or committed_target.current_zone == null or committed_target.current_zone.zone_type == Zone.ZoneType.ABYSS:
+			_banishment_chains_committed = false
+			_update_banishment_chains_visual("", 0.0)
+		else:
+			_update_banishment_chains_visual(committed_target.uid, 1.0)
+		return
+	if target_card == null:
+		_update_banishment_chains_visual("", 0.0)
+		return
+	var has_banishment_response := false
+	if game_manager.priority_player != null:
+		var responses: Array = game_manager.get_priority_responses(game_manager.priority_player)
+		for response_card in responses:
+			if response_card is Banishment:
+				has_banishment_response = true
+				break
+	if has_banishment_response:
+		_update_banishment_chains_visual(target_card.uid, 0.5)
+	else:
+		_update_banishment_chains_visual("", 0.0)
+
+func _sync_spell_demolition_chains() -> void:
+	if game_manager == null or _game_finished:
+		_spell_demolition_committed = false
+		_update_spell_demolition_chains_visual("", 0.0)
+		return
+	if game_manager.action_stack.is_empty():
+		_spell_demolition_committed = false
+		_update_spell_demolition_chains_visual("", 0.0)
+		return
+	var top: CardAction = game_manager.action_stack.back()
+	var target_card: Card = top.card
+	if _spell_demolition_committed:
+		var committed_target: Card = game_manager.get_card_by_uid(_spell_demolition_target_uid) if _spell_demolition_target_uid != "" else null
+		if committed_target == null or committed_target.current_zone == null \
+				or committed_target.current_zone.zone_type == Zone.ZoneType.GRAVEYARD \
+				or committed_target.current_zone.zone_type == Zone.ZoneType.ABYSS:
+			_spell_demolition_committed = false
+			_update_spell_demolition_chains_visual("", 0.0)
+		else:
+			_update_spell_demolition_chains_visual(committed_target.uid, 1.0)
+		return
+	if target_card == null:
+		_update_spell_demolition_chains_visual("", 0.0)
+		return
+	var has_spell_demolition_response := false
+	if game_manager.priority_player != null:
+		var responses: Array = game_manager.get_priority_responses(game_manager.priority_player)
+		for response_card in responses:
+			if response_card is SpellDemolition:
+				has_spell_demolition_response = true
+				break
+	if has_spell_demolition_response:
+		_update_spell_demolition_chains_visual(target_card.uid, 0.5)
+	else:
+		_update_spell_demolition_chains_visual("", 0.0)
+
+func _update_spell_demolition_chains_visual(target_uid: String, alpha: float) -> void:
+	if _spell_demolition_zone_ui != null and is_instance_valid(_spell_demolition_zone_ui):
+		_spell_demolition_zone_ui.set_spell_demolition_alpha(0.0)
+	_spell_demolition_zone_ui = null
+	_spell_demolition_target_uid = target_uid
+	_spell_demolition_alpha = alpha
+	if target_uid == "" or alpha <= 0.0:
+		return
+	var target_card: Card = game_manager.get_card_by_uid(target_uid) if game_manager != null else null
+	if target_card == null or target_card.current_zone == null:
+		return
+	var zone_ui := _get_zone_ui_for_zone(target_card.current_zone)
+	if zone_ui is BoardZoneUI:
+		_spell_demolition_zone_ui = zone_ui
+		zone_ui.set_spell_demolition_alpha(alpha)
+
+func _sync_gleipnir_chains() -> void:
+	for zone_ui in _gleipnir_chains_zones:
+		if zone_ui != null and is_instance_valid(zone_ui):
+			zone_ui.set_gleipnir_binding_alpha(0.0)
+	_gleipnir_chains_zones.clear()
+	if game_manager == null or _game_finished:
+		return
+	# Targeting mode: half-faded on valid targets.
+	if _has_pending_click_selection() and _pending_click_selection_source is Gleipnir:
+		var gleipnir := _pending_click_selection_source as Gleipnir
+		var targets: Array[Card] = gleipnir.get_valid_targets(game_manager)
+		for target in targets:
+			if target == null or target.current_zone == null:
+				continue
+			var zone_ui := _get_zone_ui_for_zone(target.current_zone)
+			if zone_ui is BoardZoneUI:
+				zone_ui.set_gleipnir_binding_alpha(0.5)
+				_gleipnir_chains_zones.append(zone_ui)
+	# Attached bindings: full opacity on bound creatures.
+	for player in game_manager.players:
+		for zone in player.frontline_zones + player.reserve_zones:
+			for card in zone.cards:
+				if card is Gleipnir:
+					var g := card as Gleipnir
+					if g.attached_target != null and is_instance_valid(g.attached_target):
+						var target := g.attached_target
+						if target.current_zone == null:
+							continue
+						var zone_ui := _get_zone_ui_for_zone(target.current_zone)
+						if zone_ui is BoardZoneUI:
+							zone_ui.set_gleipnir_binding_alpha(1.0)
+							_gleipnir_chains_zones.append(zone_ui)
+
+func _update_banishment_chains_visual(target_uid: String, alpha: float) -> void:
+	if _banishment_chains_zone_ui != null and is_instance_valid(_banishment_chains_zone_ui):
+		_banishment_chains_zone_ui.set_banishment_chains_alpha(0.0)
+	_banishment_chains_zone_ui = null
+	_banishment_chains_target_uid = target_uid
+	_banishment_chains_alpha = alpha
+	if target_uid == "" or alpha <= 0.0:
+		return
+	var target_card: Card = game_manager.get_card_by_uid(target_uid) if game_manager != null else null
+	if target_card == null or target_card.current_zone == null:
+		return
+	var zone_ui := _get_zone_ui_for_zone(target_card.current_zone)
+	if zone_ui is BoardZoneUI:
+		_banishment_chains_zone_ui = zone_ui
+		zone_ui.set_banishment_chains_alpha(alpha)
 
 func _get_network_priority_response_option(card: Card) -> Dictionary:
 	for response in _network_priority_prompt_data.get("responses", []):
@@ -11569,15 +11723,20 @@ func _clear_card_draw_animation() -> void:
 	for uid in _draw_arrival_uids.keys():
 		_restore_draw_arrival_slot(uid)
 
+func _get_deck_button_for_shelve_owner(owner: Player) -> Control:
+	if owner == null or owner == _get_display_player():
+		return draw_button
+	return _opponent_draw_deck
+
 func _get_shelve_source(card: Card, from_zone: Zone) -> Dictionary:
-	if card == null or card.card_owner != _get_display_player() \
-			or draw_button == null or not draw_button.is_visible_in_tree():
+	var deck_button := _get_deck_button_for_shelve_owner(card.card_owner if card != null else null)
+	if card == null or deck_button == null or not deck_button.is_visible_in_tree():
 		return {}
 	var selection_source: Dictionary = _selection_card_move_sources.get(card.uid, {})
 	if not selection_source.is_empty() and selection_source.get("from_zone") == from_zone:
 		return selection_source
 	var visual: Control = null
-	for vc in _hand_visual_cards:
+	for vc in _hand_visual_cards + _enemy_hand_visual_cards:
 		if is_instance_valid(vc) and vc.card_data != null and vc.card_data.uid == card.uid:
 			visual = vc
 			break
@@ -11602,26 +11761,26 @@ func _get_shelve_source(card: Card, from_zone: Zone) -> Dictionary:
 	}
 
 func _get_shelve_insert_geometry(card_uid: String, on_top: bool = false) -> Dictionary:
-	if draw_button == null or not draw_button.is_visible_in_tree():
-		return {}
 	var card := game_manager.get_card_by_uid(card_uid)
-	if card == null or card.card_owner != _get_display_player() \
+	var deck_button := _get_deck_button_for_shelve_owner(card.card_owner if card != null else null)
+	if card == null or deck_button == null or not deck_button.is_visible_in_tree() \
 			or card.current_zone != card.card_owner.deck_zone:
 		return {}
-	var rect: Rect2 = draw_button.get_top_card_rect() if on_top else draw_button.get_shelve_insert_rect()
-	var to_local: Transform2D = get_global_transform().affine_inverse() * draw_button.get_global_transform()
+	var rect: Rect2 = deck_button.get_top_card_rect() if on_top else deck_button.get_shelve_insert_rect()
+	var to_local: Transform2D = get_global_transform().affine_inverse() * deck_button.get_global_transform()
 	return {
 		"center": to_local * rect.get_center(),
 		"size": rect.size * to_local.get_scale().abs(),
-		"rotation": (draw_button.get_top_card_rotation() if on_top else draw_button.get_bottom_card_rotation()) + to_local.get_rotation(),
+		"rotation": (deck_button.get_top_card_rotation() if on_top else deck_button.get_bottom_card_rotation()) + to_local.get_rotation(),
 	}
 
 func _start_card_shelve_animation(card: Card, source: Dictionary) -> void:
+	var deck_button := _get_deck_button_for_shelve_owner(card.card_owner if card != null else null)
 	if card == null or source.is_empty() or _card_shelve_animations.has(card.uid) \
-			or _game_finished or card.card_owner != _get_display_player() \
+			or _game_finished or deck_button == null or not deck_button.is_visible_in_tree() \
 			or card.current_zone != card.card_owner.deck_zone:
 		return
-	draw_button.set_deck_count(card.card_owner.deck_zone.get_card_count())
+	deck_button.set_deck_count(card.card_owner.deck_zone.get_card_count())
 	var visual := source.get("visual", null) as Control
 	# Field zones are reused for the slab and future cards; the refresh removes
 	# the shelved card without hiding the entire slot.
@@ -11634,7 +11793,7 @@ func _start_card_shelve_animation(card: Card, source: Dictionary) -> void:
 	_card_shelve_animations[card.uid] = animation
 	animation.tree_exited.connect(_release_card_shelve_animation.bind(card.uid, animation), CONNECT_ONE_SHOT)
 	var on_top := card.card_owner.deck_zone.get_primed_top_card() == card
-	var on_insert: Callable = draw_button.show_deck_count_temporarily if on_top else draw_button.insert_shelved_card
+	var on_insert: Callable = deck_button.show_deck_count_temporarily if on_top else deck_button.insert_shelved_card
 	animation.play_shelve(card, source, _get_shelve_insert_geometry.bind(card.uid, on_top), on_insert, on_top)
 	update_ui()
 
@@ -11650,17 +11809,23 @@ func _clear_card_shelve_animations() -> void:
 	_card_shelve_animations.clear()
 	if draw_button != null and is_instance_valid(draw_button):
 		draw_button.clear_shelve_insertions()
+	if _opponent_draw_deck != null and is_instance_valid(_opponent_draw_deck):
+		_opponent_draw_deck.clear_shelve_insertions()
 
 func _capture_visible_shelve_sources() -> Array[Dictionary]:
 	var sources: Array[Dictionary] = []
-	var player := _get_display_player()
-	if player != null:
-		for zone in [player.graveyard_zone, player.abyss_zone]:
-			for card in zone.cards:
-				var source := _get_shelve_source(card, zone)
-				if not source.is_empty():
-					sources.append(source)
-	for vc in _hand_visual_cards:
+	if game_manager != null:
+		for player in game_manager.players:
+			if player == null:
+				continue
+			for zone in [player.graveyard_zone, player.abyss_zone]:
+				if zone == null:
+					continue
+				for card in zone.cards:
+					var source := _get_shelve_source(card, zone)
+					if not source.is_empty():
+						sources.append(source)
+	for vc in _hand_visual_cards + _enemy_hand_visual_cards:
 		if is_instance_valid(vc) and vc.card_data != null:
 			var source := _get_shelve_source(vc.card_data, vc.card_data.current_zone)
 			if not source.is_empty():
@@ -12755,7 +12920,7 @@ func _get_card_void_source(card: Card, from_zone: Zone) -> Dictionary:
 		center = get_global_transform().affine_inverse() * (visual as BoardZoneUI).get_visual_anchor_global()
 	return {"center": center, "size": visual.size * to_local.get_scale().abs()}
 
-func _play_card_void_effect(source: Dictionary) -> void:
+func _play_card_void_effect(source: Dictionary, show_chains: bool = false) -> void:
 	if source.is_empty():
 		return
 	var effect := CardVoidEffectScript.new()
@@ -12764,6 +12929,14 @@ func _play_card_void_effect(source: Dictionary) -> void:
 	effect.z_as_relative = false
 	effect.z_index = HAND_OVERLAY_Z_INDEX + 10
 	effect.play(source["center"], source["size"])
+	if show_chains:
+		var chains := TextureRect.new()
+		chains.texture = preload("res://images/ui/banishment_chains.png")
+		chains.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		chains.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		chains.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		chains.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		effect.add_child(chains)
 
 func _capture_card_void_sources() -> Dictionary:
 	var sources: Dictionary = {}
@@ -14067,6 +14240,230 @@ func _hide_divine_caprice_prompt(clear_state: bool = true) -> void:
 		_pending_divine_caprice_selected_zone = null
 		_pending_divine_caprice_plan.clear()
 		_pending_divine_caprice_virtual_slots.clear()
+
+func _get_shroud_reposition_power() -> DivineCaprice:
+	if _pending_shroud_reposition_power == null:
+		_pending_shroud_reposition_power = DivineCaprice.new()
+		if game_manager != null and game_manager.current_player != null:
+			_pending_shroud_reposition_power.card_owner = game_manager.current_player
+	return _pending_shroud_reposition_power
+
+func _get_shroud_reposition_slot_cards(zone: Zone) -> Array[Card]:
+	var result: Array[Card] = []
+	if zone == null:
+		return result
+	if _pending_shroud_reposition_virtual_slots.has(zone):
+		for c in _pending_shroud_reposition_virtual_slots[zone]:
+			if c is Card:
+				result.append(c as Card)
+		return result
+	for c in zone.cards:
+		if c is Card:
+			result.append(c as Card)
+	return result
+
+func _shroud_reposition_can_target_zone(source_zone: Zone, target_zone: Zone) -> bool:
+	var power := _pending_shroud_reposition_power
+	if power == null or source_zone == null or target_zone == null:
+		return false
+	if source_zone == target_zone:
+		return false
+	if _get_shroud_reposition_slot_cards(source_zone).is_empty():
+		return false
+	return power.get_slot_group(source_zone) == power.get_slot_group(target_zone)
+
+func _shroud_reposition_source_has_target(source_zone: Zone) -> bool:
+	var power := _pending_shroud_reposition_power
+	if power == null or source_zone == null:
+		return false
+	if _get_shroud_reposition_slot_cards(source_zone).is_empty():
+		return false
+	for target_zone in power.get_reposition_zones():
+		if _shroud_reposition_can_target_zone(source_zone, target_zone):
+			return true
+	return false
+
+func _apply_shroud_reposition_virtual_swap(source_zone: Zone, target_zone: Zone) -> void:
+	var source_cards := _get_shroud_reposition_slot_cards(source_zone)
+	var target_cards := _get_shroud_reposition_slot_cards(target_zone)
+	_pending_shroud_reposition_virtual_slots[source_zone] = target_cards
+	_pending_shroud_reposition_virtual_slots[target_zone] = source_cards
+
+func _show_shroud_reposition_prompt() -> void:
+	if not _pending_shroud_reposition:
+		return
+	var power := _get_shroud_reposition_power()
+	if power == null:
+		update_ui()
+		return
+	if _pending_shroud_reposition_power == null:
+		_pending_shroud_reposition_power = power
+		_pending_shroud_reposition_selected_zone = null
+		_pending_shroud_reposition_plan.clear()
+		_pending_shroud_reposition_virtual_slots.clear()
+		for zone in power.get_reposition_zones():
+			_pending_shroud_reposition_virtual_slots[zone] = zone.cards.duplicate()
+	_hide_shroud_reposition_prompt(false)
+
+	var panel := PanelContainer.new()
+	panel.name = "ShroudRepositionPromptPanel"
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.10, 0.08, 0.16, 0.97)
+	style.border_color = Color(0.92, 0.78, 0.38, 0.95)
+	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+		style.set_border_width(side as Side, 2)
+	panel.add_theme_stylebox_override("panel", style)
+	panel.z_index = 220
+	panel.anchor_left = 0.5
+	panel.anchor_right = 0.5
+	panel.anchor_top = 0.5
+	panel.anchor_bottom = 0.5
+	panel.offset_left = -330
+	panel.offset_right = 330
+	panel.offset_top = -190
+	panel.offset_bottom = 190
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 12)
+	margin.add_theme_constant_override("margin_right", 12)
+	margin.add_theme_constant_override("margin_top", 12)
+	margin.add_theme_constant_override("margin_bottom", 12)
+	panel.add_child(margin)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	margin.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "Shroud of the Ancients"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 18)
+	vbox.add_child(title)
+
+	var info := Label.new()
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	if _pending_shroud_reposition_selected_zone == null:
+		info.text = "Choose an occupied friendly board slot, then choose another legal friendly board slot. You can plan multiple swaps before confirming."
+	else:
+		info.text = "Selected " + _get_divine_caprice_zone_title(_pending_shroud_reposition_selected_zone) + ". Choose another legal friendly board slot."
+	vbox.add_child(info)
+
+	var grid := GridContainer.new()
+	grid.columns = 5
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 8)
+	vbox.add_child(grid)
+
+	for zone in power.get_reposition_zones():
+		var button := Button.new()
+		button.custom_minimum_size = Vector2(116, 58)
+		button.text = _get_shroud_reposition_slot_label(zone)
+		var is_selected := zone == _pending_shroud_reposition_selected_zone
+		if is_selected:
+			button.text = "[Selected]\n" + button.text
+		if _pending_shroud_reposition_selected_zone == null:
+			button.disabled = not _shroud_reposition_source_has_target(zone)
+		else:
+			button.disabled = not is_selected and not _shroud_reposition_can_target_zone(_pending_shroud_reposition_selected_zone, zone)
+		button.pressed.connect(_on_shroud_reposition_zone_pressed.bind(zone))
+		grid.add_child(button)
+
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 8)
+	vbox.add_child(buttons)
+
+	var confirm_btn := Button.new()
+	confirm_btn.text = "Confirm Swaps"
+	confirm_btn.disabled = _pending_shroud_reposition_plan.is_empty()
+	confirm_btn.pressed.connect(_on_shroud_reposition_confirm_pressed)
+	buttons.add_child(confirm_btn)
+
+	var skip_btn := Button.new()
+	skip_btn.text = "Skip"
+	skip_btn.pressed.connect(_on_shroud_reposition_cancel_pressed)
+	buttons.add_child(skip_btn)
+
+	add_child(panel)
+	_promote_transient_ui(panel)
+	_shroud_reposition_panel = panel
+
+func _get_shroud_reposition_slot_label(zone: Zone) -> String:
+	var title := _get_divine_caprice_zone_title(zone)
+	var cards := _get_shroud_reposition_slot_cards(zone)
+	if cards.is_empty():
+		return title + "\nEmpty"
+	var main_card := cards[0]
+	var is_hidden_card := main_card.is_face_down or main_card.is_prepared or main_card.is_stealth
+	if main_card is PowerCard and (main_card as PowerCard).is_face_down and not (main_card as PowerCard).is_publicly_revealed and not main_card.is_temporarily_revealed():
+		is_hidden_card = true
+	var name_text := "Hidden card" if is_hidden_card else main_card.card_name
+	if cards.size() > 1:
+		name_text += " +" + str(cards.size() - 1)
+	return title + "\n" + name_text
+
+func _hide_shroud_reposition_prompt(clear_state: bool = true) -> void:
+	if _shroud_reposition_panel != null and is_instance_valid(_shroud_reposition_panel):
+		_shroud_reposition_panel.queue_free()
+	_shroud_reposition_panel = null
+	if clear_state:
+		_pending_shroud_reposition = false
+		_pending_shroud_reposition_power = null
+		_pending_shroud_reposition_selected_zone = null
+		_pending_shroud_reposition_plan.clear()
+		_pending_shroud_reposition_virtual_slots.clear()
+
+func _on_shroud_reposition_zone_pressed(zone: Zone) -> void:
+	var power := _pending_shroud_reposition_power
+	if power == null or zone == null:
+		return
+	if _pending_shroud_reposition_selected_zone == null:
+		if not _shroud_reposition_source_has_target(zone):
+			_set_action_label_text(_get_divine_caprice_zone_title(zone) + " cannot be moved.", false, false)
+			return
+		_pending_shroud_reposition_selected_zone = zone
+		_set_action_label_text("Shroud: selected " + _get_divine_caprice_zone_title(zone) + ".", false, false)
+		_show_shroud_reposition_prompt()
+		return
+	if zone == _pending_shroud_reposition_selected_zone:
+		_pending_shroud_reposition_selected_zone = null
+		_set_action_label_text("Shroud: selection cleared.", false, false)
+		_show_shroud_reposition_prompt()
+		return
+	if not _shroud_reposition_can_target_zone(_pending_shroud_reposition_selected_zone, zone):
+		_set_action_label_text("Choose another legal friendly board slot for Shroud.")
+		return
+	_pending_shroud_reposition_plan.append({
+		"source_zone": _pending_shroud_reposition_selected_zone,
+		"target_zone": zone
+	})
+	_apply_shroud_reposition_virtual_swap(_pending_shroud_reposition_selected_zone, zone)
+	_set_action_label_text("Shroud: planned " + _get_divine_caprice_zone_title(_pending_shroud_reposition_selected_zone) + " -> " + _get_divine_caprice_zone_title(zone) + ".", false, false)
+	_pending_shroud_reposition_selected_zone = null
+	_show_shroud_reposition_prompt()
+
+func _on_shroud_reposition_confirm_pressed() -> void:
+	var power := _pending_shroud_reposition_power
+	var plan := _pending_shroud_reposition_plan.duplicate()
+	_hide_shroud_reposition_prompt()
+	if plan.is_empty():
+		update_ui()
+		return
+	if game_input == null:
+		_set_action_label_text("No match command transport is available.")
+		return
+	var serialized_plan: Array = []
+	for step in plan:
+		serialized_plan.append({
+			source_zone = MatchManager.zone_to_dict(step.get("source_zone") as Zone, game_manager),
+			target_zone = MatchManager.zone_to_dict(step.get("target_zone") as Zone, game_manager)
+		})
+	game_input.submit_action({type = "shroud_reposition", plan = serialized_plan})
+	return
+
+func _on_shroud_reposition_cancel_pressed() -> void:
+	_hide_shroud_reposition_prompt()
+	_set_action_label_text("Cancelled Shroud reposition.")
+	update_ui()
 
 func _on_divine_caprice_zone_pressed(zone: Zone) -> void:
 	var power := _pending_divine_caprice_power
@@ -16290,6 +16687,28 @@ func _try_activate_owned_board_hex(card: Card) -> bool:
 		_set_action_label_text(game_manager.get_activation_mana_unavailable_text(card) if game_manager.has_insufficient_activation_mana(card, true, card.card_owner) else card.card_name + " is not ready to activate yet.")
 		update_ui()
 		return true
+	if hex.targets:
+		var targets: Array = hex.get_valid_targets(game_manager) if hex.has_method("get_valid_targets") else []
+		targets = game_manager.filter_guardian_targets(targets, hex)
+		if targets.is_empty():
+			_set_action_label_text(hex.card_name + " has no valid targets.")
+			update_ui()
+			return true
+		selected_card = hex
+		var confirm_target := func(clicked_target: Card) -> void:
+			selected_card = null
+			if game_input == null:
+				_set_action_label_text("No match command transport is available.")
+				update_ui()
+				return
+			var target_uid: String = clicked_target.uid if clicked_target != null else ""
+			game_input.submit_action({type = "activate_prepared_hex", hex_uid = hex.uid, target_uid = target_uid})
+		var cancel_target := func() -> void:
+			selected_card = null
+			_set_action_label_text("Cancelled " + hex.card_name + ".")
+			update_ui()
+		_prompt_card_target_selection(hex, targets, confirm_target, cancel_target, "Choose a target for " + hex.card_name)
+		return true
 	selected_card = null
 	if game_input == null:
 		_set_action_label_text("No match command transport is available.")
@@ -17260,10 +17679,21 @@ func _on_local_player_card_moved(card: Card, from_zone: Zone, to_zone: Zone) -> 
 	if not _is_networked_client and to_zone != null and from_zone != to_zone \
 			and to_zone.zone_type == Zone.ZoneType.GRAVEYARD:
 		_start_card_grave_animation(card, _get_grave_card_source(card, from_zone))
+		if card.uid == _spell_demolition_target_uid and _card_grave_animations.has(card.uid):
+			var grave_anim := _card_grave_animations[card.uid] as Control
+			var flight := grave_anim.get("_flight") as Control
+			if flight != null:
+				var chains := TextureRect.new()
+				chains.texture = SPELL_DEMOLITION_OVERLAY_TEXTURE
+				chains.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+				chains.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+				chains.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				chains.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+				flight.add_child(chains)
 		_schedule_local_ui_refresh()
 	if not _is_networked_client and from_zone != to_zone \
 			and to_zone != null and to_zone.zone_type == Zone.ZoneType.ABYSS:
-		_play_card_void_effect(_get_card_void_source(card, from_zone))
+		_play_card_void_effect(_get_card_void_source(card, from_zone), card.uid == _banishment_chains_target_uid or card.uid == _spell_demolition_target_uid)
 		_pulse_abyss_gateway_activity(to_zone)
 	var hand_player := _get_visible_hand_player()
 	if not _is_networked_client and hand_player != null and to_zone == hand_player.hand_zone \
@@ -18952,7 +19382,7 @@ func _on_psychopompus_ability_requested(god: HermesPsychopompus, ability: String
 		HermesPsychopompus.CALL_OF_THE_CROSSING:
 			if god.can_summon_ghost(game_manager):
 				_show_card_selection_overlay(
-					"Choose a Ghost to summon (discard half its Level, min 1, and 1 mana)", god.get_summonable_ghosts(),
+					"Choose a Ghost to summon (discard half its Level, min 1, and 2 mana)", god.get_summonable_ghosts(),
 					_begin_psychopompus_summon_lane_selection.bind(god.uid), Callable(),
 					_get_selection_cursor_mode_for_source(god)
 				)
@@ -25582,6 +26012,10 @@ func _submit_authoritative_priority_command(command: Dictionary) -> bool:
 	return submitted
 
 func _show_priority_response_submit_failure(card: Card) -> void:
+	if card is Banishment:
+		_banishment_chains_committed = false
+	if card is SpellDemolition:
+		_spell_demolition_committed = false
 	var card_name := card.card_name if card != null else "response"
 	_set_action_label_text("Could not submit " + card_name + ".")
 	update_ui()
@@ -25735,6 +26169,12 @@ func _try_submit_authoritative_priority_response(card: Card) -> bool:
 	return false
 
 func _on_priority_response_chosen(card: Card) -> void:
+	if card is Banishment:
+		_banishment_chains_committed = true
+		_sync_banishment_chains()
+	if card is SpellDemolition:
+		_spell_demolition_committed = true
+		_sync_spell_demolition_chains()
 	_begin_priority_prompt_command_context()
 	_hide_priority_prompt()
 	if not _try_submit_authoritative_priority_response(card):
@@ -29592,6 +30032,29 @@ func _clear_resolution_effects() -> void:
 
 func _on_match_action_resolved(action: CardAction) -> void:
 	_sync_singularity_resolution()
+	if action != null and action.card is ShroudOfTheAncients:
+		# Only offer reposition to the local player if their side has multiple
+		# creatures in Stealth after the Shroud resolves.
+		var local_player := _get_display_player() if has_method("_get_display_player") else null
+		if local_player == null:
+			local_player = game_manager.current_player if game_manager != null else null
+		var stealth_count := 0
+		if local_player != null:
+			for zone in local_player.frontline_zones + local_player.reserve_zones:
+				for c in zone.cards:
+					if c is Card and (c as Card).card_type == Card.CardType.CREATURE and (c as Card).is_stealth:
+						stealth_count += 1
+		if stealth_count > 1:
+			_pending_shroud_reposition = true
+			_pending_shroud_reposition_power = null
+			_pending_shroud_reposition_selected_zone = null
+			_pending_shroud_reposition_plan.clear()
+			_pending_shroud_reposition_virtual_slots.clear()
+			var pwr := _get_shroud_reposition_power()
+			if pwr != null:
+				for zone in pwr.get_reposition_zones():
+					_pending_shroud_reposition_virtual_slots[zone] = zone.cards.duplicate()
+			call_deferred("_show_shroud_reposition_prompt")
 	var resolution_text: String = match_manager.last_resolution_text if match_manager != null else ""
 	if _stack_resolution_paused \
 			and action != null \
@@ -32847,12 +33310,23 @@ func _apply_full_state(data: Dictionary) -> void:
 		for uid in grave_sources:
 			var grave_card := game_manager.get_card_by_uid(str(uid))
 			_start_card_grave_animation(grave_card, grave_sources[uid])
+			if str(uid) == _spell_demolition_target_uid and _card_grave_animations.has(str(uid)):
+				var grave_anim := _card_grave_animations[str(uid)] as Control
+				var flight := grave_anim.get("_flight") as Control
+				if flight != null:
+					var chains := TextureRect.new()
+					chains.texture = SPELL_DEMOLITION_OVERLAY_TEXTURE
+					chains.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+					chains.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+					chains.mouse_filter = Control.MOUSE_FILTER_IGNORE
+					chains.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+					flight.add_child(chains)
 		_sync_singularity_resolution()
 		if not _awaiting_initial_full_state:
 			for player in game_manager.players:
 				for card in player.abyss_zone.cards:
 					if card != null and not previous_abyss_uids.has(card.uid):
-						_play_card_void_effect(void_sources.get(card.uid, {}))
+						_play_card_void_effect(void_sources.get(card.uid, {}), card.uid == _banishment_chains_target_uid or card.uid == _spell_demolition_target_uid)
 						_pulse_abyss_gateway_activity(player.abyss_zone)
 		var hand_player := _get_visible_hand_player()
 		if hand_player != null and not _awaiting_initial_full_state and not _is_observer_mode:

@@ -32,6 +32,7 @@ const KNOWN_COMMAND_TYPES := [
 	"tonal_extraction_choice",
 	"unlock_power",
 	"activate_divine_caprice",
+	"shroud_reposition",
 	"cast_charm",
 	"fifa_graveyard_buyback",
 	"play_hex_response",
@@ -130,6 +131,8 @@ static func get_required_player(command: Dictionary, game_manager: GameManager, 
 			return _controller_from_uid(command, game_manager, "source_uid")
 		"activate_power", "unlock_power", "activate_divine_caprice", "apply_advanced_building_techniques":
 			return _controller_from_uid(command, game_manager, "power_uid")
+		"shroud_reposition":
+			return game_manager.current_player
 		"tonal_extraction_choice", "reclaimed_by_nature_choice", "odin_unkindness_choice":
 			return _controller_from_uid(command, game_manager, "source_uid")
 		"cast_charm", "play_charm_response":
@@ -336,7 +339,7 @@ static func requires_clear_stack_window(command_type: String) -> bool:
 	match command_type:
 		"select_attacker", "request_attack", "play_card", "prepare_card", "play_creature", "sacrifice_summon_payment", "creature_move", "equip_action", "change_mode", "end_turn", "fifa_graveyard_buyback":
 			return true
-		"cast_spell", "activate_prepared_hex", "god_ability", "activate_power", "unlock_power", "activate_divine_caprice", "cast_charm", "activate_card_ability", "mopsus_reveal_hand_card", "en_hedu_anna_exaltation":
+		"cast_spell", "activate_prepared_hex", "god_ability", "activate_power", "unlock_power", "activate_divine_caprice", "shroud_reposition", "cast_charm", "activate_card_ability", "mopsus_reveal_hand_card", "en_hedu_anna_exaltation":
 			return true
 	return false
 
