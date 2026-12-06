@@ -46,6 +46,7 @@ var _match_started: bool = false
 var _initial_join_deadline_unix: int = 0
 var _abandoned_shutdown_started: bool = false
 var _finished_shutdown_pending: bool = false
+var _lost_supervisor_warned_msec := 0
 var _series_end_payload: Dictionary = {}
 var _ranked_results_by_player: Dictionary = {}
 var _status_heartbeat_elapsed: float = 0.0
@@ -173,7 +174,25 @@ func _has_lost_bot_supervisor() -> bool:
 	# The lobby restarts during server updates and the replacement supervisor
 	# writes its own heartbeat file, so accept any fresh supervisor heartbeat
 	# in the shared dedicated-matches directory.
-	return not _any_supervisor_heartbeat_is_fresh(heartbeat_path.get_base_dir(), timeout_seconds)
+	if _any_supervisor_heartbeat_is_fresh(heartbeat_path.get_base_dir(), timeout_seconds):
+		return false
+	# No lobby heartbeat at all. A live human match is authoritative on its own:
+	# the lobby only brokers joins and result recording, and a restarted lobby
+	# re-adopts this runtime from its status file. Aborting here handed players a
+	# loss because the lobby blinked, which is how a tournament semifinal ended
+	# for no reason. Only give up once nobody is at the table (or for bot-only
+	# matches, which have no player to notice).
+	if not match_session.is_bot_self_play():
+		var connected_humans := _get_connected_human_player_count()
+		if connected_humans > 0:
+			var now_msec := Time.get_ticks_msec()
+			if now_msec - _lost_supervisor_warned_msec >= 60000:
+				_lost_supervisor_warned_msec = now_msec
+				print("HeadlessMatchServer: lobby supervisor heartbeat is stale for match %s; keeping it alive for %d connected player(s)." % [
+					match_session.match_id, connected_humans
+				])
+			return false
+	return true
 
 func _is_fresh_heartbeat(modified_unix: float, timeout_seconds: int) -> bool:
 	if modified_unix <= 0.0:

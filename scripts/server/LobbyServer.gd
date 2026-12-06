@@ -6512,11 +6512,6 @@ func _poll_maintenance_state() -> void:
 		if match_supervisor != null:
 			match_supervisor.persist_sessions_for_restart()
 		_persist_live_state_for_restart()
-		# The update replaces this executable, so every match runtime is stopped
-		# during the swap. Settle in-progress pairings now with a visible note,
-		# or the bracket would be left with a pairing that never resolves.
-		if tournament_runner != null:
-			tournament_runner.on_maintenance_begin(str(state.get("reason", "")))
 		_broadcast_maintenance_notice(true, state)
 	else:
 		_maintenance_notice_state = {}
@@ -6586,17 +6581,25 @@ func _persist_live_state_for_restart() -> void:
 		return
 	print("LobbyServer: persisted live state for the server restart (%d sessions, %d rooms)." % [sessions.size(), rooms.size()])
 
-## After a lobby restart during a server update: restore sessions and rooms,
-## adopt still-paused match runtimes, and drop rooms whose matches died.
+## After any lobby restart: restore sessions and rooms when an update window
+## announced itself, adopt match runtimes that outlived this lobby, and drop
+## rooms whose matches died.
+##
+## Adoption must not depend on the maintenance file. A lobby that crashed (or was
+## restarted by the watchdog) leaves its match runtimes running; if the new
+## lobby ignores them, the bracket sees no live match and voids the pairing while
+## the match is still being played. `adopt_orphaned_matches()` is safe to run on
+## a clean boot: it only claims sessions whose runtime process is still alive and
+## sweeps the files of runtimes that are not.
 func _recover_from_maintenance_restart() -> void:
 	var boot_state := MaintenanceStateScript.load_state()
 	_maintenance_active = MaintenanceStateScript.is_active(boot_state)
 	if _maintenance_active:
 		_maintenance_notice_state = boot_state.duplicate(true)
 		print("LobbyServer: booting during an active server-update maintenance window.")
-	if not MaintenanceStateScript.was_recently_active():
-		return
-	var restored := _restore_live_state_after_restart()
+	var restored := false
+	if MaintenanceStateScript.was_recently_active():
+		restored = _restore_live_state_after_restart()
 	var adopted := 0
 	if match_supervisor != null:
 		adopted = match_supervisor.adopt_orphaned_matches()

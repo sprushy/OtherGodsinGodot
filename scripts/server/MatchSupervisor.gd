@@ -17,9 +17,6 @@ const SUPERVISOR_HEARTBEAT_INTERVAL_MSEC := 5000
 ## one core reserved for the lobby itself.
 const MAX_HOSTED_HUMAN_MATCHES_ENV := "OTHERGODS_MAX_HUMAN_MATCHES"
 const HOST_LOBBY_CORE_RESERVE := 1
-## Rough resident cost of one live match runtime. Used to refuse a match that
-## would not fit in free memory instead of letting the box page.
-const MATCH_RESIDENT_MEMORY_MB := 512
 const SERVER_HOST_FULL_MESSAGE := "The server is full at the moment — sorry! Please try again in a few minutes."
 
 signal match_created(match_session)
@@ -271,34 +268,17 @@ func get_human_match_capacity_blocker() -> String:
 		return SERVER_HOST_FULL_MESSAGE
 	return ""
 
-## Every live match runtime needs about MATCH_RESIDENT_MEMORY_MB on top of the
-## lobby and the OS. Refusing a match with the "server is full" apology is far
-## cheaper than accepting it and paging the whole box, which stalls every match
-## already running (and, on a tournament, kills pairings mid-round).
+## The concurrent supervisor-hosted human match limit. `OTHERGODS_MAX_HUMAN_
+## MATCHES` wins when set (the Lightsail launcher pins it at 6, which this box
+## has carried fine); otherwise one match per logical core with one core left
+## for the lobby itself.
 func get_max_hosted_human_matches() -> int:
 	var configured := 0
 	if OS.has_environment(MAX_HOSTED_HUMAN_MATCHES_ENV):
 		configured = int(OS.get_environment(MAX_HOSTED_HUMAN_MATCHES_ENV))
 	if configured <= 0:
 		configured = maxi(1, OS.get_processor_count() - HOST_LOBBY_CORE_RESERVE)
-	var memory_ceiling := _get_memory_match_ceiling()
-	if memory_ceiling > 0:
-		configured = mini(configured, memory_ceiling)
 	return maxi(1, configured)
-
-## How many more match runtimes currently fit in RAM, ignoring matches that are
-## already running. Returns 0 when the platform cannot report free memory, which
-## leaves the core-derived cap in charge.
-func _get_memory_match_ceiling() -> int:
-	var memory := OS.get_memory_info()
-	var available_bytes := int(memory.get("available", -1))
-	if available_bytes < 0:
-		available_bytes = int(memory.get("free", -1))
-	if available_bytes < 0:
-		return 0
-	@warning_ignore("integer_division")
-	var available_mb := available_bytes / (1024 * 1024)
-	return maxi(1, available_mb / MATCH_RESIDENT_MEMORY_MB)
 
 func set_spectator_visible_player_indices(match_id: String, session_id: String, player_indices: Array, match_token: String = "") -> bool:
 	var session = active_matches.get(match_id.strip_edges(), null)

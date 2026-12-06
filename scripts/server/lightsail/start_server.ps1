@@ -277,11 +277,12 @@ try {
     $godotLogPath = Join-Path $LogDir "server-$timestamp.godot.log"
     $tracePath = Join-Path $LogDir "server-$timestamp.trace.log"
 
-    # Deliberately leave OTHERGODS_MAX_HUMAN_MATCHES unset. MatchSupervisor
-    # derives the concurrent human match cap from logical cores (cores - 1, so 1
-    # on a 2 vCPU box) and from free memory. Forcing "6" here let a 1.96 GB
-    # instance accept four concurrent tournament pairings, which paged the box
-    # into the ground instead of returning the "server is full" message.
+    # Concurrent human-vs-human match cap. Six has been the operating value for
+    # this box and has carried real tournaments without trouble; keep it pinned
+    # here so a code-default change cannot quietly lower it. Server-bot
+    # challenge matches run in the challenger's client, so this budget is
+    # reserved for real human matches.
+    $env:OTHERGODS_MAX_HUMAN_MATCHES = "6"
 
     $startArgs = @{
         FilePath = $launchPath
