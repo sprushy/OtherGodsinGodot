@@ -921,20 +921,20 @@ func _refresh_player_controls() -> void:
 	var can_edit_roster := true
 	if not _snapshot.is_empty():
 		can_edit_roster = bool(_snapshot.get("can_edit_roster", false))
-	var deck_policy := "locked"
-	if not _snapshot.is_empty():
-		deck_policy = str(_snapshot.get("deck_policy", "locked"))
-	var deck_required := deck_policy == "locked"
+	var is_live := (not _snapshot.is_empty()) and str(_snapshot.get("status", "")).strip_edges() == "live"
 	if _register_button != null:
 		var can_register := true
 		if not _snapshot.is_empty():
 			can_register = bool(_snapshot.get("can_register", false))
-		var can_update_deck := registered and can_edit_roster
+		var can_update_deck := registered and (can_edit_roster or is_live)
 		var button_enabled := has_tournament and (can_register or can_update_deck)
-		if deck_required:
+		if is_live and registered:
 			button_enabled = button_enabled and not _selected_deck_id.is_empty()
 		_register_button.disabled = not button_enabled
-		_register_button.text = "Update Deck" if registered else "Register"
+		if is_live and registered:
+			_register_button.text = "Choose Deck"
+		else:
+			_register_button.text = "Update Deck" if registered else "Register"
 	if _leave_button != null:
 		var can_unregister := false
 		if not _snapshot.is_empty():
@@ -1584,8 +1584,15 @@ func _on_create_pressed() -> void:
 func _on_register_pressed() -> void:
 	if not _require_client() or not _require_tournament():
 		return
-	if _selected_deck_id.is_empty():
-		_emit_notice("Save a legal deck before registering.")
+	var viewer_entrant_id := ""
+	if not _snapshot.is_empty():
+		viewer_entrant_id = str(_snapshot.get("viewer_entrant_id", "")).strip_edges()
+	var is_live := (not _snapshot.is_empty()) and str(_snapshot.get("status", "")).strip_edges() == "live"
+	if not viewer_entrant_id.is_empty() and is_live:
+		if _selected_deck_id.is_empty():
+			_emit_notice("Save a legal deck before choosing.")
+			return
+		_lobby_client.submit_tournament_deck(_selected_tournament_id, _selected_deck_id)
 		return
 	_lobby_client.register_tournament(_selected_tournament_id, _selected_deck_id)
 

@@ -218,6 +218,51 @@ func handle_register(peer_id: int, session: Dictionary, payload: Dictionary) -> 
 	broadcast_snapshot(tournament)
 
 
+func handle_submit_deck(peer_id: int, session: Dictionary, payload: Dictionary) -> void:
+	var account_id := str(session.get("account_id", "")).strip_edges()
+	if account_id.is_empty():
+		_send_action_result(peer_id, false, "Sign in with an account to choose a deck.", "", "submit_deck")
+		return
+	var tournament := get_tournament(str(payload.get("tournament_id", "")))
+	if tournament == null:
+		_send_action_result(peer_id, false, "That tournament was not found.", "", "submit_deck")
+		return
+	var entrant := tournament.find_entrant_by_account(account_id)
+	if entrant.is_empty():
+		_send_action_result(peer_id, false, "You are not registered for this tournament.", tournament.id, "submit_deck")
+		return
+	if str(entrant.get("kind", "")) != "human":
+		_send_action_result(peer_id, false, "Only players choose decks.", tournament.id, "submit_deck")
+		return
+	var entrant_id := str(entrant.get("entrant_id", ""))
+	if tournament.status not in [TournamentScript.STATUS_LIVE, TournamentScript.STATUS_PAUSED, TournamentScript.STATUS_SEEDED, TournamentScript.STATUS_REGISTRATION]:
+		_send_action_result(peer_id, false, "This tournament is not accepting deck choices.", tournament.id, "submit_deck")
+		return
+	var deck_id := str(payload.get("deck_id", "")).strip_edges()
+	var resolved: Dictionary = lobby._resolve_account_deck_submission(account_id, deck_id, false)
+	if not bool(resolved.get("found", false)):
+		_send_action_result(peer_id, false, str(resolved.get("message", "Unable to load that deck.")), tournament.id, "submit_deck")
+		return
+	if not bool(resolved.get("valid", false)):
+		var error_message := str(resolved.get("message", "Choose a legal deck."))
+		if error_message.is_empty():
+			error_message = "Choose a legal deck."
+		_send_action_result(peer_id, false, error_message, tournament.id, "submit_deck")
+		return
+	var submission: Dictionary = resolved.get("deck", {}) as Dictionary
+	if not tournament.set_entrant_deck(entrant_id, submission):
+		_send_action_result(peer_id, false, "Unable to update your deck.", tournament.id, "submit_deck")
+		return
+	_register_viewer(tournament.id, peer_id)
+	_store(tournament)
+	# If all humans have chosen, open the round now.
+	if tournament.status in [TournamentScript.STATUS_LIVE, TournamentScript.STATUS_PAUSED]:
+		_open_round(tournament)
+		_store(tournament)
+	_send_action_result(peer_id, true, "Your deck was chosen for %s." % tournament.name, tournament.id, "submit_deck")
+	broadcast_snapshot(tournament)
+
+
 func handle_unregister(peer_id: int, session: Dictionary, payload: Dictionary) -> void:
 	var account_id := str(session.get("account_id", "")).strip_edges()
 	if account_id.is_empty():
@@ -905,9 +950,9 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 			_ensure_unique_seeds(tournament)
 			if not tournament.build_bracket():
 				return "Unable to build the bracket."
-			var missing_deck := _first_entrant_missing_deck(tournament)
-			if not missing_deck.is_empty():
-				return "%s has no legal deck yet." % tournament.display_name_for_entrant(missing_deck)
+			# Humans choose their decks on a dedicated screen once the tournament is
+			# live; do not block starting on missing human decks. Bots already have
+			# their normal decklists assigned at entrant creation.
 			tournament.status = TournamentScript.STATUS_LIVE
 			tournament.round = 1
 			pending_advances.erase(tournament.id)
@@ -1024,6 +1069,12 @@ func _advance_round(tournament: Tournament, admin_account_id: String) -> String:
 # --- Pairing ----------------------------------------------------------------
 
 func _open_round(tournament: Tournament) -> void:
+	# Wait for every human entrant to choose their deck before preparing rooms.
+	var missing_deck := _first_entrant_missing_deck(tournament)
+	if not missing_deck.is_empty() and tournament.find_entrant(missing_deck).get("kind", "") == "human":
+		_store(tournament)
+		broadcast_snapshot(tournament)
+		return
 	for bracket_match in tournament.get_round_matches(tournament.round):
 		var state := str(bracket_match.get("state", ""))
 		if state in [TournamentScript.MATCH_DONE, TournamentScript.MATCH_VOID, TournamentScript.MATCH_ASSIGNED]:
@@ -1693,27 +1744,9 @@ func _deck_for_entrant(tournament: Tournament, entrant: Dictionary, session_id: 
 		return submission
 	if str(entrant.get("kind", "")) != "human":
 		return _build_bot_entrant_deck(tournament, entrant)
-	if tournament.deck_policy == TournamentScript.DECK_POLICY_LOCKED:
-		# Locked-policy players must choose their own deck; do not silently
-		# substitute a preferred/legal deck at pairing time.
-		return {}
-	var account_id := str(entrant.get("account_id", "")).strip_edges()
-	var deck_id := str(submission.get("deck_id", "")).strip_edges()
-	if deck_id.is_empty() and lobby.profile_store != null:
-		deck_id = lobby.profile_store.get_preferred_deck_id_for_account(account_id)
-	if deck_id.is_empty() and lobby.deck_store != null:
-		var decks: Array = lobby.deck_store.list_decks(account_id)
-		if not decks.is_empty():
-			deck_id = str(decks[0].get("deck_id", decks[0].get("id", "")))
-	if deck_id.is_empty():
-		return {}
-	var resolved: Dictionary = lobby._resolve_account_deck_submission(account_id, deck_id, false)
-	if not bool(resolved.get("valid", false)):
-		return {}
-	submission = resolved.get("deck", {}) as Dictionary
-	entrant["deck"] = submission
-	_store(tournament)
-	return submission
+	# Humans must choose their own deck on the tournament-start screen. Never
+	# silently substitute a preferred/legal deck at pairing time.
+	return {}
 
 
 func _build_human_entrant(tournament: Tournament, identity: Dictionary, submission: Dictionary) -> Dictionary:

@@ -730,6 +730,7 @@ func _handle_request(peer_id: int, message: Dictionary) -> void:
 			_handle_request_players_online(peer_id)
 		LobbyProtocolScript.LIST_TOURNAMENTS, LobbyProtocolScript.REQUEST_TOURNAMENT, \
 				LobbyProtocolScript.REGISTER_TOURNAMENT, LobbyProtocolScript.UNREGISTER_TOURNAMENT, \
+				LobbyProtocolScript.SUBMIT_TOURNAMENT_DECK, \
 				LobbyProtocolScript.ADMIN_CREATE_TOURNAMENT, LobbyProtocolScript.ADMIN_UPDATE_TOURNAMENT, \
 				LobbyProtocolScript.ADMIN_SET_TOURNAMENT_STATUS, LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_BOT, \
 				LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_USER, \
@@ -749,6 +750,8 @@ func _handle_request(peer_id: int, message: Dictionary) -> void:
 					tournament_runner.handle_register(peer_id, tournament_session, tournament_payload)
 				LobbyProtocolScript.UNREGISTER_TOURNAMENT:
 					tournament_runner.handle_unregister(peer_id, tournament_session, tournament_payload)
+				LobbyProtocolScript.SUBMIT_TOURNAMENT_DECK:
+					tournament_runner.handle_submit_deck(peer_id, tournament_session, tournament_payload)
 				LobbyProtocolScript.ADMIN_CREATE_TOURNAMENT:
 					tournament_runner.handle_create(peer_id, tournament_session, tournament_payload)
 				LobbyProtocolScript.ADMIN_UPDATE_TOURNAMENT:

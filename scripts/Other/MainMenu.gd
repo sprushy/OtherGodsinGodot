@@ -2364,6 +2364,8 @@ func _build_tournament_screen() -> void:
 	)
 	if lobby_client != null:
 		tournament_panel.configure(lobby_client, Callable(self, "_get_tournament_deck_entries"))
+		if not lobby_client.tournament_snapshot_received.is_connected(_on_tournament_snapshot_for_deck_choice):
+			lobby_client.tournament_snapshot_received.connect(_on_tournament_snapshot_for_deck_choice)
 
 func _fit_tournament_screen() -> void:
 	if not _is_tournament_screen_active():
@@ -2399,6 +2401,29 @@ func _on_tournament_back_pressed() -> void:
 		tournaments_button.grab_focus()
 	else:
 		arena_deck_builder_button.grab_focus()
+
+
+func _on_tournament_snapshot_for_deck_choice(snapshot: Dictionary) -> void:
+	if _get_active_embedded_game() != null:
+		return
+	var status := str(snapshot.get("status", "")).strip_edges()
+	if status != "live":
+		return
+	var viewer_id := str(snapshot.get("viewer_entrant_id", "")).strip_edges()
+	if viewer_id.is_empty():
+		return
+	for entrant_variant in snapshot.get("entrants", []):
+		if not (entrant_variant is Dictionary):
+			continue
+		var entrant := entrant_variant as Dictionary
+		if str(entrant.get("entrant_id", "")).strip_edges() != viewer_id:
+			continue
+		if bool(entrant.get("has_deck", false)):
+			return
+		# Missing deck: take the player to the tournament screen to choose.
+		if not _is_tournament_screen_active():
+			_on_tournaments_pressed()
+		return
 
 func _update_tournaments_button() -> void:
 	tournaments_button.visible = _has_active_lobby_connection() \

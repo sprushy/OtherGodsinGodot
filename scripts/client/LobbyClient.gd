@@ -476,6 +476,14 @@ func unregister_tournament(tournament_id: String) -> void:
 	if is_authenticated():
 		_send_request(LobbyProtocolScript.UNREGISTER_TOURNAMENT, {"tournament_id": tournament_id.strip_edges()})
 
+func submit_tournament_deck(tournament_id: String, deck_id: String) -> void:
+	if not is_authenticated():
+		return
+	_send_request(LobbyProtocolScript.SUBMIT_TOURNAMENT_DECK, {
+		"tournament_id": tournament_id.strip_edges(),
+		"deck_id": deck_id.strip_edges(),
+	})
+
 func _send_admin_tournament_request(type: String, action: String, payload: Dictionary) -> void:
 	if not is_authenticated() or not can_run_tournaments:
 		tournament_result_received.emit(

@@ -92,6 +92,7 @@ const LIST_TOURNAMENTS := "list_tournaments"
 const REQUEST_TOURNAMENT := "request_tournament"
 const REGISTER_TOURNAMENT := "register_tournament"
 const UNREGISTER_TOURNAMENT := "unregister_tournament"
+const SUBMIT_TOURNAMENT_DECK := "submit_tournament_deck"
 const ADMIN_CREATE_TOURNAMENT := "admin_create_tournament"
 const ADMIN_UPDATE_TOURNAMENT := "admin_update_tournament"
 const ADMIN_SET_TOURNAMENT_STATUS := "admin_set_tournament_status"
@@ -495,7 +496,7 @@ static func validate_request(message: Dictionary) -> String:
 		REQUEST_TOURNAMENT, UNREGISTER_TOURNAMENT, ADMIN_ADVANCE_TOURNAMENT_ROUND:
 			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
 				return "Invalid tournament id."
-		REGISTER_TOURNAMENT:
+		REGISTER_TOURNAMENT, SUBMIT_TOURNAMENT_DECK:
 			if not _is_valid_tournament_id(payload.get("tournament_id", "")):
 				return "Invalid tournament id."
 			if payload.has("deck_id"):

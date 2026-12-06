@@ -8974,20 +8974,6 @@ func _sync_gleipnir_chains() -> void:
 			if zone_ui is BoardZoneUI:
 				zone_ui.set_gleipnir_binding_alpha(0.5)
 				_gleipnir_chains_zones.append(zone_ui)
-	# Attached bindings: full opacity on bound creatures.
-	for player in game_manager.players:
-		for zone in player.frontline_zones + player.reserve_zones:
-			for card in zone.cards:
-				if card is Gleipnir:
-					var g := card as Gleipnir
-					if g.attached_target != null and is_instance_valid(g.attached_target):
-						var target := g.attached_target
-						if target.current_zone == null:
-							continue
-						var zone_ui := _get_zone_ui_for_zone(target.current_zone)
-						if zone_ui is BoardZoneUI:
-							zone_ui.set_gleipnir_binding_alpha(1.0)
-							_gleipnir_chains_zones.append(zone_ui)
 
 func _update_banishment_chains_visual(target_uid: String, alpha: float) -> void:
 	if _banishment_chains_zone_ui != null and is_instance_valid(_banishment_chains_zone_ui):
@@ -18090,6 +18076,11 @@ func _select_hand_creature_for_placement(card: Card, mode: String) -> void:
 func _on_hand_card_pressed(card: Card) -> void:
 	if _game_finished:
 		return
+	if _has_pending_click_selection() and _pending_click_selection_source is HariiJarl:
+		if _try_handle_pending_click_selection(card):
+			return
+		_handle_invalid_pending_target_click()
+		return
 	if _pending_freyja_active_prompt != null:
 		if _toggle_freyja_active_target(card):
 			return
@@ -21844,7 +21835,13 @@ func _prompt_harii_jarl_next_choice() -> void:
 		_queued_harii_jarl_prompt_targets.get(card.uid, [])
 	)
 	for chosen_card in _pending_harii_jarl_choices.duplicate():
-		if chosen_card == null or chosen_card not in current_targets:
+		var chosen_uid := str(chosen_card.uid).strip_edges() if chosen_card != null else ""
+		var still_valid := false
+		for current_target in current_targets:
+			if current_target != null and str(current_target.uid).strip_edges() == chosen_uid:
+				still_valid = true
+				break
+		if chosen_card == null or not still_valid:
 			_pending_harii_jarl_choices.erase(chosen_card)
 	var max_summons := HariiJarl.MAX_WARBAND_SUMMONS
 	if _pending_harii_jarl_choices.size() >= max_summons or current_targets.is_empty():
@@ -21852,7 +21849,13 @@ func _prompt_harii_jarl_next_choice() -> void:
 		return
 	var remaining_targets: Array[Card] = []
 	for target in current_targets:
-		if target not in _pending_harii_jarl_choices:
+		var target_uid := str(target.uid).strip_edges() if target != null else ""
+		var already_chosen := false
+		for chosen_card in _pending_harii_jarl_choices:
+			if chosen_card != null and str(chosen_card.uid).strip_edges() == target_uid:
+				already_chosen = true
+				break
+		if not already_chosen:
 			remaining_targets.append(target)
 	if remaining_targets.is_empty():
 		_resolve_harii_jarl_prompt_selection(card)
@@ -21860,8 +21863,24 @@ func _prompt_harii_jarl_next_choice() -> void:
 	_begin_harii_jarl_click_selection()
 
 func _on_harii_jarl_target_selected(chosen_target: Card) -> void:
-	if chosen_target != null and chosen_target not in _pending_harii_jarl_choices:
-		_pending_harii_jarl_choices.append(chosen_target)
+	if chosen_target != null:
+		var chosen_uid := str(chosen_target.uid).strip_edges()
+		var already_chosen := false
+		for existing in _pending_harii_jarl_choices:
+			if existing != null and str(existing.uid).strip_edges() == chosen_uid:
+				already_chosen = true
+				break
+		if not already_chosen:
+			var matched: Card = null
+			if _pending_harii_jarl != null and game_manager != null:
+				var current_targets := _pending_harii_jarl.get_valid_warband_targets(game_manager)
+				for t in current_targets:
+					if t != null and str(t.uid).strip_edges() == chosen_uid:
+						matched = t
+						break
+			if matched == null:
+				matched = chosen_target
+			_pending_harii_jarl_choices.append(matched)
 	_prompt_harii_jarl_next_choice()
 
 func _on_harii_jarl_selection_cancel() -> void:
@@ -21918,9 +21937,22 @@ func _begin_harii_jarl_click_selection() -> void:
 		_resolve_harii_jarl_prompt_selection(card)
 		return
 	var validate_harii_target := func(clicked_card: Card) -> bool:
-		return clicked_card != null and clicked_card in remaining_targets
+		if clicked_card == null:
+			return false
+		var clicked_uid := str(clicked_card.uid).strip_edges()
+		for target in remaining_targets:
+			if target != null and str(target.uid).strip_edges() == clicked_uid:
+				return true
+		return false
 	var confirm_harii_target := func(chosen_card: Card) -> void:
-		_on_harii_jarl_target_selected(chosen_card)
+		if chosen_card != null:
+			var chosen_uid := str(chosen_card.uid).strip_edges()
+			var matched: Card = null
+			for target in remaining_targets:
+				if target != null and str(target.uid).strip_edges() == chosen_uid:
+					matched = target
+					break
+			_on_harii_jarl_target_selected(matched if matched != null else chosen_card)
 	var cancel_harii_target := func() -> void:
 		_on_harii_jarl_selection_cancel()
 	_begin_pending_click_selection(
