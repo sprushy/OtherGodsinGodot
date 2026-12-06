@@ -245,6 +245,7 @@ class CrowdedPlanningBudget:
 	var extra_attack_trials_left := 0
 
 var _crowded_budget: CrowdedPlanningBudget
+var _planning_deadline: int = 0
 # Opt-in decision tracing for summon planning. Set OTHERGODS_BOT_DECISION_LOG=1
 # on the bot's process (practice window or headless server) to print every
 # evaluated summon plan with its score components, so a chosen chump blocker
@@ -1294,10 +1295,12 @@ func _take_main_phase_action() -> bool:
 	return acted
 
 func _choose_main_phase_action() -> bool:
-	# Guard against hangs in the planning search on complex boards.
+	# Bound the planning search: if the board is complex or planning takes
+	# too long, finish the turn instead of hanging the match.
 	var total_board_creatures := _get_board_creatures(bot_player).size() + _get_board_creatures(opponent).size()
-	if total_board_creatures > 10:
+	if total_board_creatures > 6:
 		return false
+	_planning_deadline = Time.get_ticks_msec() + 1500
 	# Compare acting first against attacking now and ending the turn.
 	var mana_budget := bot_player.mana + _ready_brew_mana_gain()
 	var attacks := _get_combat_candidates(mana_budget)
@@ -8521,6 +8524,8 @@ func _guaranteed_attack_casualties(candidate: Dictionary, removed: Array, outcom
 	)
 
 func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed: Card = null, mana_spent: int = 0, occupied_zone: Zone = null, projected_mana: int = -1, additional_committed: Array = [], recruit: Card = null, forecast: Dictionary = {}) -> Dictionary:
+	if _planning_deadline > 0 and Time.get_ticks_msec() > _planning_deadline:
+		return {}
 	var best := {}
 	var best_score := 0
 	var best_lethal_rank := 0
