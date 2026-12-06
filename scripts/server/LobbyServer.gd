@@ -139,10 +139,9 @@ var _ranked_bot_deck_pool_bo3 := RankedBotDeckPoolScript.new(3)
 var _bot_deck_rng := RandomNumberGenerator.new()
 var _lobby_frame_seconds := 0.0
 var _next_bot_self_play_msec := 0
-var _last_bot_self_play_block_reason := ""
+var _bot_self_play_block_log_msec: Dictionary = {}
 var _punch_reflector_port: int = 0
 var _punch_ready_last_msec_by_key: Dictionary = {}
-var _next_bot_self_play_block_log_msec := 0
 var _client_bot_jobs: Dictionary = {}
 # Tournament bot-vs-bot rooms waiting for a volunteer client's local bot worker.
 # Kept separate from ordinary bot work so the bracket can reclaim/requeue a
@@ -4002,12 +4001,17 @@ func _is_available_server_bot_seek(room: LobbyRoom) -> bool:
 ## Rate-limited visibility for why no background bot match is running while the
 ## lobby is otherwise idle. The dedicated lobby prints these to its log file,
 ## so an idle-zero state is never silent.
-func _log_bot_self_play_block(reason: String) -> void:
+##
+## This runs from _process, and several reasons interpolate a live measurement
+## (memory headroom, frame time) that changes on almost every call. Throttle per
+## `key` rather than by message text, otherwise the changing number defeats the
+## rate limit and the dedicated log fills with near-identical warnings.
+func _log_bot_self_play_block(reason: String, key: String = "") -> void:
+	var throttle_key := reason if key.is_empty() else key
 	var now_msec := Time.get_ticks_msec()
-	if reason == _last_bot_self_play_block_reason and now_msec < _next_bot_self_play_block_log_msec:
+	if now_msec < int(_bot_self_play_block_log_msec.get(throttle_key, 0)):
 		return
-	_last_bot_self_play_block_reason = reason
-	_next_bot_self_play_block_log_msec = now_msec + int(BOT_SELF_PLAY_BLOCK_LOG_INTERVAL_SECONDS * 1000)
+	_bot_self_play_block_log_msec[throttle_key] = now_msec + int(BOT_SELF_PLAY_BLOCK_LOG_INTERVAL_SECONDS * 1000)
 	push_warning("Bot self-play not running: %s" % reason)
 
 func _maintain_bot_self_play() -> void:
@@ -4056,12 +4060,12 @@ func _maintain_bot_self_play() -> void:
 		if background.is_empty() and foreground == 0 and overloaded:
 			if headroom >= 0 and headroom < BOT_SELF_PLAY_MEMORY_RESERVE:
 				@warning_ignore("integer_division")
-				_log_bot_self_play_block("Memory headroom %d MB is below the 512 MB reserve." % int(headroom / (1024 * 1024)))
+				_log_bot_self_play_block("Memory headroom %d MB is below the 512 MB reserve." % int(headroom / (1024 * 1024)), "memory_reserve")
 			else:
 				_log_bot_self_play_block("Lobby frame time %d ms exceeds the %d ms shed threshold." % [
 					int(_lobby_frame_seconds * 1000),
 					int(BOT_SELF_PLAY_FRAME_LIMIT * 1000),
-				])
+				], "frame_time")
 		return
 	# The lobby is idle, below target, and should be launching a worker here;
 	# surface whatever is blocking it so an idle-zero state is never silent.
@@ -4073,7 +4077,7 @@ func _maintain_bot_self_play() -> void:
 		_log_bot_self_play_block("Memory headroom %d MB is below the %d MB needed to launch a worker." % [
 			int(headroom / (1024 * 1024)),
 			int((BOT_SELF_PLAY_MEMORY_RESERVE + BOT_SELF_PLAY_MEMORY_PER_WORKER) / (1024 * 1024)),
-		])
+		], "memory_worker")
 		return
 	var capacity_blocker: String = match_supervisor.get_background_worker_capacity_blocker()
 	if not capacity_blocker.is_empty():

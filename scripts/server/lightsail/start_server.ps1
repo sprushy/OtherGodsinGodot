@@ -16,6 +16,8 @@ $ExeCandidates = @(
 )
 $Log = Join-Path $Root "updater.log"
 $LogDir = Join-Path $Root "logs"
+$MaxUpdaterLogBytes = 8MB
+$RetainedUpdaterLogs = 2
 $ProxySetupScript = Join-Path $Root 'Initialize-WebSocketProxy.ps1'
 $LobbyHost = "63.33.96.156"
 $LobbyPort = 22345
@@ -105,6 +107,32 @@ function Write-PunchReflectorStatus {
     Write-Log "Startup: WARNING: punch reflector is not listening on UDP $PunchReflectorBasePort-$($PunchReflectorBasePort + $PunchReflectorPortAttempts - 1); client-hosted bot challenges will show 'Not watchable'. Allow inbound UDP $PunchReflectorBasePort-$($PunchReflectorBasePort + $PunchReflectorPortAttempts - 1) in the Lightsail Networking tab and Windows Firewall, and confirm the deployed build includes the reflector."
 }
 
+## updater.log is append-only and shared by the startup, watchdog, and
+## auto-update tasks, so nothing ever truncates it. Roll it to updater.log.1
+## and updater.log.2 before it grows into a multi-megabyte file that is slow to
+## read over RDP. Called while holding the lifecycle mutex, so the auto-update
+## task cannot be mid-append during the move.
+function Rotate-UpdaterLog {
+    if (-not (Test-Path -LiteralPath $Log)) {
+        return
+    }
+    try {
+        if ((Get-Item -LiteralPath $Log).Length -lt $MaxUpdaterLogBytes) {
+            return
+        }
+    } catch {
+        return
+    }
+    for ($index = $RetainedUpdaterLogs - 1; $index -ge 1; $index--) {
+        $from = "$Log.$index"
+        $to = "$Log.$($index + 1)"
+        if (Test-Path -LiteralPath $from) {
+            Move-Item -LiteralPath $from -Destination $to -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Move-Item -LiteralPath $Log -Destination "$Log.1" -Force -ErrorAction SilentlyContinue
+}
+
 function Remove-OldLogs {
     param(
         [string]$Pattern
@@ -160,6 +188,7 @@ if (-not $SkipMutex) {
 }
 
 try {
+    Rotate-UpdaterLog
     if (Test-Path -LiteralPath $ProxySetupScript) {
         try {
             & $ProxySetupScript -Root $Root
