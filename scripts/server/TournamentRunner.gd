@@ -1307,7 +1307,11 @@ func _tick_round_advances() -> void:
 
 
 func _check_round_complete(tournament: Tournament) -> void:
-	if tournament.status != TournamentScript.STATUS_LIVE:
+	# A paused tournament is still reconcilable once its current round is fully
+	# settled without voids: a void's self-heal, an admin result report, or a
+	# recovered pairing can all clear the round while the bracket is paused.
+	# Without this, any single void freezes the tournament forever.
+	if tournament.status not in [TournamentScript.STATUS_LIVE, TournamentScript.STATUS_PAUSED]:
 		return
 	if not tournament.is_round_complete(tournament.round):
 		return
@@ -1317,6 +1321,7 @@ func _check_round_complete(tournament: Tournament) -> void:
 		and str(final_match.get("state", "")) == TournamentScript.MATCH_DONE \
 		and not str(final_match.get("winner_entrant_id", "")).strip_edges().is_empty()
 	if not tournament.champion_entrant_id.is_empty() or final_match_settled:
+		tournament.status = TournamentScript.STATUS_LIVE
 		_finish_tournament(tournament, "")
 		_store(tournament)
 		broadcast_snapshot(tournament)
@@ -1327,13 +1332,12 @@ func _check_round_complete(tournament: Tournament) -> void:
 		_store(tournament)
 		broadcast_snapshot(tournament)
 		return
+	tournament.status = TournamentScript.STATUS_LIVE
 	if tournament.auto_advance:
 		pending_advances[tournament.id] = int(Time.get_unix_time_from_system()) + INTERMISSION_SECONDS
 	else:
-		tournament.status = TournamentScript.STATUS_PAUSED
 		_store(tournament)
 		broadcast_snapshot(tournament)
-
 
 func _finish_tournament(tournament: Tournament, admin_account_id: String) -> void:
 	if tournament.status == TournamentScript.STATUS_FINISHED:

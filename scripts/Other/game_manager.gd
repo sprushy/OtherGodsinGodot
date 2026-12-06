@@ -2625,6 +2625,12 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 	_begin_declared_combat(attacker, defender)
 	var attacker_controller := attacker.get_controller()
 	var defender_controller := defender.get_controller()
+	if attacker_controller == null or defender_controller == null:
+		print("Combat aborted: missing controller for " + attacker.card_name + " vs " + defender.card_name + ".")
+		_temporary_combat_follower_damage_reversed = false
+		if continue_callback.is_valid():
+			continue_callback.call()
+		return false
 	var finish := func() -> void:
 		_notify_after_combat(attacker, defender)
 		_destroy_tokens_after_combat([attacker, defender])
@@ -2978,6 +2984,12 @@ func resolve_combat_with_continuation(
 	_begin_declared_combat(attacker, defender)
 	var attacker_controller := attacker.get_controller()
 	var defender_controller := defender.get_controller()
+	if attacker_controller == null or defender_controller == null:
+		print("Combat aborted: missing controller for " + attacker.card_name + " vs " + defender.card_name + ".")
+		_temporary_combat_follower_damage_reversed = false
+		if continue_callback.is_valid():
+			continue_callback.call()
+		return false
 	var finish := func() -> void:
 		_notify_after_combat(attacker, defender)
 		_destroy_tokens_after_combat([attacker, defender])
