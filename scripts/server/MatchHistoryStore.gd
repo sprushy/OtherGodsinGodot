@@ -347,7 +347,12 @@ func get_bot_deck_results() -> Array[Dictionary]:
 	_sorted_bot_match_ids = updated_ids
 	for index in range(start, _sorted_bot_match_ids.size()):
 		var match_id := _sorted_bot_match_ids[index]
-		var entry: Dictionary = _matches_by_id[match_id]
+		# Stale ids (compaction, an older counting scheme, or a result file that
+		# vanished between scans) must skip instead of aborting the whole page.
+		var entry_variant = _matches_by_id.get(match_id, {})
+		if not (entry_variant is Dictionary) or (entry_variant as Dictionary).is_empty():
+			continue
+		var entry: Dictionary = entry_variant
 		if entry.has("bot_deck_result"):
 			var legacy: Dictionary = entry["bot_deck_result"].duplicate(true)
 			legacy["match_id"] = match_id
@@ -375,7 +380,10 @@ func get_recent_bot_matches(limit: int = 50, before_match_id: String = "") -> Di
 	var next_cursor := ""
 	for index in range(start, -1, -1):
 		var match_id := _sorted_bot_match_ids[index]
-		var entry: Dictionary = _matches_by_id[match_id]
+		var entry_variant = _matches_by_id.get(match_id, {})
+		if not (entry_variant is Dictionary) or (entry_variant as Dictionary).is_empty():
+			continue
+		var entry: Dictionary = entry_variant
 		if entry.get("bot_deck_results", []).size() != 2:
 			continue
 		if matches.size() >= limit:
@@ -397,7 +405,10 @@ func get_recent_match_activities(limit: int = 12, eliminated_bot_match_ids: Dict
 	for index in range(match_ids.size() - 1, -1, -1):
 		if activities.size() >= maxi(1, limit):
 			break
-		var entry: Dictionary = _matches_by_id[match_ids[index]]
+		var entry_variant = _matches_by_id.get(match_ids[index], {})
+		if not (entry_variant is Dictionary) or (entry_variant as Dictionary).is_empty():
+			continue
+		var entry: Dictionary = entry_variant
 		var has_bot_results: bool = not entry.get("bot_deck_results", []).is_empty()
 		if not bool(entry.get("advances_rank", false)) and not has_bot_results:
 			continue
@@ -731,7 +742,10 @@ func _replay_ranked_history(account_id: String, best_of: int, stop_before_match_
 	for match_id in match_ids:
 		if match_id == stop_before_match_id:
 			break
-		var entry: Dictionary = _matches_by_id[match_id]
+		var entry_variant = _matches_by_id.get(match_id, {})
+		if not (entry_variant is Dictionary) or (entry_variant as Dictionary).is_empty():
+			continue
+		var entry: Dictionary = entry_variant
 		# Keep older results without a format on the original Bo1 ladder.
 		if int(entry.get("best_of", 1)) != best_of:
 			continue
@@ -909,6 +923,31 @@ func get_match_entry(match_id: String) -> Dictionary:
 	if _uses_dedicated_results:
 		_load_dedicated_results()
 	return _get_match_entry(resolved_match_id)
+
+
+## Every recorded result for one bracket pairing, used to recover a result when
+## the bracket lost the match id (for example a restart void from an older
+## build that cleared it).
+func find_tournament_match_entries(tournament_id: String, match_key: String) -> Array[Dictionary]:
+	var resolved_tournament_id := tournament_id.strip_edges()
+	var resolved_key := match_key.strip_edges()
+	var entries: Array[Dictionary] = []
+	if resolved_tournament_id.is_empty() or resolved_key.is_empty():
+		return entries
+	_ensure_loaded()
+	if _uses_dedicated_results:
+		_load_dedicated_results()
+	for match_id_variant in _matches_by_id.keys():
+		var entry_variant = _matches_by_id.get(match_id_variant, {})
+		if not (entry_variant is Dictionary):
+			continue
+		var entry: Dictionary = entry_variant
+		if str(entry.get("tournament_id", "")).strip_edges() != resolved_tournament_id:
+			continue
+		if str(entry.get("tournament_match_key", "")).strip_edges() != resolved_key:
+			continue
+		entries.append(entry.duplicate(true))
+	return entries
 
 
 func _get_match_entry(match_id: String) -> Dictionary:

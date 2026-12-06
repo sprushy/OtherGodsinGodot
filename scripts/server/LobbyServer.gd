@@ -947,12 +947,16 @@ func _handle_login_account(peer_id: int, payload: Dictionary) -> void:
 	var account_username := str(account.get("username", "")).strip_edges()
 	if account_username.is_empty():
 		account_username = str(account.get("email", requested_email)).strip_edges()
+	# Login-stage breadcrumbs: each step prints once so a fatal abort after the
+	# account lookup still names the last completed phase in the lobby log.
+	print("[LOGIN] peer=%d stage=account_ok user=%s" % [peer_id, account_username])
 	var profile: Dictionary = profile_store.login_profile(
 		"",
 		account_username,
 		str(account.get("account_id", "")),
 		account_username
 	)
+	print("[LOGIN] peer=%d stage=profile_ok profile=%s" % [peer_id, str(profile.get("profile_id", ""))])
 	_complete_login_for_peer(
 		peer_id,
 		str(profile.get("display_name", account_username)),
@@ -963,6 +967,7 @@ func _handle_login_account(peer_id: int, payload: Dictionary) -> void:
 		LobbyProtocolScript.LOGIN_ACCOUNT,
 		bool(account.get("accepts_game_updates", false))
 	)
+	print("[LOGIN] peer=%d stage=login_complete" % peer_id)
 
 func _handle_update_account_settings(peer_id: int, payload: Dictionary) -> void:
 	var session: Dictionary = _get_session_for_peer(peer_id)
@@ -1070,12 +1075,15 @@ func _complete_login_for_peer(
 	existing["is_admin"] = _is_admin_username(username) or _is_admin_username(player_name)
 	sessions_by_id[str(existing.get("session_id", ""))] = existing
 	var session_id := str(existing.get("session_id", "")).strip_edges()
+	print("[LOGIN] peer=%d stage=session_ready session=%s" % [peer_id, session_id])
 	var room_snapshot: Dictionary = {}
 	var room_id := str(room_id_by_session.get(session_id, "")).strip_edges()
 	if not room_id.is_empty() and rooms_by_id.has(room_id):
 		room_snapshot = rooms_by_id[room_id].to_snapshot(sessions_by_id)
 	var active_match_info := _build_active_match_info_for_session(session_id)
+	print("[LOGIN] peer=%d stage=active_match_info matches=%d" % [peer_id, active_match_info.size()])
 	_trace("login accepted for peer %d as session %s" % [peer_id, str(existing.get("session_id", ""))])
+	print("[LOGIN] peer=%d stage=hello_ok_sending" % peer_id)
 	_send_to_peer(peer_id, LobbyProtocolScript.HELLO_OK, {
 		"session_id": str(existing.get("session_id", "")),
 		"reconnect_token": str(existing.get("reconnect_token", "")),
@@ -1105,7 +1113,9 @@ func _complete_login_for_peer(
 	if not room_id.is_empty() and rooms_by_id.has(room_id):
 		var restored_room: LobbyRoom = rooms_by_id[room_id]
 		_broadcast_room_snapshot(restored_room)
+	print("[LOGIN] peer=%d stage=hello_ok_sent" % peer_id)
 	_send_room_list_to_peer(peer_id)
+	print("[LOGIN] peer=%d stage=room_list_sent" % peer_id)
 	if not room_id.is_empty() and rooms_by_id.has(room_id):
 		_try_assign_match(rooms_by_id[room_id])
 

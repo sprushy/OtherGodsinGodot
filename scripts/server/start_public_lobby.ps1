@@ -1,6 +1,7 @@
 param(
     [switch]$StopOnly,
-    [string]$ReadyFile = ""
+    [string]$ReadyFile = "",
+    [switch]$Trace
 )
 
 $ErrorActionPreference = "Stop"
@@ -55,8 +56,26 @@ if (-not (Test-Path -LiteralPath $ServerExe)) {
     throw "Server executable not found at $ServerExe"
 }
 
+# Keep the lobby's own stdout/stderr. Without --log-file the only copy of a
+# crash (including the engine FATAL line) lived in the transient console window
+# of the Start-Process child and was lost when the process aborted. The crash
+# handler's native backtrace goes straight to stderr, so that stream is
+# redirected to its own file as well.
+$LobbyLogDir = Join-Path (Split-Path -Parent $ServerExe) "server_runtime\logs"
+New-Item -ItemType Directory -Force -Path $LobbyLogDir | Out-Null
+$LobbyLogFile = Join-Path $LobbyLogDir "public_lobby.log"
+$LobbyErrorFile = Join-Path $LobbyLogDir "public_lobby.stderr.log"
+$LobbyTraceFile = Join-Path $LobbyLogDir "public_lobby.trace.log"
+foreach ($existingLog in @($LobbyLogFile, $LobbyErrorFile)) {
+    if (Test-Path -LiteralPath $existingLog) {
+        Copy-Item -LiteralPath $existingLog -Destination "$existingLog.previous" -Force
+    }
+}
+
 $Arguments = @(
     "--headless"
+    "--log-file"
+    $LobbyLogFile
     "--"
     "server_mode=lobby"
     "lobby_host=$LobbyHost"
@@ -66,6 +85,12 @@ $Arguments = @(
 if ($ReadyFile.Trim()) {
     $Arguments += "ready_file=$ReadyFile"
 }
+if ($Trace) {
+    $Arguments += "trace_file=$LobbyTraceFile"
+}
 
-Start-Process -FilePath $ServerExe -ArgumentList $Arguments -WorkingDirectory $RepoRoot
+Start-Process -FilePath $ServerExe -ArgumentList $Arguments -WorkingDirectory $RepoRoot `
+    -RedirectStandardError $LobbyErrorFile
 Write-Host "Started public lobby server at $LobbyHost`:$LobbyPort"
+Write-Host " - log:    $LobbyLogFile"
+Write-Host " - stderr: $LobbyErrorFile"

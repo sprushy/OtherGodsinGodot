@@ -15,6 +15,8 @@ const ASSIGNMENT_TICK_SECONDS := 1.0
 const MAINTENANCE_TICK_SECONDS := 5.0
 const INTERMISSION_SECONDS := 90
 const CAPACITY_LOG_COOLDOWN_SECONDS := 60
+const RESTART_VOID_NOTE := "Match server was gone after lobby restart."
+const RESTART_RECOVERY_NOTE := "Result recovered after the lobby restart."
 
 var lobby = null
 var store = null
@@ -29,6 +31,7 @@ var assignment_failures_by_key: Dictionary = {}
 var _assignment_elapsed: float = 0.0
 var _maintenance_elapsed: float = 0.0
 var _last_capacity_log_unix: int = 0
+var _restore_reconciled := false
 
 
 func _init(p_lobby = null) -> void:
@@ -51,6 +54,7 @@ func get_tournament(tournament_id: String) -> Tournament:
 
 
 func restore_from_disk() -> void:
+	_restore_reconciled = false
 	tournaments.clear()
 	for entry in store.list_tournaments():
 		tournaments[entry.id] = entry
@@ -58,7 +62,6 @@ func restore_from_disk() -> void:
 		var tournament: Tournament = tournaments[tournament_id]
 		if tournament.status not in [TournamentScript.STATUS_FINISHED, TournamentScript.STATUS_CANCELLED]:
 			_recreate_bot_sessions(tournament)
-			_void_stale_matches(tournament)
 			store.save_tournament(tournament)
 	_refresh_tournament_availability()
 
@@ -80,6 +83,15 @@ func is_bot_session_in_use(session_id: String) -> bool:
 func tick(delta: float) -> void:
 	if lobby == null:
 		return
+	# Reconcile pairings after the first tick, not in _init: the lobby restores
+	# and adopts match runtimes in start_server, which runs after this runner is
+	# constructed. Recovering the authoritative result before voiding also keeps
+	# a crash after the match server wrote its result from dropping the bracket
+	# result while recent games and the ladder already show it.
+	if not _restore_reconciled and _match_history_results_ready():
+		_restore_reconciled = true
+		# The first pass may also repair a restart void left by an older build.
+		_reconcile_stale_tournaments(true)
 	_assignment_elapsed += delta
 	_maintenance_elapsed += delta
 	if _assignment_elapsed >= ASSIGNMENT_TICK_SECONDS:
@@ -87,8 +99,22 @@ func tick(delta: float) -> void:
 		_tick_assignments()
 	if _maintenance_elapsed >= MAINTENANCE_TICK_SECONDS:
 		_maintenance_elapsed = 0.0
+		# Also settles a pairing whose match runtime vanished without a restart
+		# (for example, the lobby room was closed before match_closed ran).
+		# Wait for the async dedicated-result scan: while it runs, a recovered
+		# result would look missing and the pairing would be voided.
+		if _match_history_results_ready():
+			_reconcile_stale_tournaments()
 		_tick_round_advances()
 		_tick_deadlines()
+
+
+func _match_history_results_ready() -> bool:
+	if lobby == null or lobby.match_history_store == null:
+		return true
+	if lobby.match_history_store.has_method("is_dedicated_results_loading"):
+		return not bool(lobby.match_history_store.is_dedicated_results_loading())
+	return true
 
 
 # --- Client requests ---------------------------------------------------------
@@ -615,13 +641,27 @@ func on_match_assignment_released(room, reason: String) -> void:
 func _resolve_authoritative_winner(tournament: Tournament, bracket_match: Dictionary, match_id: String) -> Dictionary:
 	lobby._ensure_match_history_store()
 	var entry: Dictionary = lobby.match_history_store.get_match_entry(match_id)
+	return _resolve_winner_from_entry(tournament, bracket_match, _validated_tournament_entry(tournament, bracket_match, entry), match_id)
+
+
+func _validated_tournament_entry(tournament: Tournament, bracket_match: Dictionary, entry: Dictionary) -> Dictionary:
+	if entry.is_empty():
+		return {}
 	var expected_key := str(bracket_match.get("key", "")).strip_edges()
-	if not entry.is_empty():
-		var result_key := str(entry.get("tournament_match_key", "")).strip_edges()
-		if not result_key.is_empty() and not expected_key.is_empty() and result_key != expected_key:
-			entry = {}
-	var a_session := _session_id_for_entrant(tournament, str(bracket_match.get("a_entrant_id", "")))
-	var b_session := _session_id_for_entrant(tournament, str(bracket_match.get("b_entrant_id", "")))
+	var result_key := str(entry.get("tournament_match_key", "")).strip_edges()
+	if not result_key.is_empty() and not expected_key.is_empty() and result_key != expected_key:
+		return {}
+	var result_tournament_id := str(entry.get("tournament_id", "")).strip_edges()
+	if not result_tournament_id.is_empty() and result_tournament_id != tournament.id:
+		return {}
+	return entry
+
+
+func _resolve_winner_from_entry(tournament: Tournament, bracket_match: Dictionary, entry: Dictionary, match_id: String) -> Dictionary:
+	var a_entrant_id := str(bracket_match.get("a_entrant_id", ""))
+	var b_entrant_id := str(bracket_match.get("b_entrant_id", ""))
+	var a_session := _session_id_for_entrant(tournament, a_entrant_id)
+	var b_session := _session_id_for_entrant(tournament, b_entrant_id)
 	var score: Dictionary = {"a": 0, "b": 0}
 	var match_session = lobby.get_match_session(match_id)
 	if match_session != null:
@@ -638,20 +678,22 @@ func _resolve_authoritative_winner(tournament: Tournament, bracket_match: Dictio
 			var wins: Array = []
 			if wins_variant is Array:
 				wins = wins_variant as Array
-			var wins_by_session: Dictionary = {}
+			var wins_by_entrant: Dictionary = {}
 			for player_variant in entry.get("players", []):
 				if not (player_variant is Dictionary):
 					continue
 				var player_entry: Dictionary = player_variant as Dictionary
-				var session_id := str(player_entry.get("session_id", "")).strip_edges()
 				var player_index := int(player_entry.get("player_index", -1))
-				if session_id.is_empty() or player_index < 0 or player_index >= wins.size():
+				if player_index < 0 or player_index >= wins.size():
 					continue
-				wins_by_session[session_id] = int(wins[player_index])
-			if not wins_by_session.is_empty():
+				var wins_entrant_id := _entrant_id_for_result_player(tournament, bracket_match, player_entry)
+				if wins_entrant_id.is_empty():
+					continue
+				wins_by_entrant[wins_entrant_id] = int(wins[player_index])
+			if not wins_by_entrant.is_empty():
 				score = {
-					"a": int(wins_by_session.get(a_session, 0)),
-					"b": int(wins_by_session.get(b_session, 0)),
+					"a": int(wins_by_entrant.get(a_entrant_id, 0)),
+					"b": int(wins_by_entrant.get(b_entrant_id, 0)),
 				}
 		for player_variant in entry.get("players", []):
 			if not (player_variant is Dictionary):
@@ -659,15 +701,11 @@ func _resolve_authoritative_winner(tournament: Tournament, bracket_match: Dictio
 			var player_entry: Dictionary = player_variant as Dictionary
 			if str(player_entry.get("result", "")).strip_edges().to_lower() != "win":
 				continue
-			var session_id := str(player_entry.get("session_id", "")).strip_edges()
-			var account_id := str(player_entry.get("account_id", "")).strip_edges()
-			var entrant := tournament.find_entrant_by_session(session_id)
-			if entrant.is_empty() and not account_id.is_empty():
-				entrant = tournament.find_entrant_by_account(account_id)
-			if entrant.is_empty():
+			var winner_entrant_id := _entrant_id_for_result_player(tournament, bracket_match, player_entry)
+			if winner_entrant_id.is_empty():
 				continue
 			return {
-				"winner_entrant_id": str(entrant.get("entrant_id", "")),
+				"winner_entrant_id": winner_entrant_id,
 				"score": score,
 			}
 	# Fallback: a decisive in-memory series is still authoritative enough when
@@ -678,6 +716,51 @@ func _resolve_authoritative_winner(tournament: Tournament, bracket_match: Dictio
 		if not entrant.is_empty():
 			return {"winner_entrant_id": str(entrant.get("entrant_id", "")), "score": score}
 	return {"winner_entrant_id": "", "score": score}
+
+
+## Map one player entry from a result file back to a bracket entrant. The seat
+## map persisted at pairing time is the durable path: after a lobby restart a
+## bot entrant gets a new lobby session, so the launch-time session id in the
+## result file no longer matches the entrant's current session.
+func _entrant_id_for_result_player(tournament: Tournament, bracket_match: Dictionary, player_entry: Dictionary) -> String:
+	var session_id := str(player_entry.get("session_id", "")).strip_edges()
+	var seat_map = bracket_match.get("seat_entrant_by_session", {})
+	if seat_map is Dictionary and not session_id.is_empty():
+		var seat_entrant_id := str((seat_map as Dictionary).get(session_id, "")).strip_edges()
+		if not seat_entrant_id.is_empty() and not tournament.find_entrant(seat_entrant_id).is_empty():
+			return seat_entrant_id
+	if not session_id.is_empty():
+		var session_entrant := tournament.find_entrant_by_session(session_id)
+		if not session_entrant.is_empty():
+			return str(session_entrant.get("entrant_id", ""))
+	var account_id := str(player_entry.get("account_id", "")).strip_edges()
+	if not account_id.is_empty():
+		var account_entrant := tournament.find_entrant_by_account(account_id)
+		if not account_entrant.is_empty():
+			return str(account_entrant.get("entrant_id", ""))
+	# Older brackets have no seat map. Match the display name only when it
+	# identifies exactly one side of this pairing.
+	return _entrant_id_by_display_name(tournament, bracket_match, player_entry)
+
+
+func _entrant_id_by_display_name(tournament: Tournament, bracket_match: Dictionary, player_entry: Dictionary) -> String:
+	var player_name := str(player_entry.get("player_name", "")).strip_edges()
+	var username := str(player_entry.get("username", "")).strip_edges()
+	if player_name.is_empty() and username.is_empty():
+		return ""
+	var candidates: Array[String] = []
+	for side in ["a_entrant_id", "b_entrant_id"]:
+		var entrant := tournament.find_entrant(str(bracket_match.get(side, "")))
+		if entrant.is_empty():
+			continue
+		var entrant_name := str(entrant.get("player_name", "")).strip_edges()
+		var entrant_username := str(entrant.get("username", "")).strip_edges()
+		if (not player_name.is_empty() and player_name == entrant_name) \
+				or (not username.is_empty() and username == entrant_username):
+			candidates.append(str(entrant.get("entrant_id", "")))
+	if candidates.size() == 1:
+		return candidates[0]
+	return ""
 
 
 # --- Status actions ----------------------------------------------------------
@@ -910,6 +993,12 @@ func _prepare_pairing_room(tournament: Tournament, bracket_match: Dictionary) ->
 		return false
 	room.set_ready(host_session, true)
 	room.set_ready(guest_session, true)
+	# Persist the launch session for each bracket seat so a result file can be
+	# mapped back to its entrant after a restart recreates bot sessions.
+	bracket_match["seat_entrant_by_session"] = {
+		a_session: a_id,
+		b_session: b_id,
+	}
 	bracket_match["lobby_room_id"] = str(room.room_id)
 	bracket_match["state"] = TournamentScript.MATCH_ROOM_OPEN
 	bracket_match["deadline_unix"] = int(Time.get_unix_time_from_system()) + tournament.round_deadline_seconds
@@ -1271,9 +1360,49 @@ func _cleanup_tournament_bots(tournament: Tournament) -> void:
 		entrant["lobby_session_id"] = ""
 
 
-func _void_stale_matches(tournament: Tournament) -> void:
+func _reconcile_stale_tournaments(include_void_recovery: bool = false) -> void:
+	for tournament_variant in tournaments.values():
+		var tournament: Tournament = tournament_variant as Tournament
+		if tournament == null or tournament.status in [TournamentScript.STATUS_FINISHED, TournamentScript.STATUS_CANCELLED]:
+			continue
+		if not _reconcile_stale_matches(tournament, include_void_recovery):
+			continue
+		_store(tournament)
+		broadcast_snapshot(tournament)
+		_check_round_complete(tournament)
+
+
+## Settle pairings whose match runtime did not survive the restart. A finished
+## match is still authoritative when its result file is on disk even if the
+## lobby died before _on_match_closed ran, so recover that result before
+## falling back to a void.
+func _reconcile_stale_matches(tournament: Tournament, include_void_recovery: bool = false) -> bool:
+	var changed := false
 	for bracket_match in tournament.matches:
-		if str(bracket_match.get("state", "")) not in [TournamentScript.MATCH_ASSIGNED, TournamentScript.MATCH_ROOM_OPEN]:
+		var state := str(bracket_match.get("state", ""))
+		if state == TournamentScript.MATCH_VOID:
+			# Older builds cleared the match id when voiding after a restart, so
+			# recover from any recorded result for this pairing on the first pass.
+			if not include_void_recovery or str(bracket_match.get("note", "")).strip_edges() != RESTART_VOID_NOTE:
+				continue
+			var history_result := _recover_void_from_history(tournament, bracket_match)
+			var history_winner := str(history_result.get("winner_entrant_id", ""))
+			if history_winner.is_empty():
+				continue
+			if not tournament.record_match_result(
+				str(bracket_match.get("key", "")),
+				history_winner,
+				history_result.get("score", bracket_match.get("score", {}))
+			):
+				continue
+			bracket_match["note"] = RESTART_RECOVERY_NOTE
+			tournament.add_admin_log("restart_result_recovery", "", {
+				"match_key": str(bracket_match.get("key", "")),
+				"winner_entrant_id": history_winner,
+			})
+			changed = true
+			continue
+		if state not in [TournamentScript.MATCH_ASSIGNED, TournamentScript.MATCH_ROOM_OPEN]:
 			continue
 		var match_id := str(bracket_match.get("server_match_id", "")).strip_edges()
 		if match_id.is_empty() or lobby.get_match_session(match_id) != null:
@@ -1282,8 +1411,62 @@ func _void_stale_matches(tournament: Tournament) -> void:
 		# supervisor, but they are still live pairings.
 		if lobby.is_tournament_bot_work_match(match_id):
 			continue
-		tournament.void_match(str(bracket_match.get("key", "")), "Match server was gone after lobby restart.")
+		var result := _resolve_authoritative_winner(tournament, bracket_match, match_id)
+		var winner_id := str(result.get("winner_entrant_id", ""))
+		if not winner_id.is_empty():
+			if not tournament.record_match_result(
+				str(bracket_match.get("key", "")),
+				winner_id,
+				result.get("score", bracket_match.get("score", {}))
+			):
+				continue
+			bracket_match["note"] = RESTART_RECOVERY_NOTE
+			tournament.add_admin_log("restart_result_recovery", "", {
+				"match_key": str(bracket_match.get("key", "")),
+				"server_match_id": match_id,
+				"winner_entrant_id": winner_id,
+			})
+			_close_match_room(tournament, bracket_match)
+			changed = true
+			continue
+		tournament.void_match(str(bracket_match.get("key", "")), RESTART_VOID_NOTE)
 		bracket_match["server_match_id"] = ""
+		_close_match_room(tournament, bracket_match)
+		changed = true
+	return changed
+
+
+## A void left by a restart in an older build no longer carries its match id, so
+## find recorded results for this pairing by tournament id + bracket key. Only a
+## single consistent winner is accepted; conflicting files stay void for the
+## admin to resolve.
+func _recover_void_from_history(tournament: Tournament, bracket_match: Dictionary) -> Dictionary:
+	var match_key := str(bracket_match.get("key", "")).strip_edges()
+	if match_key.is_empty():
+		return {}
+	lobby._ensure_match_history_store()
+	if lobby.match_history_store == null:
+		return {}
+	var entries: Array[Dictionary] = lobby.match_history_store.find_tournament_match_entries(tournament.id, match_key)
+	var recovered_winner := ""
+	var recovered_score: Dictionary = {}
+	for entry in entries:
+		var result := _resolve_winner_from_entry(
+			tournament,
+			bracket_match,
+			_validated_tournament_entry(tournament, bracket_match, entry),
+			str(entry.get("match_id", ""))
+		)
+		var candidate_winner := str(result.get("winner_entrant_id", ""))
+		if candidate_winner.is_empty():
+			continue
+		if not recovered_winner.is_empty() and recovered_winner != candidate_winner:
+			return {}
+		recovered_winner = candidate_winner
+		recovered_score = result.get("score", {})
+	if recovered_winner.is_empty():
+		return {}
+	return {"winner_entrant_id": recovered_winner, "score": recovered_score}
 
 
 func _ranked_points_for_account(account_id: String, best_of: int) -> float:

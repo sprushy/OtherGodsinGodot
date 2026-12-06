@@ -391,10 +391,16 @@ not delete finished tournaments.
 - **Player in a public match**: wait, do not force-close their match. Add a
   visible "Your tournament match is waiting" notice in the lobby.
 - **Lobby restart**: on `_ready`, load tournaments in `live`/`seeded` state.
-  Recreate bot sessions for surviving bot entrants. Any match with a
-  `server_match_id` not present in `match_supervisor.active_matches` is marked
-  `void` (do not auto-award), and the admin gets a snapshot showing what needs
-  resolving. Registration deadlines are re-evaluated on load.
+  Recreate bot sessions for surviving bot entrants. After `start_server` has
+  restored sessions and adopted still-running match runtimes, any match with a
+  `server_match_id` not present in `match_supervisor.active_matches` is settled
+  in this order: recover the authoritative result from `MatchHistoryStore` (a
+  crash after the match server wrote the result still updates the bracket, and
+  the run is not treated as an auto-award because the match server recorded
+  it), otherwise mark `void` and let the admin resolve it. A `void` left by an
+  older build is retried once by scanning recorded results for that
+  `tournament_id` + bracket key. Registration deadlines are re-evaluated on
+  load.
 - **Admin disconnects**: the tournament keeps running; it is server state, not
   a client session. Admin actions can also be invoked from the dedicated
   server entry points (public methods on `LobbyServer`), matching how
