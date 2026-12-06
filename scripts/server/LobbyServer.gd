@@ -6512,6 +6512,11 @@ func _poll_maintenance_state() -> void:
 		if match_supervisor != null:
 			match_supervisor.persist_sessions_for_restart()
 		_persist_live_state_for_restart()
+		# The update replaces this executable, so every match runtime is stopped
+		# during the swap. Settle in-progress pairings now with a visible note,
+		# or the bracket would be left with a pairing that never resolves.
+		if tournament_runner != null:
+			tournament_runner.on_maintenance_begin(str(state.get("reason", "")))
 		_broadcast_maintenance_notice(true, state)
 	else:
 		_maintenance_notice_state = {}

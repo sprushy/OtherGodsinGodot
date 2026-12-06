@@ -15,6 +15,7 @@ $Exe  = if (Test-Path -LiteralPath $PreferredExe) { $PreferredExe } elseif (Test
 $Zip  = Join-Path $Root "OtherGodsServer-windows.zip"
 $VersionFile = Join-Path $Root "release_version.txt"
 $Log  = Join-Path $Root "updater.log"
+$MaintenancePath = Join-Path $Root "server_runtime\server_data\maintenance_state.json"
 $LifecycleMutexName = "Global\OtherGodsServerLifecycle"
 
 function Write-Log($m) {
@@ -27,6 +28,56 @@ function Ensure-ServerRunning {
     }
     & $StartupScript -SkipMutex
 }
+
+# The shared maintenance file is how the lobby and every dedicated match server
+# learn that the lobby is about to disappear. Written before the hard stop: match
+# servers freeze their clocks instead of aborting the match as "Lobby supervisor
+# exited", and the lobby snapshots live state and notifies players. Without it
+# every update dropped all sessions, rooms, and tournament pairings.
+#
+# Godot's JSON parser rejects a UTF-8 BOM, so write without one.
+function Write-MaintenanceJson([System.Collections.Specialized.OrderedDictionary]$State) {
+    $directory = Split-Path -Parent $MaintenancePath
+    if (-not (Test-Path -LiteralPath $directory)) {
+        $null = New-Item -ItemType Directory -Path $directory -Force
+    }
+    $json = $State | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($MaintenancePath, $json, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Set-MaintenanceActive([string]$Reason, [int]$EtaSeconds) {
+    try {
+        Write-MaintenanceJson ([ordered]@{
+            active      = $true
+            reason      = $Reason
+            began_unix  = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            eta_seconds = $EtaSeconds
+        })
+        Write-Log "Maintenance: announced '$Reason' (eta ${EtaSeconds}s) before stopping the lobby."
+    } catch {
+        Write-Log "Maintenance: could not write $MaintenancePath - $($_.Exception.Message)"
+    }
+}
+
+function Clear-MaintenanceWindow {
+    try {
+        if (Test-Path -LiteralPath $MaintenancePath) {
+            Write-MaintenanceJson ([ordered]@{
+                active     = $false
+                ended_unix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            })
+        }
+        Write-Log "Maintenance: ended; match servers resume on their next poll."
+    } catch {
+        Write-Log "Maintenance: could not clear $MaintenancePath - $($_.Exception.Message)"
+    }
+}
+
+# The lobby and every dedicated match runtime share one executable name, and the
+# update has to replace that executable, so the name-based stop is intentional:
+# Windows will not let a running image be overwritten. What makes it safe is the
+# maintenance file written above, which the lobby uses to settle in-progress
+# tournament pairings before it dies.
 
 function Normalize-Version {
     param(
@@ -178,6 +229,11 @@ try {
         Expand-Archive -LiteralPath $stagingZip -DestinationPath $stagingExtract -Force
         Write-Log "Update: release staged; stopping server for the file swap."
 
+        # Announce first, then give the lobby (1s poll) and each match runtime
+        # (3s poll) time to freeze before the lobby disappears.
+        Set-MaintenanceActive "Server update to $latest" 240
+        Start-Sleep -Seconds 8
+
         Stop-Process -Name OtherGodsServer -Force -ErrorAction SilentlyContinue
         Stop-Process -Name OtherGodsServer_console -Force -ErrorAction SilentlyContinue
         Stop-Process -Name ClaudeOtherGodsServer -Force -ErrorAction SilentlyContinue
@@ -224,6 +280,9 @@ try {
     Set-Content -LiteralPath $VersionFile -Value $latest -NoNewline
     Write-Log "Update: installed $latest; restarting."
     Ensure-ServerRunning
+    # start_server.ps1 only returns once the lobby listeners are up, and the new
+    # lobby has already restored sessions and adopted paused matches by then.
+    Clear-MaintenanceWindow
     Write-Log "Updated to $latest and restarted."
 } catch {
     Write-Log "ERROR: $($_.Exception.Message)"

@@ -13,7 +13,13 @@ const SERVER_MODE_PLAYER_HOST := "player_host"
 ## consume a dedicated server subprocess.
 const SERVER_MODE_LOCAL_BOT_HOST := "local_bot_host"
 const BOT_SESSION_PREFIX := "BOT_"
-const SUPERVISOR_HEARTBEAT_TIMEOUT_SECONDS := 30
+## A match runtime aborts itself as "Lobby supervisor exited" once the supervisor
+## heartbeat has been stale for this long. It has to clear the whole file swap:
+## the updater hard-stops the lobby, copies ~40 MB of files (retrying while they
+## are still locked), and relaunches. 30s sat right on that boundary, so every
+## update killed live matches; 120s leaves room for a slow swap, and the shared
+## maintenance file is what pauses matches during the gap.
+const SUPERVISOR_HEARTBEAT_TIMEOUT_SECONDS := 120
 
 var match_id: String = ""
 var room_id: String = ""

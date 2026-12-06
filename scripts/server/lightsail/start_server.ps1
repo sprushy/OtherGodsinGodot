@@ -172,6 +172,33 @@ function Resolve-LaunchPath {
     return $PreferredExe
 }
 
+# The updater writes a shared maintenance file before it stops the lobby, and
+# ends it after a clean restart. If the updater could not finish (crash, failed
+# start, killed copy), that file would keep matches paused for its two-hour
+# staleness bound, so end it here whenever the lobby is confirmed listening
+# again. Nothing else ever sets this file.
+function Complete-MaintenanceWindow {
+    $maintenancePath = Join-Path $Root 'server_runtime\server_data\maintenance_state.json'
+    if (-not (Test-Path -LiteralPath $maintenancePath)) {
+        return
+    }
+    try {
+        $state = Get-Content -LiteralPath $maintenancePath -Raw | ConvertFrom-Json
+        if (-not $state.active) {
+            return
+        }
+        $ended = [ordered]@{
+            active     = $false
+            ended_unix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        }
+        $json = $ended | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($maintenancePath, $json, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Log "Startup: lobby is serving again; ended the stale maintenance window."
+    } catch {
+        Write-Log "Startup: could not clear $maintenancePath - $($_.Exception.Message)"
+    }
+}
+
 $mutex = $null
 $acquiredMutex = $false
 if (-not $SkipMutex) {
@@ -209,6 +236,7 @@ try {
     if ((Test-LobbyListener) -and (Test-WebSocketProxyReady)) {
         Write-Log "Startup: lobby listeners already healthy on UDP $LobbyPort and WebSocket TCP $WebSocketPort."
         Write-PunchReflectorStatus
+        Complete-MaintenanceWindow
         return
     }
     if (Test-Path -LiteralPath $ProxySetupScript) {
@@ -249,12 +277,11 @@ try {
     $godotLogPath = Join-Path $LogDir "server-$timestamp.godot.log"
     $tracePath = Join-Path $LogDir "server-$timestamp.trace.log"
 
-    # Human-vs-human match subprocess cap (cores-1 would be 1 on this 2 vCPU
-    # box). Server-bot challenge matches run in the challenger's client, so
-    # this budget stays reserved for real human matches.
-    if ([string]::IsNullOrEmpty($env:OTHERGODS_MAX_HUMAN_MATCHES)) {
-        $env:OTHERGODS_MAX_HUMAN_MATCHES = "6"
-    }
+    # Deliberately leave OTHERGODS_MAX_HUMAN_MATCHES unset. MatchSupervisor
+    # derives the concurrent human match cap from logical cores (cores - 1, so 1
+    # on a 2 vCPU box) and from free memory. Forcing "6" here let a 1.96 GB
+    # instance accept four concurrent tournament pairings, which paged the box
+    # into the ground instead of returning the "server is full" message.
 
     $startArgs = @{
         FilePath = $launchPath
@@ -314,6 +341,7 @@ try {
     if ($listenerReady) {
         Write-Log "Startup: lobby listeners recovered on UDP $LobbyPort and WebSocket TCP $WebSocketPort."
         Write-PunchReflectorStatus
+        Complete-MaintenanceWindow
         return
     }
 

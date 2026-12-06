@@ -585,6 +585,34 @@ func on_match_closed(room, final_status: String) -> void:
 	_check_round_complete(tournament)
 
 
+## A server update replaces the lobby executable, so every live match runtime is
+## stopped during the swap and cannot report a winner. Settle the affected
+## pairings now with a visible note: a bracket left at "assigned" has no deadline
+## and never recovers on its own.
+func on_maintenance_begin(reason: String) -> void:
+	var note := reason.strip_edges()
+	if note.is_empty():
+		note = "Server update stopped this match."
+	for tournament_variant in tournaments.values():
+		var tournament: Tournament = tournament_variant as Tournament
+		if tournament == null or tournament.status != TournamentScript.STATUS_LIVE:
+			continue
+		var changed := false
+		for bracket_match in tournament.matches:
+			if str(bracket_match.get("state", "")) != TournamentScript.MATCH_ASSIGNED:
+				continue
+			_abort_tournament_match(tournament, bracket_match, note)
+			tournament.void_match(str(bracket_match.get("key", "")), note)
+			bracket_match["server_match_id"] = ""
+			_close_match_room(tournament, bracket_match)
+			changed = true
+		if not changed:
+			continue
+		_store(tournament)
+		broadcast_snapshot(tournament)
+		_check_round_complete(tournament)
+
+
 func on_match_launch_failed(room, reason: String) -> void:
 	if lobby == null or room == null:
 		return
