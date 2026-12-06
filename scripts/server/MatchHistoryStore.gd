@@ -1104,8 +1104,17 @@ func _get_dedicated_results_cache_path() -> String:
 ## file, so the gate could otherwise hide a just-written result for up to 30
 ## seconds — long enough to void a finished tournament pairing.
 func _load_dedicated_results(force: bool = false) -> void:
+	# Never block the main thread: if the dedicated results have not been
+	# loaded yet, kick off the async loader and return. Blocking here (to
+	# parse hundreds of result files or an oversized cache) stalls the lobby
+	# WebSocket server and causes 502s during match finalization.
+	if not _dedicated_results_loaded and not _dedicated_results_loading:
+		begin_load_dedicated_results_async()
+		return
 	if _dedicated_results_loading:
 		return
+	# From here on _dedicated_results_loaded is true; the normal (fast) scan
+	# only re-parses when the directory mtime moved.
 	var results_dir := _get_dedicated_results_dir()
 	var dir_modified := FileAccess.get_modified_time(results_dir)
 	if _dedicated_results_loaded and not force:
@@ -1115,13 +1124,21 @@ func _load_dedicated_results(force: bool = false) -> void:
 			if since_scan < DEDICATED_RESULTS_FALLBACK_SCAN_MSEC:
 				return
 		elif since_scan < DEDICATED_RESULTS_SCAN_INTERVAL_MSEC:
-			# Several callers (ladder, profile, bot pool, bracket recovery) ask
-			# in the same frame; one scan per second is enough to notice a new
-			# result file without repeating the parse for each caller.
 			return
+	# Prune an oversized cache before parsing so we never try to read 80+ MB.
+	var cache_path := _get_dedicated_results_cache_path()
+	var cache_file_size := 0
+	if FileAccess.file_exists(cache_path):
+		var size_file := FileAccess.open(cache_path, FileAccess.READ)
+		if size_file != null:
+			cache_file_size = size_file.get_length()
+			size_file.close()
+	if cache_file_size > 8 * 1024 * 1024:
+		DirAccess.remove_absolute(cache_path)
+		DirAccess.remove_absolute(cache_path + ".bak")
 	var scan_result := _scan_dedicated_results_worker(
 		results_dir,
-		_get_dedicated_results_cache_path(),
+		cache_path,
 		_dedicated_result_files_loaded.duplicate()
 	)
 	_apply_dedicated_results_scan(scan_result)
@@ -1223,7 +1240,9 @@ static func _scan_dedicated_results_worker(
 			"entries": cached_entries,
 			"loaded": cached_loaded,
 		}
-		JsonStoreScript.save_json(cache_path, cache_data, "MatchHistoryStore", true)
+		# Return the cache data for deferred saving on the main thread instead
+		# of writing synchronously (which blocks the WebSocket server).
+		return {"loaded_entries": loaded_entries, "cache_data": cache_data, "cache_path": cache_path}
 
 	return {"loaded_entries": loaded_entries}
 
@@ -1245,6 +1264,16 @@ func _apply_dedicated_results_scan(scan_result: Dictionary) -> void:
 			continue
 		_matches_by_id[match_id] = entry
 		_index_result(entry)
+	var cache_data = scan_result.get("cache_data", null)
+	if cache_data is Dictionary and not (cache_data as Dictionary).is_empty():
+		var cache_path := str(scan_result.get("cache_path", "")).strip_edges()
+		if not cache_path.is_empty():
+			call_deferred("_save_dedicated_results_cache", cache_path, cache_data)
+
+func _save_dedicated_results_cache(cache_path: String, cache_data: Dictionary) -> void:
+	# Deferred from the scan so the main thread is never blocked by a large
+	# JSON serialization during match finalization.
+	JsonStoreScript.save_json(cache_path, cache_data, "MatchHistoryStore", true)
 
 func begin_load_dedicated_results_async() -> void:
 	if _dedicated_results_loaded or _dedicated_results_loading:
