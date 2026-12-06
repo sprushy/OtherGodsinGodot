@@ -8,6 +8,13 @@ const DeckValidatorScript = preload("res://scripts/server/DeckValidator.gd")
 const DEFAULT_STORAGE_FILE_NAME := "match_history.json"
 const SERVE_QUARANTINED_STORAGE_FILE := "serve_quarantined_next.json"
 const RECORD_FIELD_BY_RESULT := {"win": "wins", "loss": "losses", "draw": "draws"}
+## Dedicated result files are written by match runtimes, not by every query.
+## Re-parsing the whole results cache on each ladder/profile/pool/bracket read
+## made main-thread cost scale with total history, so only rescan when the
+## results directory changed, and fall back to a slow periodic rescan for
+## filesystems whose directory mtime does not move on create/delete.
+const DEDICATED_RESULTS_SCAN_INTERVAL_MSEC := 1000
+const DEDICATED_RESULTS_FALLBACK_SCAN_MSEC := 30000
 
 var _storage_file_name: String = DEFAULT_STORAGE_FILE_NAME
 var _uses_dedicated_results: bool
@@ -32,6 +39,8 @@ var _dedicated_result_files_loaded: Dictionary = {}
 var _dedicated_results_loaded: bool = false
 var _dedicated_results_loading: bool = false
 var _dedicated_load_thread: Thread = null
+var _dedicated_results_dir_mtime: int = 0
+var _dedicated_results_last_scan_msec: int = 0
 var _player_ladder_cache: Dictionary = {}
 var _player_ladder_cache_season: int = -1
 # Cached replay per account and format. A result or season configuration
@@ -1070,13 +1079,28 @@ func _get_dedicated_results_cache_path() -> String:
 func _load_dedicated_results() -> void:
 	if _dedicated_results_loading:
 		return
+	var results_dir := _get_dedicated_results_dir()
+	var dir_modified := FileAccess.get_modified_time(results_dir)
+	if _dedicated_results_loaded:
+		var now_msec := Time.get_ticks_msec()
+		var since_scan := now_msec - _dedicated_results_last_scan_msec
+		if dir_modified == _dedicated_results_dir_mtime:
+			if since_scan < DEDICATED_RESULTS_FALLBACK_SCAN_MSEC:
+				return
+		elif since_scan < DEDICATED_RESULTS_SCAN_INTERVAL_MSEC:
+			# Several callers (ladder, profile, bot pool, bracket recovery) ask
+			# in the same frame; one scan per second is enough to notice a new
+			# result file without repeating the parse for each caller.
+			return
 	var scan_result := _scan_dedicated_results_worker(
-		_get_dedicated_results_dir(),
+		results_dir,
 		_get_dedicated_results_cache_path(),
 		_dedicated_result_files_loaded.duplicate()
 	)
 	_apply_dedicated_results_scan(scan_result)
 	_dedicated_results_loaded = true
+	_dedicated_results_dir_mtime = dir_modified
+	_dedicated_results_last_scan_msec = Time.get_ticks_msec()
 
 static func _scan_dedicated_results_worker(
 	results_dir: String,
@@ -1092,13 +1116,16 @@ static func _scan_dedicated_results_worker(
 	var loaded_entries: Array[Dictionary] = []
 	if not DirAccess.dir_exists_absolute(results_dir):
 		return {"loaded_entries": loaded_entries}
+	# JsonStore already returns a private deep copy of the parsed file, so the
+	# cache dictionaries can be edited in place instead of being copied again
+	# (that second copy doubled the main-thread cost of every result scan).
 	var cache: Dictionary = JsonStoreScript.load_dictionary(cache_path, {}, "MatchHistoryStore", false)
 	var cached_entries: Dictionary = {}
 	if cache.has("entries") and cache["entries"] is Dictionary:
-		cached_entries = (cache["entries"] as Dictionary).duplicate(true)
+		cached_entries = cache["entries"]
 	var cached_loaded: Dictionary = {}
 	if cache.has("loaded") and cache["loaded"] is Dictionary:
-		cached_loaded = (cache["loaded"] as Dictionary).duplicate(true)
+		cached_loaded = cache["loaded"]
 
 	var current_files: Array[String] = []
 	for file_name in DirAccess.get_files_at(results_dir):
@@ -1193,12 +1220,18 @@ func _thread_load_dedicated_results(
 func _finish_load_dedicated_results() -> void:
 	if _dedicated_load_thread == null:
 		return
-	var scan_result = _dedicated_load_thread.wait_to_finish()
+	# Clear the handle before joining so a late deferred call, or a second
+	# wait_for_async_load during shutdown, cannot join the same thread twice.
+	var load_thread := _dedicated_load_thread
 	_dedicated_load_thread = null
 	_dedicated_results_loading = false
-	if scan_result is Dictionary:
-		_apply_dedicated_results_scan(scan_result as Dictionary)
+	if load_thread.is_started():
+		var scan_result = load_thread.wait_to_finish()
+		if scan_result is Dictionary:
+			_apply_dedicated_results_scan(scan_result as Dictionary)
 	_dedicated_results_loaded = true
+	_dedicated_results_dir_mtime = FileAccess.get_modified_time(_get_dedicated_results_dir())
+	_dedicated_results_last_scan_msec = Time.get_ticks_msec()
 
 func wait_for_async_load() -> void:
 	_finish_load_dedicated_results()
