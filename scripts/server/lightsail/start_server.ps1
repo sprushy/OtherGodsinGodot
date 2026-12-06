@@ -317,6 +317,15 @@ try {
     $serverProcess = Start-Process @startArgs
     Write-Log "Startup: launched server process PID $($serverProcess.Id)."
 
+    # Release the lifecycle mutex now that the process is launched. Holding it
+    # during the listener-wait (up to 120s) blocks the updater and watchdog,
+    # causing "skipped because another lifecycle action is already running"
+    # and preventing updates from applying.
+    if ($acquiredMutex -and $null -ne $mutex) {
+        $mutex.ReleaseMutex() | Out-Null
+        $acquiredMutex = $false
+    }
+
     # Cold start loads stores, card catalog, and tournament state before binding
     # sockets, and Windows Defender may scan a newly-copied server binary.
     $startupTimeoutSeconds = 60

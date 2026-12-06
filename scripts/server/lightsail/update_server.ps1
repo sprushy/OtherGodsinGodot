@@ -1,5 +1,5 @@
 param(
-    [int]$LifecycleMutexWaitSeconds = 0
+    [int]$LifecycleMutexWaitSeconds = 30
 )
 
 $ErrorActionPreference = "Stop"
