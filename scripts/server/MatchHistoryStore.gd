@@ -1143,6 +1143,20 @@ static func _scan_dedicated_results_worker(
 	var loaded_entries: Array[Dictionary] = []
 	if not DirAccess.dir_exists_absolute(results_dir):
 		return {"loaded_entries": loaded_entries}
+	# A cache that grew past the JSON store cap can no longer be written and
+	# only slows every scan down (parsing 80+ MB on the main thread blocks the
+	# WebSocket server and causes 502s). Drop it and rebuild from the
+	# individual result files.
+	var cache_file_size := 0
+	if FileAccess.file_exists(cache_path):
+		var size_file := FileAccess.open(cache_path, FileAccess.READ)
+		if size_file != null:
+			cache_file_size = size_file.get_length()
+			size_file.close()
+	if cache_file_size > 8 * 1024 * 1024:
+		DirAccess.remove_absolute(cache_path)
+		DirAccess.remove_absolute(cache_path + ".bak")
+		cache_file_size = 0
 	# JsonStore already returns a private deep copy of the parsed file, so the
 	# cache dictionaries can be edited in place instead of being copied again
 	# (that second copy doubled the main-thread cost of every result scan).
@@ -1188,6 +1202,19 @@ static func _scan_dedicated_results_worker(
 		if not current_file_set.has(cached_name):
 			cached_entries.erase(cached_name)
 			cached_loaded.erase(cached_name)
+			cache_changed = true
+
+	# Cap the cache to the most recent entries so it cannot grow past the JSON
+	# store limit again. Individual result files still exist on disk and are
+	# re-parsed on demand for the rare lookup of an old match.
+	if cached_entries.size() > 200:
+		var sorted_names := cached_entries.keys()
+		sorted_names.sort()
+		var drop_count := cached_entries.size() - 200
+		for i in range(drop_count):
+			var name_to_drop := str(sorted_names[i])
+			cached_entries.erase(name_to_drop)
+			cached_loaded.erase(name_to_drop)
 			cache_changed = true
 
 	if cache_changed:
