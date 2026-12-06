@@ -2,7 +2,7 @@ extends SpellCard
 class_name Snowball
 
 const ART_PATH := "res://images/card_art/spells/snowball.png"
-const STRENGTH_REDUCTION := 2
+const STRENGTH_REDUCTION := 4
 const DEBUFF_EFFECT_TYPE := "snowball_debuff"
 
 func _init() -> void:
@@ -13,11 +13,10 @@ func _init() -> void:
 	level = 1
 	mana_cost = 0
 	speed = 1
-	is_single_player_card = true
 	targets = true
 	artist = "User provided"
 	art_path = ART_PATH
-	ability_text = "Reduce a creature's Str by 2 until end of turn."
+	ability_text = "Reduce a creature's Str by 4 until end of turn."
 
 func resolve(game_manager: GameManager, target = null) -> void:
 	_resolve_hit(game_manager, target as Card, false)

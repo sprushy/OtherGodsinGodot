@@ -1,6 +1,128 @@
 extends RefCounted
 class_name ThorPracticeBot
 
+func _get_board_creatures(player: Player) -> Array[Card]:
+	var creatures: Array[Card] = []
+	if player == null:
+		return creatures
+	for zone in player.frontline_zones + player.reserve_zones:
+		for card in zone.cards:
+			if card != null and card.card_type == Card.CardType.CREATURE:
+				creatures.append(card)
+	return creatures
+
+func _pictish_beast_mana(beast: PictishBeast, unavailable: Array) -> int:
+	var controller := beast.get_controller()
+	if not game_manager.can_player_gain_mana_now(controller):
+		return 0
+	var count := 1 # The source is face-up when Mana Boon resolves.
+	for ally in _get_board_creatures(controller):
+		if ally != beast and ally not in unavailable and beast._is_face_up_pictish_beast(ally):
+			count += 1
+	for card: Card in controller.graveyard_zone.cards:
+		if card != beast and beast._is_pictish_beast(card):
+			count += 1
+	return count * PictishBeast.MANA_PER_BEAST
+
+func _may_have_future_reveal_target(player: Player, matches_target: Callable) -> bool:
+	if player == null:
+		return false
+	for card in player.deck_zone.cards:
+		if (player != bot_player and not CardStrategy.visible(self, card)) or matches_target.call(card):
+			return true
+	for card in player.hand_zone.cards:
+		if not CardStrategy.visible(self, card) or matches_target.call(card):
+			return true
+	return false
+
+func _has_future_brewing_option(controller: Player) -> bool:
+	for zone in controller.power_zones:
+		for power in zone.cards:
+			if CardStrategy.visible(self, power) and power.has_type("Mead") and not power.is_silenced():
+				return true
+	var mead_candidates := controller.graveyard_zone.cards + controller.hand_zone.cards
+	for card: Card in mead_candidates:
+		if CardStrategy.visible(self, card) and card.has_type("Mead"):
+			return true
+	return controller == bot_player and controller.deck_zone.cards.any(func(card: Card) -> bool:
+		return card.has_type("Mead")
+	)
+
+func _estimate_banked_reveal_value(card: Card) -> int:
+	if card == null or card.abilities_suppressed_by_effects():
+		return 0
+	var controller := card.get_controller()
+	if controller == null:
+		return 0
+	var value := 0
+	if card is MasmassuPriest or card is Grindylow:
+		value = ECON_CARD_VALUE * 3 / 4
+	elif card is Afanc:
+		var enemy := game_manager.get_opponent(controller)
+		var poison_targets := _get_board_creatures(enemy).any(func(target: Card) -> bool:
+			return not CardStrategy.visible(self, target) or card._can_poison_target(target, game_manager)
+		)
+		if poison_targets or _may_have_future_reveal_target(enemy, func(target: Card) -> bool:
+			return target.is_creature_card() and not target.is_immune_to_poison()
+		):
+			value = ECON_CARD_VALUE / 4
+	elif card is Lailoken:
+		var enemy := game_manager.get_opponent(controller)
+		var prepared_targets: bool = card.get_valid_targets(game_manager).any(func(target: Card) -> bool:
+			return target.get_controller() == enemy
+		)
+		if prepared_targets or _may_have_future_reveal_target(enemy, func(target: Card) -> bool:
+			return target.is_magical_card()
+		):
+			value = ECON_CARD_VALUE / 2
+	elif card is PictishBeast:
+		var mana_gain := _pictish_beast_mana(card, [])
+		# Waiting can let another Beast enter play and count toward Mana Boon.
+		if mana_gain > 0 and controller.hand_zone.cards.any(func(candidate: Card) -> bool:
+			return candidate != card and CardStrategy.visible(self, candidate) and candidate is PictishBeast
+		):
+			mana_gain += PictishBeast.MANA_PER_BEAST
+		value = CardStrategy.mana_gain_value(self, mana_gain, controller.mana) * 3 / 4
+	elif card is Byggvir:
+		if _has_future_brewing_option(controller):
+			value = ECON_CARD_VALUE / 2
+	elif card is SulakTheUnclean:
+		# Surprise changes combat thresholds. Its current combat payoff is
+		# already forecast in the attack outcome, so price only the held boost.
+		value = CardStrategy._strength_reach_points(card.strength * 2) \
+			- CardStrategy._strength_reach_points(card.strength)
+	elif card is BaseCard and card.declares_reveal_trigger():
+		value = ECON_CARD_VALUE / 5
+	# Veil of Night takes combat off the list of ordinary Reveal windows.
+	return value / 2 if card.has_veil_of_night() else value
+
+func _action_info_exposure(command: Dictionary) -> int:
+	var command_type := str(command.get("type", ""))
+	if command_type in ["play_creature", "play_card"]:
+		return 2
+	if command_type in ["cast_spell", "cast_charm"]:
+		return 1
+	return 0
+
+func _action_draws_card(command: Dictionary) -> bool:
+	var command_type := str(command.get("type", ""))
+	if command_type == "activate_power":
+		var power := game_manager.get_card_by_uid(str(command.get("power_uid", "")))
+		if power == null:
+			return false
+		if power is AcceleratedFate:
+			return true
+		return str(power.ability_text).to_lower().contains("draw a card") \
+			or str(power.ability_text).to_lower().contains("draw a card")
+	if command_type in ["cast_spell", "cast_charm"]:
+		var uid_key := "spell_uid" if command_type == "cast_spell" else "charm_uid"
+		var card := game_manager.get_card_by_uid(str(command.get(uid_key, "")))
+		return card != null and str(card.ability_text).to_lower().contains("draw")
+	if command_type == "play_creature":
+		var card := game_manager.get_card_by_uid(str(command.get("card_uid", "")))
+		return card != null and str(card.ability_text).to_lower().contains("draw")
+	return false
+
 const CardPromptPolicy = preload("res://scripts/bots/BotCardPromptPolicy.gd")
 const CardStrategy = preload("res://scripts/bots/BotCardStrategy.gd")
 const StrategyPosture = preload("res://scripts/bots/BotStrategyPosture.gd")
@@ -1348,33 +1470,8 @@ func _main_phase_line_precedes(a: Dictionary, b: Dictionary) -> bool:
 			return info_a < info_b
 	return combat_a > combat_b if combat_a != combat_b else score_a > score_b
 
-func _action_info_exposure(command: Dictionary) -> int:
-	var command_type := str(command.get("type", ""))
-	if command_type in ["play_creature", "play_card"]:
-		return 2
-	if command_type in ["cast_spell", "cast_charm"]:
-		return 1
-	return 0
 
 
-func _action_draws_card(command: Dictionary) -> bool:
-	var command_type := str(command.get("type", ""))
-	if command_type == "activate_power":
-		var power := game_manager.get_card_by_uid(str(command.get("power_uid", "")))
-		if power == null:
-			return false
-		if power is AcceleratedFate:
-			return true
-		return str(power.ability_text).to_lower().contains("draw a card") \
-			or str(power.ability_text).to_lower().contains("draw a card")
-	if command_type in ["cast_spell", "cast_charm"]:
-		var uid_key := "spell_uid" if command_type == "cast_spell" else "charm_uid"
-		var card := game_manager.get_card_by_uid(str(command.get(uid_key, "")))
-		return card != null and str(card.ability_text).to_lower().contains("draw")
-	if command_type == "play_creature":
-		var card := game_manager.get_card_by_uid(str(command.get("card_uid", "")))
-		return card != null and str(card.ability_text).to_lower().contains("draw")
-	return false
 
 
 func _new_turn_projection_bot(game: GameManager, rules: MatchManager, seat: int) -> ThorPracticeBot:
@@ -8363,18 +8460,6 @@ func _asakku_offering_mana(outcome: Dictionary, unavailable: Array) -> int:
 			sources += 1
 	return 2 * kills * sources
 
-func _pictish_beast_mana(beast: PictishBeast, unavailable: Array) -> int:
-	var controller := beast.get_controller()
-	if not game_manager.can_player_gain_mana_now(controller):
-		return 0
-	var count := 1 # The source is face-up when Mana Boon resolves.
-	for ally in _get_board_creatures(controller):
-		if ally != beast and ally not in unavailable and beast._is_face_up_pictish_beast(ally):
-			count += 1
-	for card: Card in controller.graveyard_zone.cards:
-		if card != beast and beast._is_pictish_beast(card):
-			count += 1
-	return count * PictishBeast.MANA_PER_BEAST
 
 func _account_for_projected_inferno(reply: Dictionary, removed: Array, zone: Zone, recruit: Card, mana_left: int) -> Dictionary:
 	var hex := reply["spent_hex"] as Card
@@ -11155,15 +11240,6 @@ func _get_attack_ready_creatures(projected_mana: int = -1) -> Array[Card]:
 			ready_creatures.append(card)
 	return ready_creatures
 
-func _get_board_creatures(player: Player) -> Array[Card]:
-	var creatures: Array[Card] = []
-	if player == null:
-		return creatures
-	for zone in player.frontline_zones + player.reserve_zones:
-		for card in zone.cards:
-			if card != null and card.card_type == Card.CardType.CREATURE:
-				creatures.append(card)
-	return creatures
 
 func _get_first_open_summon_zone(player: Player, occupied_zone: Zone = null) -> Zone:
 	if player == null:
@@ -12040,83 +12116,12 @@ func _reveal_removal_mana_value(source: Card, target: Card) -> int:
 # Value the option to reveal later. The spend-now estimate is separate so
 # waiting for a target never gets counted on top of taking the current payoff.
 @warning_ignore("integer_division")
-func _estimate_banked_reveal_value(card: Card) -> int:
-	if card == null or card.abilities_suppressed_by_effects():
-		return 0
-	var controller := card.get_controller()
-	if controller == null:
-		return 0
-	var value := 0
-	if card is MasmassuPriest or card is Grindylow:
-		value = ECON_CARD_VALUE * 3 / 4
-	elif card is Afanc:
-		var enemy := game_manager.get_opponent(controller)
-		var poison_targets := _get_board_creatures(enemy).any(func(target: Card) -> bool:
-			return not CardStrategy.visible(self, target) or card._can_poison_target(target, game_manager)
-		)
-		if poison_targets or _may_have_future_reveal_target(enemy, func(target: Card) -> bool:
-			return target.is_creature_card() and not target.is_immune_to_poison()
-		):
-			value = ECON_CARD_VALUE / 4
-	elif card is Lailoken:
-		var enemy := game_manager.get_opponent(controller)
-		var prepared_targets: bool = card.get_valid_targets(game_manager).any(func(target: Card) -> bool:
-			return target.get_controller() == enemy
-		)
-		if prepared_targets or _may_have_future_reveal_target(enemy, func(target: Card) -> bool:
-			return target.is_magical_card()
-		):
-			value = ECON_CARD_VALUE / 2
-	elif card is PictishBeast:
-		var mana_gain := _pictish_beast_mana(card, [])
-		# Waiting can let another Beast enter play and count toward Mana Boon.
-		if mana_gain > 0 and controller.hand_zone.cards.any(func(candidate: Card) -> bool:
-			return candidate != card and CardStrategy.visible(self, candidate) and candidate is PictishBeast
-		):
-			mana_gain += PictishBeast.MANA_PER_BEAST
-		value = CardStrategy.mana_gain_value(self, mana_gain, controller.mana) * 3 / 4
-	elif card is Byggvir:
-		if _has_future_brewing_option(controller):
-			value = ECON_CARD_VALUE / 2
-	elif card is SulakTheUnclean:
-		# Surprise changes combat thresholds. Its current combat payoff is
-		# already forecast in the attack outcome, so price only the held boost.
-		value = CardStrategy._strength_reach_points(card.strength * 2) \
-			- CardStrategy._strength_reach_points(card.strength)
-	elif card is BaseCard and card.declares_reveal_trigger():
-		value = ECON_CARD_VALUE / 5
-	# Veil of Night takes combat off the list of ordinary Reveal windows.
-	return value / 2 if card.has_veil_of_night() else value
 
 func _estimate_restealth_reveal_value(card: Card) -> int:
 	@warning_ignore("integer_division")
 	return maxi(_estimate_reveal_trigger_value(card) / 2, _estimate_banked_reveal_value(card))
 
-func _may_have_future_reveal_target(player: Player, matches_target: Callable) -> bool:
-	if player == null:
-		return false
-	for card in player.deck_zone.cards:
-		if (player != bot_player and not CardStrategy.visible(self, card)) or matches_target.call(card):
-			return true
-	for card in player.hand_zone.cards:
-		if not CardStrategy.visible(self, card) or matches_target.call(card):
-			return true
-	return false
 
-func _has_future_brewing_option(controller: Player) -> bool:
-	for zone in controller.power_zones:
-		for power in zone.cards:
-			if CardStrategy.visible(self, power) and power.has_type("Mead") and not power.is_silenced():
-				return true
-	var mead_candidates := controller.graveyard_zone.cards + controller.hand_zone.cards
-	for card: Card in mead_candidates:
-		if CardStrategy.visible(self, card) and card.has_type("Mead"):
-			return true
-	return controller == bot_player and controller.deck_zone.cards.any(func(card: Card) -> bool:
-		return card.has_type("Mead")
-	)
-
-# Sacrificing a hidden creature loses its chance to reveal later.
 func _stealth_reveal_sacrifice_charge(card: Card) -> int:
 	if card == null or not card.is_stealth:
 		return 0

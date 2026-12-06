@@ -115,7 +115,7 @@ func _build_initial_match_players(_default_match_setup, _server_match_session = 
 	askelladen.wake_up()
 	human.frontline_zones[2].add_card(askelladen)
 	_add_story_card(human, human.hand_zone, StoryArnbjorn.new())
-	_add_story_card(human, human.deck_zone, Snowball.new())
+	_add_story_card(human, human.deck_zone, StorySnowball.new())
 	var shortsword := RunicShortsword.new()
 	shortsword.set_art_variant(1)
 	_add_story_card(human, human.deck_zone, shortsword)

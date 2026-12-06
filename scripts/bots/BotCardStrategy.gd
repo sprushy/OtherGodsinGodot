@@ -882,7 +882,7 @@ static func stat_changes(bot, card: Card, target: Card) -> Dictionary:
 			var sign_value := 1 if target.culture == "Norse" else -1
 			return {"str": sign_value * VisionOfOdin.STR_SWING, "res": 0, "spd": sign_value * VisionOfOdin.SPEED_SWING}
 		"Hermes": return {"str": 0, "res": 0, "spd": Hermes.SPEED_BONUS}
-		"Snowball": return {"str": -2, "res": 0, "spd": 0}
+		"Snowball": return {"str": -4, "res": 0, "spd": 0}
 		"FairyBlast":
 			return FairyBlast.get_stat_changes(target)
 		"SapStrength": return {"str": -10, "res": 0, "spd": 0}

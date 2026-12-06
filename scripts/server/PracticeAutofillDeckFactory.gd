@@ -489,6 +489,7 @@ func _build_support_packages() -> void:
 	_add_support_package("Huginn", 1, _card_type_matcher([Card.CardType.HEX]))
 	_add_support_package("Muninn", 1, _card_type_matcher([Card.CardType.CHARM]))
 	_add_support_package("Wild Magic", 1, _card_type_matcher([Card.CardType.SPELL, Card.CardType.HEX, Card.CardType.CHARM]))
+	_add_support_package("Celestial Mischief", 3, _named_matcher(["Snowball"]))
 
 func _add_support_package(card_name: String, required: int, matcher: Callable) -> void:
 	var card: Card = _cards_by_name.get(card_name, null) as Card
@@ -1278,6 +1279,7 @@ func _has_deckbuilding_requirements(card: Card, cards: Dictionary, god: GodCard)
 				and _count_card_type(cards, Card.CardType.SPELL) + _count_card_type(cards, Card.CardType.HEX) > 0
 		"A Cost to Walk the Worlds": return _count_named(cards, VOID_SOURCE_CARD_NAMES) > 0
 		"Vision of Tartarus": return _vision_of_tartarus_has_void_sources(cards)
+		"Celestial Mischief": return _celestial_mischief_has_snowballs(cards)
 		"Allfather's Sacrifice": return _count_card_type(cards, Card.CardType.SPELL) > 0
 		"Giant Master Architect": return _count_card_type(cards, Card.CardType.STRUCTURE) > 0
 		"Wolf Cub": return _count_other_matching(cards, card, ["Lupine"], 4) > 0
@@ -1425,6 +1427,11 @@ func _key_of_solomon_has_support(cards: Dictionary) -> bool:
 func _vision_of_tartarus_has_void_sources(cards: Dictionary) -> bool:
 	return _count_named(cards, VOID_SOURCE_CARD_NAMES) >= VISION_OF_TARTARUS_MIN_VOID_SOURCES
 
+# Celestial Mischief needs Snowballs in the deck to fetch, so only add it once
+# the deck has at least three.
+func _celestial_mischief_has_snowballs(cards: Dictionary) -> bool:
+	return _count_named(cards, ["Snowball"]) >= 3
+
 # Mirrors SixthSageAnEnlilda's Ancient Dwelling target rule for deck templates.
 func _count_ancient_dwelling_targets(cards: Dictionary) -> int:
 	var total := 0
@@ -1555,6 +1562,8 @@ func _is_safe_regular_card(card: Card, god: GodCard, deck_cards: Dictionary, leg
 	if card.card_name == "Key of Solomon" and not _key_of_solomon_has_support(deck_cards):
 		return false
 	if card.card_name == "Vision of Tartarus" and not _vision_of_tartarus_has_void_sources(deck_cards):
+		return false
+	if card.card_name == "Celestial Mischief" and not _celestial_mischief_has_snowballs(deck_cards):
 		return false
 	if ranked and not _has_deckbuilding_requirements(card, deck_cards, god):
 		return false
