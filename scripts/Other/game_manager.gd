@@ -1859,6 +1859,8 @@ func _trigger_board_summon(
 ) -> void:
 	if card == null or player == null or target_zone == null:
 		return
+	if not is_instance_valid(card) or not is_instance_valid(player) or not is_instance_valid(target_zone):
+		return
 	if card.card_type == Card.CardType.STRUCTURE and not face_down and not stealth and not card.is_face_down:
 		if sfx_enabled:
 			StructureBuildSoundPlayerScript.play_sound()
