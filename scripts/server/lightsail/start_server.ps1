@@ -187,8 +187,30 @@ if (-not $SkipMutex) {
     }
 }
 
+## The watchdog re-runs this script every minute, so the steady-state path has
+## to be cheap. Initializing the WebSocket proxy spawns a full `caddy validate`
+## (52 MB binary) and queries WMI plus firewall rules; doing that on every tick
+## starves a small box and evicts the game server's pages. Only run the proxy
+## bootstrap when the proxy is actually missing or stopped.
+function Test-WebSocketProxyReady {
+    if (-not (Test-Path -LiteralPath $ProxySetupScript)) {
+        return $true
+    }
+    $proxyService = Get-Service -Name 'OtherGodsCaddy' -ErrorAction SilentlyContinue
+    return ($null -ne $proxyService -and $proxyService.Status -eq 'Running')
+}
+
 try {
     Rotate-UpdaterLog
+    Load-NetworkConfig
+    # Load-NetworkConfig must run first: Test-LobbyListener checks the
+    # network.json-derived WebSocket port. Both probes here are cheap socket and
+    # service lookups, so a healthy server costs milliseconds, not a process spawn.
+    if ((Test-LobbyListener) -and (Test-WebSocketProxyReady)) {
+        Write-Log "Startup: lobby listeners already healthy on UDP $LobbyPort and WebSocket TCP $WebSocketPort."
+        Write-PunchReflectorStatus
+        return
+    }
     if (Test-Path -LiteralPath $ProxySetupScript) {
         try {
             & $ProxySetupScript -Root $Root
@@ -198,7 +220,6 @@ try {
             Write-Log "WebSocket proxy setup failed: $($_.Exception.Message)"
         }
     }
-    Load-NetworkConfig
     Load-RecoveryEmailEnvironment
     $launchPath = Resolve-LaunchPath
 
