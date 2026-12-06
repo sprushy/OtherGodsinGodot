@@ -283,10 +283,13 @@ func detach() -> void:
 	_step_queued = false
 	_retry_poll_queued = false
 	_ui_interaction_in_progress = false
-	_deferred_ui_interactions.clear()
+	if _deferred_ui_interactions != null:
+		_deferred_ui_interactions.clear()
 	_deferred_ui_flush_scheduled = false
-	_answered_prompt_ids.clear()
-	_strategy_activation_turns.clear()
+	if _answered_prompt_ids != null:
+		_answered_prompt_ids.clear()
+	if _strategy_activation_turns != null:
+		_strategy_activation_turns.clear()
 	_attack_with_committed_combat_trick = null
 	_dellingr_revealed_target_uids.clear()
 	_pending_power_activation_uid = ""

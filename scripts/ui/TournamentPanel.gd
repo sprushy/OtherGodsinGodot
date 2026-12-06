@@ -292,6 +292,7 @@ func _build_ui() -> void:
 	player_page.add_child(_player_bracket_scroll)
 	_player_bracket = TournamentBracketViewScript.new()
 	_player_bracket.name = "TournamentPlayerBracket"
+	_player_bracket.mouse_filter = Control.MOUSE_FILTER_STOP
 	_player_bracket.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_player_bracket.watch_requested.connect(_on_bracket_watch_requested)
 	_player_bracket.match_winner_requested.connect(_on_bracket_set_winner)
@@ -1204,6 +1205,27 @@ func _rebuild_winner_options() -> void:
 	if _winner_option == null:
 		return
 	_winner_option.clear()
+	var match_key := _match_key_line_edit.text.strip_edges()
+	if match_key.is_empty():
+		match_key = _first_unresolved_match_key()
+	var bracket_match: Dictionary = {}
+	var matches = _snapshot.get("matches", [])
+	if matches is Array:
+		for match_variant in matches as Array:
+			if not match_variant is Dictionary:
+				continue
+			var candidate := match_variant as Dictionary
+			if str(candidate.get("key", "")).strip_edges() == match_key:
+				bracket_match = candidate
+				break
+	var allowed_ids: Array[String] = []
+	if not bracket_match.is_empty():
+		var a_id := str(bracket_match.get("a_entrant_id", "")).strip_edges()
+		var b_id := str(bracket_match.get("b_entrant_id", "")).strip_edges()
+		if not a_id.is_empty():
+			allowed_ids.append(a_id)
+		if not b_id.is_empty():
+			allowed_ids.append(b_id)
 	var entrants = _snapshot.get("entrants", [])
 	if entrants is Array:
 		for entrant_variant in entrants as Array:
@@ -1212,6 +1234,8 @@ func _rebuild_winner_options() -> void:
 			var entrant := entrant_variant as Dictionary
 			var entrant_id := str(entrant.get("entrant_id", "")).strip_edges()
 			if entrant_id.is_empty():
+				continue
+			if not allowed_ids.is_empty() and not allowed_ids.has(entrant_id):
 				continue
 			_winner_option.add_item("%s (%s)" % [
 				str(entrant.get("player_name", entrant_id)),
@@ -1646,8 +1670,13 @@ func _on_report_result_pressed() -> void:
 
 
 func _on_bracket_set_winner(match_key: String, entrant_id: String) -> void:
-	if not _require_client() or not _require_tournament():
+	if not _require_client():
+		_emit_notice("Not connected to the lobby.")
 		return
+	if not _require_tournament():
+		_emit_notice("No tournament selected.")
+		return
+	print("BRACKET SET WINNER requested: ", match_key, " ", entrant_id)
 	var resolved_key := match_key.strip_edges()
 	if resolved_key.is_empty():
 		resolved_key = _first_unresolved_match_key()

@@ -406,7 +406,19 @@ try {
     Set-Content -LiteralPath $VersionFile -Value $latestVersion -NoNewline
 
     Write-Log "Restarting public lobby server"
-    & $StartScript
+    $readyFile = Join-Path $ServerDataDir "lobby_ready.txt"
+    Remove-Item -LiteralPath $readyFile -Force -ErrorAction SilentlyContinue
+    & $StartScript -ReadyFile $readyFile
+
+    $readyDeadline = (Get-Date).AddSeconds(300)
+    while ((Get-Date) -lt $readyDeadline -and -not (Test-Path -LiteralPath $readyFile)) {
+        Start-Sleep -Seconds 2
+    }
+    if (Test-Path -LiteralPath $readyFile) {
+        Write-Log "Public lobby server reported ready"
+    } else {
+        Write-Log "WARNING: public lobby server did not report ready within 5 minutes"
+    }
 
     if ($maintenanceActive) {
         try {
@@ -424,7 +436,9 @@ try {
     if ($maintenanceActive) {
         try {
             Write-Log "Attempting to restart the public lobby server after a failed update"
-            & $StartScript
+            $readyFile = Join-Path $ServerDataDir "lobby_ready.txt"
+            Remove-Item -LiteralPath $readyFile -Force -ErrorAction SilentlyContinue
+            & $StartScript -ReadyFile $readyFile
         } catch {
             Write-Log "Could not restart the public lobby server after failure: $($_.Exception.Message)"
         }

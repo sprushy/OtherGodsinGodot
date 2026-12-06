@@ -180,13 +180,36 @@ func refresh(results: Array[Dictionary]) -> void:
 			_ensure_unique_deck_names()
 		return
 	var start := _replayed_match_count
-	if start <= 0 or start > results.size() or str(results[start - 1]["match_id"]) != _last_replayed_id:
-		# Out-of-order worker results need a full replay in finish order.
+	# A saved cursor that points past the current stream (stale state, compaction,
+	# or an older counting scheme) must not force a full replay: everything we
+	# still have has already been applied.
+	if start > results.size():
+		start = results.size()
+	if start < 0:
+		start = 0
+	# Validate the saved boundary. On a mismatch, try to resume from the last
+	# known result instead of replaying the whole stream.
+	if start > 0 and start <= results.size() \
+			and str(results[start - 1].get("match_id", "")) != _last_replayed_id:
+		var found_index := -1
+		for index in range(results.size()):
+			if str(results[index].get("match_id", "")) == _last_replayed_id:
+				found_index = index
+		if found_index >= 0:
+			start = found_index + 1
+		else:
+			start = 0
+			_by_god = _season_start.duplicate(true)
+			_eliminated_bot_match_ids.clear()
+			sync_community_bots(_community_bots_by_id)
+			_state_changed = true
+	# First run or a forced full replay (negative cursor / star-rules bump).
+	if start <= 0 and _replayed_match_count <= 0:
 		start = 0
 		_by_god = _season_start.duplicate(true)
 		_eliminated_bot_match_ids.clear()
 		sync_community_bots(_community_bots_by_id)
-	_state_changed = true
+		_state_changed = true
 	var affected_gods := {}
 	for index in range(start, results.size()):
 		var result := results[index]

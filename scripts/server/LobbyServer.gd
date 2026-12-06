@@ -180,6 +180,7 @@ const TOP_TEN_NOTIFICATION_DEPTH := 10
 # Pool rebuild is expensive (replays all bot match results). Only rebuild when
 # something has actually changed since the last refresh.
 var _pool_dirty: bool = true
+var _dedicated_results_load_was_loaded: bool = false
 var _pool_state_paths: Dictionary = {}
 # Per-format result buckets for the two bot pools. Maintained by appending only
 # newly recorded results, so the full history is split once instead of on every
@@ -336,6 +337,10 @@ func _process(delta: float) -> void:
 	_expire_disconnected_room_members()
 	_expire_abandoned_player_host_matches()
 	_expire_stale_local_bot_matches()
+	if match_history_store != null and match_history_store.is_dedicated_results_loaded() \
+			and not _dedicated_results_load_was_loaded:
+		_dedicated_results_load_was_loaded = true
+		_pool_dirty = true
 	_ensure_server_bot_seeks()
 	_maintain_bot_self_play()
 
@@ -384,12 +389,15 @@ func start_server(p_advertised_host: String = "127.0.0.1", port: int = LobbyProt
 			return ws_err
 
 	_configure_ranked_season()
+	_ensure_match_history_store()
+	if match_history_store != null:
+		match_history_store.begin_load_dedicated_results_async()
 	is_listening = true
 	_start_punch_reflector()
 	_recover_from_maintenance_restart()
 	_trace("listening on %s:%d" % [advertised_host, lobby_port])
 	status_changed.emit("Lobby server listening on %s:%d" % [advertised_host, lobby_port])
-	_ensure_server_bot_seeks()
+	# Bot seeks are rebuilt by _process once the async history load finishes.
 	return OK
 
 ## UDP bounce endpoint for NAT hole punching. Failure never blocks the lobby:
@@ -3855,6 +3863,10 @@ func _ensure_server_bot_deck_factory() -> void:
 
 func _refresh_ranked_bot_deck_pool() -> void:
 	if not _pool_dirty:
+		return
+	# Never block startup on the history scan: wait until the async load of
+	# match results has finished. Keep the pool dirty so it rebuilds then.
+	if match_history_store == null or not match_history_store.is_dedicated_results_loaded():
 		return
 	var started_msec := Time.get_ticks_msec()
 	_pool_dirty = false

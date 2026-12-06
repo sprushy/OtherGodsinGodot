@@ -29,6 +29,9 @@ var _sorted_all_match_ids: Array[String] = []
 # Cached per-profile history ordering (see _get_profile_history_ids).
 var _sorted_history_ids_by_profile_id: Dictionary = {}
 var _dedicated_result_files_loaded: Dictionary = {}
+var _dedicated_results_loaded: bool = false
+var _dedicated_results_loading: bool = false
+var _dedicated_load_thread: Thread = null
 var _player_ladder_cache: Dictionary = {}
 var _player_ladder_cache_season: int = -1
 # Cached replay per account and format. A result or season configuration
@@ -1022,27 +1025,93 @@ func _get_storage_path() -> String:
 func _get_dedicated_results_dir() -> String:
 	return _get_storage_path().get_basename() + "_results"
 
+func _get_dedicated_results_cache_path() -> String:
+	return _get_dedicated_results_dir().get_base_dir().path_join("match_history_results_cache.json")
+
 func _load_dedicated_results() -> void:
-	# Deliberately unthrottled: subprocess-written results are only ever
-	# discovered through this scan, so every query must see committed results
-	# immediately (preflight treats that as the contract). The per-file parse
-	# is skipped for already-loaded files; the O(N log N) sorts on top of this
-	# are the parts kept incremental elsewhere.
+	if _dedicated_results_loading:
+		return
+	_load_dedicated_results_sync()
+	_dedicated_results_loaded = true
+
+func _load_dedicated_results_sync() -> void:
+	# Subprocess-written results must be discovered promptly, but parsing all
+	# of them on every cold start made the lobby take minutes to become
+	# responsive. Cache the parsed entries keyed by file name and only parse
+	# files that are new or changed since the last run.
 	var results_dir := _get_dedicated_results_dir()
 	if not DirAccess.dir_exists_absolute(results_dir):
 		return
+	var cache_path := _get_dedicated_results_cache_path()
+	var cache: Dictionary = JsonStoreScript.load_dictionary(cache_path, {}, "MatchHistoryStore", false)
+	var cached_entries: Dictionary = {}
+	if cache.has("entries") and cache["entries"] is Dictionary:
+		cached_entries = (cache["entries"] as Dictionary).duplicate(true)
+	var cached_loaded: Dictionary = {}
+	if cache.has("loaded") and cache["loaded"] is Dictionary:
+		cached_loaded = (cache["loaded"] as Dictionary).duplicate(true)
+
+	var current_files: Array[String] = []
 	for file_name in DirAccess.get_files_at(results_dir):
-		if not file_name.ends_with(".json") or _dedicated_result_files_loaded.has(file_name):
+		if file_name.ends_with(".json"):
+			current_files.append(file_name)
+
+	var cache_changed := false
+	for file_name in current_files:
+		if _dedicated_result_files_loaded.has(file_name):
 			continue
-		var entry := JsonStoreScript.load_dictionary(results_dir.path_join(file_name), {}, "MatchHistoryStore")
+		var entry: Dictionary = {}
+		if cached_entries.has(file_name) and cached_entries[file_name] is Dictionary:
+			entry = (cached_entries[file_name] as Dictionary).duplicate(true)
+		else:
+			entry = JsonStoreScript.load_dictionary(results_dir.path_join(file_name), {}, "MatchHistoryStore")
+			cached_entries[file_name] = entry.duplicate(true)
+			cache_changed = true
 		var match_id := str(entry.get("match_id", ""))
 		if match_id.is_empty() or not (entry.get("players") is Array):
 			continue
 		_dedicated_result_files_loaded[file_name] = true
+		cached_loaded[file_name] = true
 		if _matches_by_id.has(match_id):
 			continue
 		_matches_by_id[match_id] = entry
 		_index_result(entry)
+
+	# Drop cache entries for files that no longer exist.
+	for cached_name in cached_entries.keys().duplicate():
+		if not current_files.has(cached_name):
+			cached_entries.erase(cached_name)
+			cached_loaded.erase(cached_name)
+			cache_changed = true
+
+	if cache_changed:
+		var cache_data := {
+			"file_count": current_files.size(),
+			"entries": cached_entries,
+			"loaded": cached_loaded,
+		}
+		JsonStoreScript.save_json(cache_path, cache_data, "MatchHistoryStore", true)
+
+func begin_load_dedicated_results_async() -> void:
+	if _dedicated_results_loaded or _dedicated_results_loading:
+		return
+	_dedicated_results_loading = true
+	_dedicated_load_thread = Thread.new()
+	_dedicated_load_thread.start(Callable(self, "_thread_load_dedicated_results"))
+
+func _thread_load_dedicated_results() -> void:
+	_load_dedicated_results_sync()
+	call_deferred("_finish_load_dedicated_results")
+
+func _finish_load_dedicated_results() -> void:
+	_dedicated_results_loaded = true
+	_dedicated_results_loading = false
+	if _dedicated_load_thread != null:
+		_dedicated_load_thread.wait_to_finish()
+		_dedicated_load_thread = null
+
+func is_dedicated_results_loaded() -> bool:
+	return _dedicated_results_loaded
 
 func _sort_god_records(a: Dictionary, b: Dictionary) -> bool:
 	var a_games: int = int(a.get("games", 0))

@@ -110,6 +110,7 @@ func _gui_input(event: InputEvent) -> void:
 				entrant_selected.emit(entrant["id"])
 			return
 		if event.button_index == MOUSE_BUTTON_RIGHT:
+			print("BRACKET RIGHT CLICK at ", event.position, " seat=", _seat_at(event.position))
 			var seat := _seat_at(event.position)
 			if seat < 0:
 				return

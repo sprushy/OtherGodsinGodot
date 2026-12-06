@@ -1,5 +1,6 @@
 param(
-    [switch]$StopOnly
+    [switch]$StopOnly,
+    [string]$ReadyFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,6 +63,9 @@ $Arguments = @(
     "lobby_port=$LobbyPort"
     "match_port=$MatchPort"
 )
+if ($ReadyFile.Trim()) {
+    $Arguments += "ready_file=$ReadyFile"
+}
 
 Start-Process -FilePath $ServerExe -ArgumentList $Arguments -WorkingDirectory $RepoRoot
 Write-Host "Started public lobby server at $LobbyHost`:$LobbyPort"

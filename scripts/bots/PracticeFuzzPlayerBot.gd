@@ -13,7 +13,8 @@ func attach(
 	super.attach(p_game_manager, p_match_manager, p_game_input, p_player_index)
 	match_client = null
 	_awaiting_network_state_after_submit = false
-	_answered_prompt_ids.clear()
+	if _answered_prompt_ids != null:
+		_answered_prompt_ids.clear()
 	if match_manager != null and not match_manager.move_failed.is_connected(_on_match_move_failed):
 		match_manager.move_failed.connect(_on_match_move_failed)
 	if game_input != null and game_input.has_signal("submission_rejected"):
@@ -31,7 +32,8 @@ func attach_networked(
 	attach(p_game_manager, p_match_manager, p_game_input, p_player_index)
 	match_client = p_match_client
 	_awaiting_network_state_after_submit = false
-	_answered_prompt_ids.clear()
+	if _answered_prompt_ids != null:
+		_answered_prompt_ids.clear()
 	if match_client != null and match_client.has_signal("game_event_received"):
 		if not match_client.game_event_received.is_connected(_on_network_game_event):
 			match_client.game_event_received.connect(_on_network_game_event)
@@ -44,7 +46,8 @@ func detach() -> void:
 		match_client.game_event_received.disconnect(_on_network_game_event)
 	match_client = null
 	_awaiting_network_state_after_submit = false
-	_answered_prompt_ids.clear()
+	if _answered_prompt_ids != null:
+		_answered_prompt_ids.clear()
 	if match_manager != null and match_manager.move_failed.is_connected(_on_match_move_failed):
 		match_manager.move_failed.disconnect(_on_match_move_failed)
 	if game_input != null and game_input.has_signal("submission_rejected"):
