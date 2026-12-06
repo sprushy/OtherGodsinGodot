@@ -605,7 +605,39 @@ func on_match_closed(room, final_status: String, match_result: Dictionary = {}) 
 		else:
 			tournament.void_match(str(bracket_match.get("key", "")), MISSING_RESULT_VOID_NOTE)
 	else:
-		tournament.void_match(str(bracket_match.get("key", "")), "Match ended with status %s." % final_status)
+		# An abandoned close does not always mean no result was recorded: the
+		# match runtime writes the ladder result before it writes STATUS_FINISHED,
+		# so a crash in the series-completion path (or an external kill during
+		# the reconnect window) can leave a valid result file behind. Recover it
+		# before voiding so the bracket does not drop a match that was actually
+		# played.
+		var abandoned_result := _resolve_authoritative_winner(tournament, bracket_match, match_id)
+		var abandoned_winner := str(abandoned_result.get("winner_entrant_id", ""))
+		var abandoned_score: Dictionary = abandoned_result.get("score", bracket_match.get("score", {}))
+		var abandoned_recovered := false
+		if abandoned_winner.is_empty():
+			var recovered := _recover_void_from_history(tournament, bracket_match)
+			abandoned_winner = str(recovered.get("winner_entrant_id", ""))
+			if not abandoned_winner.is_empty():
+				abandoned_score = recovered.get("score", abandoned_score)
+				abandoned_recovered = true
+		if not abandoned_winner.is_empty():
+			if abandoned_recovered:
+				print("TournamentRunner: recovered the recorded result for %s/%s after an abandoned close." % [
+					tournament.id, str(bracket_match.get("key", ""))
+				])
+				tournament.add_admin_log("bracket_result_recovery", "", {
+					"match_key": str(bracket_match.get("key", "")),
+					"server_match_id": match_id,
+					"winner_entrant_id": abandoned_winner,
+				})
+			tournament.record_match_result(
+				str(bracket_match.get("key", "")),
+				abandoned_winner,
+				abandoned_score
+			)
+		else:
+			tournament.void_match(str(bracket_match.get("key", "")), "Match ended with status %s." % final_status)
 	_close_match_room(tournament, bracket_match)
 	_store(tournament)
 	broadcast_snapshot(tournament)
