@@ -1294,6 +1294,10 @@ func _take_main_phase_action() -> bool:
 	return acted
 
 func _choose_main_phase_action() -> bool:
+	# Guard against hangs in the planning search on complex boards.
+	var total_board_creatures := _get_board_creatures(bot_player).size() + _get_board_creatures(opponent).size()
+	if total_board_creatures > 10:
+		return false
 	# Compare acting first against attacking now and ending the turn.
 	var mana_budget := bot_player.mana + _ready_brew_mana_gain()
 	var attacks := _get_combat_candidates(mana_budget)
