@@ -571,22 +571,29 @@ func _on_game_ended(_winner: Player, _loser: Player) -> void:
 		return
 
 	_finished_shutdown_pending = true
+	print("[FINALIZE] step 1: mark_finished")
 	if match_session != null:
 		match_session.mark_finished()
 		series_snapshot = match_session.get_series_snapshot()
+	print("[FINALIZE] step 2: detach_server_bots")
 	_detach_server_bots()
+	print("[FINALIZE] step 3: record_match_result")
 	_ranked_results_by_player = _record_match_result(_winner, _loser)
+	print("[FINALIZE] step 4: bot_review")
 	if match_session.is_bot_self_play():
 		_write_bot_review(winner_index)
+	print("[FINALIZE] step 5: series_end_payload")
 	_series_end_payload = {
 		"winner_index": winner_index,
 		"series": series_snapshot,
 		"result_message": result_message,
 	}
+	print("[FINALIZE] step 6: write_status_file")
 	_write_status_file(MatchSessionScript.STATUS_FINISHED)
-	# Send each player's recap before the terminal state triggers their result screen.
+	print("[FINALIZE] step 7: broadcast")
 	if network_manager != null:
 		for player_index in network_manager.player_peer_ids:
+			print("[FINALIZE] step 7a: send_series_end player=%d" % int(player_index))
 			_send_series_end_to_player(int(player_index))
 		var spectator_result := _series_end_payload.duplicate()
 		var spectator_ranked_result := _get_spectator_bot_ranked_result(winner_index)
@@ -598,11 +605,15 @@ func _on_game_ended(_winner: Player, _loser: Player) -> void:
 		spectator_result["followers"] = followers
 		spectator_result["turn_number"] = game_manager.turn_number
 		for peer_id in network_manager.spectator_peer_ids:
+			print("[FINALIZE] step 7b: broadcast spectator=%d" % int(peer_id))
 			network_manager.broadcast_event_to_peer(int(peer_id), "series_ended", spectator_result)
+	print("[FINALIZE] step 8: schedule_shutdown")
 	var tree := get_tree()
 	if tree == null:
+		print("[FINALIZE] tree is null, returning")
 		return
 	_schedule_finished_match_shutdown(_get_finished_match_shutdown_delay_seconds())
+	print("[FINALIZE] step 9: done")
 
 func _send_series_end_to_player(player_index: int) -> void:
 	if network_manager == null:
