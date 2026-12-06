@@ -1,6 +1,7 @@
 extends Control
 
 signal entrant_selected(entrant_id: String)
+signal match_winner_requested(match_key: String, entrant_id: String)
 signal seed_swap_requested(tournament_id: String, source_id: String, target_id: String)
 
 const CARD_WIDTH := 184.0
@@ -102,10 +103,31 @@ func focus_entrant(entrant_id: String) -> Rect2:
 
 
 func _gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-		var entrant := _entrant_at_seat(_seat_at(event.position))
-		if not entrant.is_empty():
-			entrant_selected.emit(entrant["id"])
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			var entrant := _entrant_at_seat(_seat_at(event.position))
+			if not entrant.is_empty():
+				entrant_selected.emit(entrant["id"])
+			return
+		if event.button_index == MOUSE_BUTTON_RIGHT:
+			var seat := _seat_at(event.position)
+			if seat < 0:
+				return
+			var bracket_match: Dictionary = _matches.get(Vector2i(1, seat >> 1), {})
+			if bracket_match.is_empty():
+				return
+			var state := str(bracket_match.get("state", "")).strip_edges()
+			if state in ["done"]:
+				return
+			var side := "a" if seat % 2 == 0 else "b"
+			var entrant_id := str(bracket_match.get(side + "_entrant_id", "")).strip_edges()
+			if entrant_id.is_empty():
+				return
+			var match_key := str(bracket_match.get("key", "")).strip_edges()
+			if match_key.is_empty():
+				return
+			match_winner_requested.emit(match_key, entrant_id)
+			return
 
 
 func _get_drag_data(at_position: Vector2) -> Variant:

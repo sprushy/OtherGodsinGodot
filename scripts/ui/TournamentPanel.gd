@@ -294,6 +294,7 @@ func _build_ui() -> void:
 	_player_bracket.name = "TournamentPlayerBracket"
 	_player_bracket.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_player_bracket.watch_requested.connect(_on_bracket_watch_requested)
+	_player_bracket.match_winner_requested.connect(_on_bracket_set_winner)
 	_player_bracket_scroll.add_child(_player_bracket)
 
 	_entrants_page = _add_page("Entrants")
@@ -699,6 +700,18 @@ func _on_tournament_snapshot_received(snapshot: Dictionary) -> void:
 		return
 	_selected_tournament_id = incoming_id
 	_snapshot = snapshot.duplicate(true)
+	var viewer_deck_id := ""
+	var viewer_id := str(_snapshot.get("viewer_entrant_id", "")).strip_edges()
+	for entrant_variant in _snapshot.get("entrants", []):
+		if not (entrant_variant is Dictionary):
+			continue
+		var entrant := entrant_variant as Dictionary
+		if str(entrant.get("entrant_id", "")).strip_edges() == viewer_id:
+			viewer_deck_id = str(entrant.get("deck_id", "")).strip_edges()
+			break
+	if not viewer_deck_id.is_empty():
+		_selected_deck_id = viewer_deck_id
+	_refresh_deck_options()
 	_refresh_player_controls()
 	_rebuild_brackets()
 	_rebuild_watch_options()
@@ -867,11 +880,27 @@ func _on_deck_selected(index: int) -> void:
 
 func _refresh_player_controls() -> void:
 	var has_tournament := not _selected_tournament_id.is_empty()
+	var viewer_entrant_id := ""
+	if not _snapshot.is_empty():
+		viewer_entrant_id = str(_snapshot.get("viewer_entrant_id", "")).strip_edges()
+	var registered := not viewer_entrant_id.is_empty()
+	var can_edit_roster := true
+	if not _snapshot.is_empty():
+		can_edit_roster = bool(_snapshot.get("can_edit_roster", false))
+	var deck_policy := "locked"
+	if not _snapshot.is_empty():
+		deck_policy = str(_snapshot.get("deck_policy", "locked"))
+	var deck_required := deck_policy == "locked"
 	if _register_button != null:
 		var can_register := true
 		if not _snapshot.is_empty():
 			can_register = bool(_snapshot.get("can_register", false))
-		_register_button.disabled = not has_tournament or not can_register or _selected_deck_id.is_empty()
+		var can_update_deck := registered and can_edit_roster
+		var button_enabled := has_tournament and (can_register or can_update_deck)
+		if deck_required:
+			button_enabled = button_enabled and not _selected_deck_id.is_empty()
+		_register_button.disabled = not button_enabled
+		_register_button.text = "Update Deck" if registered else "Register"
 	if _leave_button != null:
 		var can_unregister := false
 		if not _snapshot.is_empty():
@@ -1616,6 +1645,22 @@ func _on_report_result_pressed() -> void:
 	_lobby_client.admin_report_tournament_result(_selected_tournament_id, match_key, winner_id)
 
 
+func _on_bracket_set_winner(match_key: String, entrant_id: String) -> void:
+	if not _require_client() or not _require_tournament():
+		return
+	var resolved_key := match_key.strip_edges()
+	if resolved_key.is_empty():
+		resolved_key = _first_unresolved_match_key()
+	if resolved_key.is_empty():
+		_emit_notice("No unresolved bracket match is available.")
+		return
+	var resolved_entrant_id := entrant_id.strip_edges()
+	if resolved_entrant_id.is_empty():
+		_emit_notice("Choose the winning entrant.")
+		return
+	_lobby_client.admin_report_tournament_result(_selected_tournament_id, resolved_key, resolved_entrant_id)
+
+
 func _first_unresolved_match_key() -> String:
 	var matches = _snapshot.get("matches", [])
 	if matches is Array:
@@ -1624,7 +1669,7 @@ func _first_unresolved_match_key() -> String:
 				continue
 			var bracket_match := match_variant as Dictionary
 			var state := str(bracket_match.get("state", "")).strip_edges()
-			if state in ["void", "done", "pending"]:
+			if state in ["done", "pending"]:
 				continue
 			return str(bracket_match.get("key", "")).strip_edges()
 	return ""

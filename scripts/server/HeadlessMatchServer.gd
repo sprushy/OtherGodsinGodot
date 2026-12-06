@@ -817,7 +817,11 @@ func _finish_runtime_shutdown() -> void:
 	# supervisor and the adoption scan rely on it), so clean it up here. The
 	# supervisor's own close path removes the same files harmlessly.
 	if match_session != null:
-		_cleanup_runtime_files(str(match_session.launch_config_path), str(match_session.status_file_path))
+		# Keep the status file on disk so the lobby can read STATUS_FINISHED
+		# before this process exits. The lobby cleans up both files when it
+		# closes the match. Deleting the status file here made finished matches
+		# look abandoned (voided) to the lobby.
+		_cleanup_runtime_files(str(match_session.launch_config_path), "")
 	if exit_tree_on_shutdown:
 		var tree := get_tree()
 		if tree != null:

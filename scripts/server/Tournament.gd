@@ -548,6 +548,8 @@ func to_snapshot(viewer_account_id: String = "", include_decks: bool = false, ra
 		if entrant_id == viewer_entrant_id or include_decks:
 			snapshot["deck_name"] = str((entrant.get("deck", {}) as Dictionary).get("deck_name", ""))
 			snapshot["has_deck"] = not (entrant.get("deck", {}) as Dictionary).is_empty()
+			if entrant_id == viewer_entrant_id:
+				snapshot["deck_id"] = str((entrant.get("deck", {}) as Dictionary).get("deck_id", ""))
 			if include_decks:
 				snapshot["deck"] = (entrant.get("deck", {}) as Dictionary).duplicate(true)
 		entrant_snapshots.append(snapshot)
@@ -599,6 +601,7 @@ func to_snapshot(viewer_account_id: String = "", include_decks: bool = false, ra
 		"standings": standings.duplicate(),
 		"viewer_entrant_id": viewer_entrant_id,
 		"can_register": is_registration_open() and viewer_entrant_id.is_empty() and entrants.size() < size,
+		"can_edit_roster": can_edit_roster(),
 		"can_unregister": status in [STATUS_DRAFT, STATUS_REGISTRATION] and not viewer_entrant_id.is_empty(),
 	}
 

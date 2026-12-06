@@ -121,11 +121,40 @@ func handle_register(peer_id: int, session: Dictionary, payload: Dictionary) -> 
 	if tournament == null:
 		_send_action_result(peer_id, false, "That tournament was not found.", "", "register")
 		return
+	var existing_entrant := tournament.find_entrant_by_account(account_id)
+	if not existing_entrant.is_empty():
+		if not tournament.can_edit_roster():
+			_send_action_result(peer_id, false, "You can no longer change your deck for this tournament.", tournament.id, "register")
+			return
+		if str(existing_entrant.get("status", "")) != TournamentScript.ENTRANT_REGISTERED:
+			_send_action_result(peer_id, false, "You can no longer change your deck for this tournament.", tournament.id, "register")
+			return
+		var update_deck_id := str(payload.get("deck_id", "")).strip_edges()
+		var update_submission: Dictionary = {}
+		if not update_deck_id.is_empty() or tournament.deck_policy == TournamentScript.DECK_POLICY_LOCKED:
+			var resolved: Dictionary = lobby._resolve_account_deck_submission(account_id, update_deck_id, false)
+			if not bool(resolved.get("found", false)):
+				_send_action_result(peer_id, false, str(resolved.get("message", "Unable to load that deck.")), tournament.id, "register")
+				return
+			if tournament.deck_policy == TournamentScript.DECK_POLICY_LOCKED and not bool(resolved.get("valid", false)):
+				var error_message := str(resolved.get("message", "Choose a legal deck."))
+				if error_message.is_empty():
+					error_message = "Choose a legal deck."
+				_send_action_result(peer_id, false, error_message, tournament.id, "register")
+				return
+			update_submission = resolved.get("deck", {}) as Dictionary
+		var existing_entrant_id := str(existing_entrant.get("entrant_id", ""))
+		if not tournament.set_entrant_deck(existing_entrant_id, update_submission):
+			_send_action_result(peer_id, false, "Unable to update your deck.", tournament.id, "register")
+			return
+		_register_viewer(tournament.id, peer_id)
+		_store(tournament)
+		_send_action_result(peer_id, true, "Your deck was updated for %s." % tournament.name, tournament.id, "register")
+		broadcast_snapshot(tournament)
+		return
+
 	if not tournament.can_accept_entrants() or not tournament.is_registration_open():
 		_send_action_result(peer_id, false, "Registration is closed for this tournament.", tournament.id, "register")
-		return
-	if not tournament.find_entrant_by_account(account_id).is_empty():
-		_send_action_result(peer_id, false, "You are already entered in this tournament.", tournament.id, "register")
 		return
 
 	var submission: Dictionary = {}
@@ -286,18 +315,16 @@ func handle_add_user(peer_id: int, session: Dictionary, payload: Dictionary) -> 
 	if not tournament.find_entrant_by_account(account_id).is_empty():
 		_send_action_result(peer_id, false, "%s is already entered." % username, tournament.id, ACTION)
 		return
-	var submission := _find_legal_account_deck(account_id)
-	if submission.is_empty():
-		_send_action_result(peer_id, false, "%s needs a legal saved deck before you can add them." % username, tournament.id, ACTION)
-		return
-	var entrant := _build_human_entrant(tournament, account, submission)
+	# Leave the deck unset so the added player can choose their own deck. The
+	# tournament cannot start until every human entrant has chosen a legal deck.
+	var entrant := _build_human_entrant(tournament, account, {})
 	if not tournament.add_entrant(entrant):
 		_send_action_result(peer_id, false, "Unable to add %s." % username, tournament.id, ACTION)
 		return
 	tournament.add_admin_log(ACTION, str(session.get("account_id", "")), {"entrant_id": entrant["entrant_id"]})
 	_register_viewer(tournament.id, peer_id)
 	_store(tournament)
-	_send_action_result(peer_id, true, "Added %s to the tournament." % username, tournament.id, ACTION)
+	_send_action_result(peer_id, true, "Added %s to the tournament. They can choose their deck before the bracket starts." % username, tournament.id, ACTION)
 	broadcast_snapshot(tournament)
 
 
@@ -1330,6 +1357,10 @@ func _deck_for_entrant(tournament: Tournament, entrant: Dictionary, session_id: 
 		return submission
 	if str(entrant.get("kind", "")) != "human":
 		return _build_bot_entrant_deck(tournament, entrant)
+	if tournament.deck_policy == TournamentScript.DECK_POLICY_LOCKED:
+		# Locked-policy players must choose their own deck; do not silently
+		# substitute a preferred/legal deck at pairing time.
+		return {}
 	var account_id := str(entrant.get("account_id", "")).strip_edges()
 	var deck_id := str(submission.get("deck_id", "")).strip_edges()
 	if deck_id.is_empty() and lobby.profile_store != null:
