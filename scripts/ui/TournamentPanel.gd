@@ -702,6 +702,38 @@ func _on_tournament_snapshot_received(snapshot: Dictionary) -> void:
 		return
 	_selected_tournament_id = incoming_id
 	_snapshot = snapshot.duplicate(true)
+	# Keep the tournament browser list in sync with a live snapshot so a finished
+	# tournament stops showing as live without waiting for a manual refresh.
+	for entry in _tournaments:
+		var entry_id := str(entry.get("id", entry.get("tournament_id", ""))).strip_edges()
+		if entry_id != incoming_id:
+			continue
+		entry["status"] = str(snapshot.get("status", entry.get("status", "")))
+		entry["round"] = int(snapshot.get("round", entry.get("round", 0)))
+		entry["entrant_count"] = int(snapshot.get("entrant_count", entry.get("entrant_count", 0)))
+		entry["bot_count"] = int(snapshot.get("bot_count", entry.get("bot_count", 0)))
+		entry["size"] = int(snapshot.get("size", entry.get("size", 0)))
+		break
+	var list_row := _find_tournament_row(incoming_id)
+	if list_row >= 0:
+		for entry in _tournaments:
+			var entry_id := str(entry.get("id", entry.get("tournament_id", ""))).strip_edges()
+			if entry_id != incoming_id:
+				continue
+			var label := "%s  [%s]  %d/%d entrants, %d bots  Round %d" % [
+				str(entry.get("name", incoming_id)),
+				str(entry.get("status", "draft")),
+				int(entry.get("entrant_count", 0)),
+				int(entry.get("size", 0)),
+				int(entry.get("bot_count", 0)),
+				int(entry.get("round", 0)),
+			]
+			var your_status := str(entry.get("your_status", "")).strip_edges()
+			if not your_status.is_empty():
+				label += "  You: %s" % your_status
+			_tournament_list.set_item_text(list_row, label)
+			_tournament_list.set_item_tooltip(list_row, label)
+			break
 	var viewer_deck_id := ""
 	var viewer_id := str(_snapshot.get("viewer_entrant_id", "")).strip_edges()
 	for entrant_variant in _snapshot.get("entrants", []):

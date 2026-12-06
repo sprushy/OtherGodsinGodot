@@ -22710,6 +22710,9 @@ func _on_creature_ability_badge_clicked(card: Card) -> void:
 	if _is_turn_choice_pending():
 		_reject_pre_turn_action()
 		return
+	if card is PowerCard:
+		_on_power_pressed(card as PowerCard)
+		return
 	if card.get_controller() != game_manager.current_player:
 		_set_action_label_text(card.card_name + " cannot activate right now.")
 		update_ui()

@@ -43,6 +43,8 @@ const MANNAN_MAC_LIR_ABILITY_BADGE_TEXTURE := preload("res://images/ability_badg
 const MUMMU_ABILITY_BADGE_TEXTURE := preload("res://images/ability_badges/MummuBadge.png")
 const NUSKU_ABILITY_BADGE_TEXTURE := preload("res://images/ability_badges/NuskuBadge.png")
 const BERSERKER_ABILITY_BADGE_TEXTURE := preload("res://images/ability_badges/BerserkerRageBadge.png")
+const BERSERKER_MEAD_BADGE_TEXTURE := preload("res://images/ability_badges/BerserkerMeadBadge.png")
+const POWER_PLACEHOLDER_BADGE_TEXTURE := preload("res://images/ability_badges/PowerPlaceholderBadge.png")
 const BEYLA_ABILITY_BADGE_TEXTURE := preload("res://images/ability_badges/BeylaReviveBadge.png")
 const ROBOTIC_FOOTSOLDIER_ABILITY_BADGE_TEXTURE := preload("res://images/ability_badges/RoboticFootsoldierUnitedFrontBadge.png")
 const SEVENTH_SAGE_ABILITY_BADGE_TEXTURE := preload("res://images/ability_badges/SeventhSageImbueAllyBadge.png")
@@ -2255,6 +2257,10 @@ func _get_board_card_custom_ability_badge_texture(card: Card) -> Texture2D:
 		return THRONE_OF_ODIN_ABILITY_BADGE_TEXTURE
 	if card.card_name == "Gambanteinn":
 		return GAMBANTEINN_ABILITY_BADGE_TEXTURE
+	if card.card_name == "Berserker Mead":
+		return BERSERKER_MEAD_BADGE_TEXTURE
+	if card.card_type == Card.CardType.POWER:
+		return POWER_PLACEHOLDER_BADGE_TEXTURE
 	return null
 
 func _can_show_board_card_custom_ability_badge_as_ready(card: Card) -> bool:
@@ -2642,7 +2648,7 @@ func _add_creature_ability_badge(overlay: Control, card: Card) -> void:
 func _add_board_card_custom_ability_badge(overlay: Control, card: Card) -> void:
 	if overlay == null or card == null:
 		return
-	if card.card_type != Card.CardType.STRUCTURE and card.card_type != Card.CardType.EQUIPMENT:
+	if card.card_type != Card.CardType.STRUCTURE and card.card_type != Card.CardType.EQUIPMENT and card.card_type != Card.CardType.POWER:
 		return
 	var texture := _get_board_card_custom_ability_badge_texture(card)
 	if texture == null:

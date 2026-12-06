@@ -21,6 +21,9 @@ func _init() -> void:
 	artist = "Lorinda Tomko"
 	art_path = "res://images/card_art/powers/poetmead.jpg"
 
+func get_activation_label() -> String:
+	return "Berserker Mead"
+
 func can_activate(game_manager: GameManager) -> bool:
 	return not is_face_down \
 		and not is_muted \

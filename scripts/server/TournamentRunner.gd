@@ -924,6 +924,7 @@ func _apply_status_action(tournament: Tournament, action: String, payload: Dicti
 			for room_id in room_ids:
 				lobby._close_room(room_id, "Tournament %s was cancelled." % tournament.name)
 			_cleanup_tournament_bots(tournament)
+			broadcast_tournament_list()
 		_:
 			return "Unknown tournament action."
 	tournament.add_admin_log(action, admin_account_id)
@@ -972,7 +973,12 @@ func _advance_round(tournament: Tournament, admin_account_id: String) -> String:
 		return "Round %d is still in progress." % tournament.round
 	if tournament.has_void_matches(tournament.round):
 		return "Resolve the voided matches in round %d first." % tournament.round
-	if not tournament.champion_entrant_id.is_empty():
+	var final_match := tournament.get_final_match()
+	var final_match_settled := not final_match.is_empty() \
+		and int(final_match.get("round", 0)) == tournament.round \
+		and str(final_match.get("state", "")) == TournamentScript.MATCH_DONE \
+		and not str(final_match.get("winner_entrant_id", "")).strip_edges().is_empty()
+	if not tournament.champion_entrant_id.is_empty() or final_match_settled:
 		_finish_tournament(tournament, admin_account_id)
 		return ""
 	tournament.round += 1
@@ -1305,7 +1311,12 @@ func _check_round_complete(tournament: Tournament) -> void:
 		return
 	if not tournament.is_round_complete(tournament.round):
 		return
-	if not tournament.champion_entrant_id.is_empty():
+	var final_match := tournament.get_final_match()
+	var final_match_settled := not final_match.is_empty() \
+		and int(final_match.get("round", 0)) == tournament.round \
+		and str(final_match.get("state", "")) == TournamentScript.MATCH_DONE \
+		and not str(final_match.get("winner_entrant_id", "")).strip_edges().is_empty()
+	if not tournament.champion_entrant_id.is_empty() or final_match_settled:
 		_finish_tournament(tournament, "")
 		_store(tournament)
 		broadcast_snapshot(tournament)
@@ -1335,6 +1346,7 @@ func _finish_tournament(tournament: Tournament, admin_account_id: String) -> voi
 	tournament.finished_unix = int(Time.get_unix_time_from_system())
 	tournament.add_admin_log("finish", admin_account_id, {"champion_entrant_id": tournament.champion_entrant_id})
 	_cleanup_tournament_bots(tournament)
+	broadcast_tournament_list()
 
 
 # --- Session and deck helpers ------------------------------------------------
@@ -1936,6 +1948,20 @@ func _send_tournament_list(peer_id: int, account_id: String) -> void:
 func _send_snapshot(peer_id: int, tournament: Tournament, account_id: String) -> void:
 	var badges: Dictionary = lobby._get_tournament_rank_badges(tournament)
 	lobby._send_to_peer(peer_id, LobbyProtocolScript.TOURNAMENT_SNAPSHOT, tournament.to_snapshot(account_id, false, badges))
+
+
+func broadcast_tournament_list() -> void:
+	if lobby == null:
+		return
+	for peer_id_variant in lobby.session_id_by_peer.keys():
+		var peer_id := int(peer_id_variant)
+		var session_id := str(lobby.session_id_by_peer.get(peer_id, "")).strip_edges()
+		if session_id.is_empty():
+			continue
+		var session: Dictionary = lobby.sessions_by_id.get(session_id, {})
+		if session.is_empty():
+			continue
+		_send_tournament_list(peer_id, str(session.get("account_id", "")))
 
 
 func broadcast_snapshot(tournament: Tournament) -> void:
