@@ -355,6 +355,9 @@ var _running_turn_action_after_opponent_priority: bool = false
 var _pending_reveal_auto_submit_keys: Dictionary = {}
 var _pending_board_drag_attack_after_reveal: Dictionary = {}
 var _running_pending_board_drag_attack_after_reveal: bool = false
+var _last_submitted_attack_attacker_uid: String = ""
+var _last_submitted_attack_target_uid: String = ""
+var _incorporeal_rejection_handled: bool = false
 var _fan_container: Control = null
 var _follower_casualty_overlay: Control = null
 var _follower_count_hover: FollowerCountBadgeScript = null
@@ -17747,6 +17750,7 @@ func draw_board() -> void:
 		board_row.add_child(pzu)
 		pzu.setup(power_zone, game_manager, display_player, i, _on_card_dropped_to_zone, false, "power")
 		pzu.card_clicked.connect(_on_power_slot_card_pressed)
+		pzu.creature_ability_badge_clicked.connect(_on_creature_ability_badge_clicked)
 		_board_zone_uis.append(pzu)
 
 	for i in range(display_player.frontline_zones.size()):
@@ -17780,6 +17784,7 @@ func draw_board() -> void:
 	reserve_row.add_child(rpzu)
 	rpzu.setup(reserve_power_zone, game_manager, display_player, 2, _on_card_dropped_to_zone, false, "power")
 	rpzu.card_clicked.connect(_on_power_slot_card_pressed)
+	rpzu.creature_ability_badge_clicked.connect(_on_creature_ability_badge_clicked)
 	_board_zone_uis.append(rpzu)
 
 	for i in range(display_player.reserve_zones.size()):
@@ -23422,7 +23427,8 @@ func _on_enemy_card_pressed(target_card: Card) -> void:
 			if _show_incorporeal_attack_block_feedback(selected_attacker, attack_target):
 				return
 			if not _submit_attack_request(selected_attacker, attack_target):
-				_set_action_label_text("Could not submit that attack.")
+				if not _incorporeal_rejection_handled:
+					_set_action_label_text("Could not submit that attack.")
 				return
 			selected_attacker = null
 			selected_interceptor = null
@@ -23529,9 +23535,38 @@ func _show_incorporeal_attack_block_feedback(attacker: Card, target) -> bool:
 		zone_ui.play_incorporeal_attack_fade(fading_card)
 	return true
 
+func _play_incorporeal_fade_from_rejection(reason: String) -> void:
+	if reason == null or not reason.to_lower().contains("incorporeal"):
+		_last_submitted_attack_attacker_uid = ""
+		_last_submitted_attack_target_uid = ""
+		return
+	_incorporeal_rejection_handled = true
+	if game_manager == null:
+		_last_submitted_attack_attacker_uid = ""
+		_last_submitted_attack_target_uid = ""
+		return
+	var attacker_card: Card = null
+	var target_card: Card = null
+	if _last_submitted_attack_attacker_uid != "":
+		attacker_card = game_manager.get_card_by_uid(_last_submitted_attack_attacker_uid) as Card
+	if _last_submitted_attack_target_uid != "":
+		target_card = game_manager.get_card_by_uid(_last_submitted_attack_target_uid) as Card
+	var fading_card: Card = null
+	if attacker_card != null and attacker_card.incorporeal:
+		fading_card = attacker_card
+	elif target_card != null:
+		fading_card = target_card
+	if fading_card != null:
+		var zone_ui := _get_zone_ui_for_zone(fading_card.current_zone)
+		if is_instance_valid(zone_ui):
+			zone_ui.play_incorporeal_attack_fade(fading_card)
+	_last_submitted_attack_attacker_uid = ""
+	_last_submitted_attack_target_uid = ""
+
 func _submit_attack_request(attacker: Card, target) -> bool:
 	if attacker == null:
 		return false
+	_incorporeal_rejection_handled = false
 	var target_id := ""
 	if target is Player:
 		var target_index := game_manager.players.find(target as Player)
@@ -23541,6 +23576,10 @@ func _submit_attack_request(attacker: Card, target) -> bool:
 		target_id = str((target as Card).get("uid"))
 	if target_id.is_empty():
 		return false
+	# Track the submitted attack so a server rejection for an Incorporeal hidden
+	# creature can still trigger the fade (info is only revealed on attempt).
+	_last_submitted_attack_attacker_uid = str(attacker.get("uid"))
+	_last_submitted_attack_target_uid = target_id
 	return game_input.submit_action({
 		"type": "request_attack",
 		"attacker_uid": str(attacker.get("uid")),
@@ -24651,7 +24690,8 @@ func _execute_board_drag_drop(card: Card, from_zone: Zone, target_zone: Zone, dr
 			_set_action_label_text(_get_card_name_safe(card, "That card") + " cannot engage " + _get_card_name_safe(target_card, "that target") + ".")
 			return
 		if not _submit_attack_request(card, target_card):
-			_set_action_label_text("Could not submit that attack.")
+			if not _incorporeal_rejection_handled:
+				_set_action_label_text("Could not submit that attack.")
 			return
 		selected_attacker = null
 		selected_interceptor = null
@@ -24930,7 +24970,8 @@ func _on_attack_followers_pressed() -> void:
 			_set_action_label_text(_get_attack_card_label(selected_attacker, "That creature") + " cannot attack followers through Palisade.")
 			return
 		if not _submit_attack_request(selected_attacker, game_manager.other_player):
-			_set_action_label_text("Could not submit that attack.")
+			if not _incorporeal_rejection_handled:
+				_set_action_label_text("Could not submit that attack.")
 			return
 		selected_attacker = null
 		selected_interceptor = null
@@ -30290,6 +30331,7 @@ func _on_match_move_failed(reason: String) -> void:
 	_clear_pending_priority_response_submission()
 	_clear_paid_hand_card_preview()
 	_pending_reveal_auto_submit_keys.clear()
+	_play_incorporeal_fade_from_rejection(reason)
 	_set_action_label_text(reason)
 	update_ui()
 
@@ -30299,6 +30341,7 @@ func _on_game_input_submission_rejected(reason: String) -> void:
 	_clear_pending_priority_response_submission()
 	_clear_paid_hand_card_preview()
 	_pending_reveal_auto_submit_keys.clear()
+	_play_incorporeal_fade_from_rejection(reason)
 	if reason.strip_edges().is_empty():
 		return
 	_set_action_label_text(reason)

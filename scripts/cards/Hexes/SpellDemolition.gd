@@ -28,6 +28,11 @@ func can_respond_to_action(action: CardAction) -> bool:
 		return false
 	return action.card.card_type == Card.CardType.SPELL
 
+func get_priority_targets(_game_manager: GameManager, action: CardAction) -> Array[Card]:
+	if can_respond_to_action(action):
+		return [action.card]
+	return []
+
 func requires_priority_target_selection() -> bool:
 	return false
 
