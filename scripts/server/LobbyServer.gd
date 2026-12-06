@@ -6788,7 +6788,7 @@ func _on_network_command_received(command: Dictionary, sender_info: Dictionary) 
 	_trace("received request %s from peer %d" % [LobbyProtocolScript.get_type(command), peer_id])
 	_handle_request(peer_id, command)
 
-func _on_match_closed(match_id: String, room_id: String, final_status: String) -> void:
+func _on_match_closed(match_id: String, room_id: String, final_status: String, match_result: Dictionary = {}) -> void:
 	if room_id.is_empty() or not rooms_by_id.has(room_id):
 		return
 	var room: LobbyRoom = rooms_by_id[room_id]
@@ -6798,7 +6798,7 @@ func _on_match_closed(match_id: String, room_id: String, final_status: String) -
 	# bot-room short-circuit so human-vs-bot results still advance the bracket.
 	if not str(room.tournament_id).strip_edges().is_empty():
 		if tournament_runner != null:
-			tournament_runner.on_match_closed(room, final_status)
+			tournament_runner.on_match_closed(room, final_status, match_result)
 		if rooms_by_id.has(room_id):
 			_close_room(room_id)
 		# Tournament games are rated, so the ladder and bot records are stale

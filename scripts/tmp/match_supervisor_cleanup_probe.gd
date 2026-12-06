@@ -8,7 +8,7 @@ func _run_probe() -> void:
 	get_root().add_child(supervisor)
 
 	var closed_events: Array[Dictionary] = []
-	supervisor.match_closed.connect(func(match_id: String, room_id: String, final_status: String) -> void:
+	supervisor.match_closed.connect(func(match_id: String, room_id: String, final_status: String, _match_result: Dictionary) -> void:
 		closed_events.append({
 			"match_id": match_id,
 			"room_id": room_id,

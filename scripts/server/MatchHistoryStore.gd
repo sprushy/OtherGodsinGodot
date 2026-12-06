@@ -931,7 +931,14 @@ func get_match_entry(match_id: String) -> Dictionary:
 	_ensure_loaded()
 	if _uses_dedicated_results:
 		_load_dedicated_results()
-	return _get_match_entry(resolved_match_id)
+	var entry := _get_match_entry(resolved_match_id)
+	if entry.is_empty() and _uses_dedicated_results:
+		# The runtime writes its result file before it reports STATUS_FINISHED,
+		# so a miss here means the scan gate has not noticed the file yet. Force
+		# one scan before the caller concludes there is no authoritative result.
+		_load_dedicated_results(true)
+		entry = _get_match_entry(resolved_match_id)
+	return entry
 
 
 ## Every recorded result for one bracket pairing, used to recover a result when
@@ -956,6 +963,21 @@ func find_tournament_match_entries(tournament_id: String, match_key: String) -> 
 		if str(entry.get("tournament_match_key", "")).strip_edges() != resolved_key:
 			continue
 		entries.append(entry.duplicate(true))
+	if entries.is_empty() and _uses_dedicated_results:
+		# Same reasoning as get_match_entry(): a pairing's result file can be
+		# newer than the scan gate, and this lookup is what recovers a bracket
+		# slot whose match id was lost.
+		_load_dedicated_results(true)
+		for match_id_variant in _matches_by_id.keys():
+			var entry_variant = _matches_by_id.get(match_id_variant, {})
+			if not (entry_variant is Dictionary):
+				continue
+			var entry: Dictionary = entry_variant
+			if str(entry.get("tournament_id", "")).strip_edges() != resolved_tournament_id:
+				continue
+			if str(entry.get("tournament_match_key", "")).strip_edges() != resolved_key:
+				continue
+			entries.append(entry.duplicate(true))
 	return entries
 
 
@@ -1076,12 +1098,17 @@ func _get_dedicated_results_dir() -> String:
 func _get_dedicated_results_cache_path() -> String:
 	return _get_storage_path().get_basename() + "_results_cache.json"
 
-func _load_dedicated_results() -> void:
+## `force` skips the mtime/interval gates. Bracket resolution asks for one
+## specific match id at the moment its runtime reports STATUS_FINISHED, and on
+## Windows a directory's modified time is not guaranteed to move for every new
+## file, so the gate could otherwise hide a just-written result for up to 30
+## seconds — long enough to void a finished tournament pairing.
+func _load_dedicated_results(force: bool = false) -> void:
 	if _dedicated_results_loading:
 		return
 	var results_dir := _get_dedicated_results_dir()
 	var dir_modified := FileAccess.get_modified_time(results_dir)
-	if _dedicated_results_loaded:
+	if _dedicated_results_loaded and not force:
 		var now_msec := Time.get_ticks_msec()
 		var since_scan := now_msec - _dedicated_results_last_scan_msec
 		if dir_modified == _dedicated_results_dir_mtime:

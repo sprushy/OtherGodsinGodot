@@ -17,6 +17,9 @@ const INTERMISSION_SECONDS := 90
 const CAPACITY_LOG_COOLDOWN_SECONDS := 60
 const RESTART_VOID_NOTE := "Match server was gone after lobby restart."
 const RESTART_RECOVERY_NOTE := "Result recovered after the lobby restart."
+## A void from this note only ever meant "the bracket could not see a recorded
+## winner yet", so a recorded result may still recover the pairing later.
+const MISSING_RESULT_VOID_NOTE := "No authoritative winner was recorded."
 
 var lobby = null
 var store = null
@@ -550,7 +553,7 @@ func handle_report_result(peer_id: int, session: Dictionary, payload: Dictionary
 
 # --- Match lifecycle ---------------------------------------------------------
 
-func on_match_closed(room, final_status: String) -> void:
+func on_match_closed(room, final_status: String, match_result: Dictionary = {}) -> void:
 	if lobby == null or room == null:
 		return
 	var tournament := get_tournament(str(room.tournament_id).strip_edges())
@@ -567,16 +570,40 @@ func on_match_closed(room, final_status: String) -> void:
 		return
 	var match_id := str(room.assigned_match_id).strip_edges()
 	if final_status == MatchSessionScript.STATUS_FINISHED:
-		var result := _resolve_authoritative_winner(tournament, bracket_match, match_id)
+		# The match runtime reports the winner through the supervisor's close
+		# signal. That is the primary path: it cannot race the result-file cache.
+		var result := _resolve_reported_result(tournament, bracket_match, match_result, match_id)
+		if str(result.get("winner_entrant_id", "")).strip_edges().is_empty():
+			result = _resolve_authoritative_winner(tournament, bracket_match, match_id)
 		var winner_id := str(result.get("winner_entrant_id", ""))
+		var score: Dictionary = result.get("score", bracket_match.get("score", {}))
+		var recovered_by_slot := false
+		if winner_id.is_empty():
+			# Last resort before a void: the result file is durable even when the
+			# supervisor's report and the match-id lookup both lost the pairing.
+			# A void is terminal, and this match was actually played.
+			var recovered := _recover_void_from_history(tournament, bracket_match)
+			winner_id = str(recovered.get("winner_entrant_id", ""))
+			if not winner_id.is_empty():
+				score = recovered.get("score", score)
+				recovered_by_slot = true
 		if not winner_id.is_empty():
+			if recovered_by_slot:
+				print("TournamentRunner: recovered the recorded result for %s/%s after the close report missed it." % [
+					tournament.id, str(bracket_match.get("key", ""))
+				])
+				tournament.add_admin_log("bracket_result_recovery", "", {
+					"match_key": str(bracket_match.get("key", "")),
+					"server_match_id": match_id,
+					"winner_entrant_id": winner_id,
+				})
 			tournament.record_match_result(
 				str(bracket_match.get("key", "")),
 				winner_id,
-				result.get("score", bracket_match.get("score", {}))
+				score
 			)
 		else:
-			tournament.void_match(str(bracket_match.get("key", "")), "No authoritative winner was recorded.")
+			tournament.void_match(str(bracket_match.get("key", "")), MISSING_RESULT_VOID_NOTE)
 	else:
 		tournament.void_match(str(bracket_match.get("key", "")), "Match ended with status %s." % final_status)
 	_close_match_room(tournament, bracket_match)
@@ -585,10 +612,8 @@ func on_match_closed(room, final_status: String) -> void:
 	_check_round_complete(tournament)
 
 
-## A server update replaces the lobby executable, so every live match runtime is
-## stopped during the swap and cannot report a winner. Settle the affected
-## pairings now with a visible note: a bracket left at "assigned" has no deadline
-## and never recovers on its own.
+## A launch failure leaves the pairing unplayable; record why and void it so the
+## round can still complete, instead of retrying forever.
 func on_match_launch_failed(room, reason: String) -> void:
 	if lobby == null or room == null:
 		return
@@ -640,6 +665,43 @@ func on_match_assignment_released(room, reason: String) -> void:
 	_pending_append(str(room.room_id))
 	_store(tournament)
 	broadcast_snapshot(tournament)
+
+
+## Resolve the bracket from the outcome the match runtime reported over the
+## supervisor's close signal. Same seat mapping the result file uses, but it
+## cannot miss a result that a 30-second cache-scan gate has not picked up yet.
+func _resolve_reported_result(
+	tournament: Tournament,
+	bracket_match: Dictionary,
+	match_result: Dictionary,
+	match_id: String
+) -> Dictionary:
+	if match_result.is_empty():
+		return {}
+	var winner_index := int(match_result.get("winner_index", -1))
+	var session_ids_variant = match_result.get("player_session_ids", [])
+	if winner_index < 0 or not (session_ids_variant is Array):
+		return {}
+	var session_ids: Array = session_ids_variant as Array
+	if winner_index >= session_ids.size():
+		return {}
+	var players: Array[Dictionary] = []
+	for player_index in session_ids.size():
+		var session_id := str(session_ids[player_index]).strip_edges()
+		if session_id.is_empty():
+			continue
+		players.append({
+			"session_id": session_id,
+			"player_index": player_index,
+			"result": "win" if player_index == winner_index else "loss",
+		})
+	if players.is_empty():
+		return {}
+	var series_data = match_result.get("series", {})
+	return _resolve_winner_from_entry(tournament, bracket_match, {
+		"players": players,
+		"series": series_data if series_data is Dictionary else {},
+	}, match_id)
 
 
 func _resolve_authoritative_winner(tournament: Tournament, bracket_match: Dictionary, match_id: String) -> Dictionary:
@@ -1385,9 +1447,12 @@ func _reconcile_stale_matches(tournament: Tournament, include_void_recovery: boo
 	for bracket_match in tournament.matches:
 		var state := str(bracket_match.get("state", ""))
 		if state == TournamentScript.MATCH_VOID:
-			# Older builds cleared the match id when voiding after a restart, so
-			# recover from any recorded result for this pairing on the first pass.
-			if not include_void_recovery or str(bracket_match.get("note", "")).strip_edges() != RESTART_VOID_NOTE:
+			# Older builds cleared the match id when voiding after a restart, and
+			# a finished match could be voided just because the bracket could not
+			# see its result yet. Recover from any recorded result for this
+			# pairing on the first pass.
+			var void_note := str(bracket_match.get("note", "")).strip_edges()
+			if not include_void_recovery or void_note not in [RESTART_VOID_NOTE, MISSING_RESULT_VOID_NOTE]:
 				continue
 			var history_result := _recover_void_from_history(tournament, bracket_match)
 			var history_winner := str(history_result.get("winner_entrant_id", ""))

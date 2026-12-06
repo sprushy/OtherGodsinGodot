@@ -4324,7 +4324,7 @@ func _get_local_bot_match_turn_count(match_id: String) -> int:
 		return 0
 	return _local_bot_match_supervisor.get_bot_match_turn_count(match_id)
 
-func _on_local_bot_match_closed(match_id: String, _room_id: String, final_status: String) -> void:
+func _on_local_bot_match_closed(match_id: String, _room_id: String, final_status: String, _match_result: Dictionary = {}) -> void:
 	var worker: Dictionary = _local_bot_match_workers.get(match_id, {})
 	if worker.is_empty():
 		return

@@ -1233,7 +1233,7 @@ func _check_match_supervisor_launch_config(failures: PackedStringArray) -> void:
 func _check_bot_worker_shutdown_result(failures: PackedStringArray) -> void:
 	var supervisor := MatchSupervisorScript.new()
 	var closed_statuses: Array[String] = []
-	supervisor.match_closed.connect(func(_match_id: String, _room_id: String, status: String) -> void:
+	supervisor.match_closed.connect(func(_match_id: String, _room_id: String, status: String, _match_result: Dictionary) -> void:
 		closed_statuses.append(status)
 	)
 	for expected_status in [MatchSessionScript.STATUS_FINISHED, MatchSessionScript.STATUS_ABANDONED]:

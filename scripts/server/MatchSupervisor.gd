@@ -20,7 +20,7 @@ const HOST_LOBBY_CORE_RESERVE := 1
 const SERVER_HOST_FULL_MESSAGE := "The server is full at the moment — sorry! Please try again in a few minutes."
 
 signal match_created(match_session)
-signal match_closed(match_id: String, room_id: String, final_status: String)
+signal match_closed(match_id: String, room_id: String, final_status: String, match_result: Dictionary)
 
 var server_ip: String = "127.0.0.1"
 var default_match_port: int = 12345
@@ -349,7 +349,8 @@ func close_match(
 	match_id: String,
 	final_status: String = MatchSessionScript.STATUS_FINISHED,
 	terminate_process: bool = true,
-	reason: String = ""
+	reason: String = "",
+	match_result: Dictionary = {}
 ) -> void:
 	if not active_matches.has(match_id):
 		return
@@ -359,7 +360,7 @@ func close_match(
 	_apply_final_status(session, final_status)
 	_shutdown_match_runtime(session, terminate_process)
 	active_matches.erase(match_id)
-	match_closed.emit(match_id, str(session.room_id), str(session.status))
+	match_closed.emit(match_id, str(session.room_id), str(session.status), match_result)
 
 func clear(reason: String = "") -> void:
 	for match_id in active_matches.keys().duplicate():
@@ -648,7 +649,10 @@ func _refresh_match(match_id: String, now_unix: int) -> void:
 			if is_instance_valid(_shared_bot_match_servers.get(match_id)) \
 					or (session.has_spawned_process() and OS.is_process_running(int(session.process_id))):
 				return
-		close_match(match_id, status_close_reason, status_close_reason != MatchSessionScript.STATUS_FINISHED)
+		var match_result := {}
+		if status_close_reason == MatchSessionScript.STATUS_FINISHED:
+			match_result = _get_status_file_match_result(session)
+		close_match(match_id, status_close_reason, status_close_reason != MatchSessionScript.STATUS_FINISHED, "", match_result)
 		return
 	if not _maintenance_active and session.has_reconnect_timed_out(now_unix):
 		close_match(match_id, MatchSessionScript.STATUS_ABANDONED, true)
@@ -761,6 +765,25 @@ func _get_status_file_close_reason(session, now_unix: int) -> String:
 	if heartbeat_unix > 0 and now_unix - heartbeat_unix >= MATCH_STATUS_FILE_STALE_SECONDS:
 		return MatchSessionScript.STATUS_ABANDONED
 	return ""
+
+## The authoritative outcome the match runtime reported in its status file. The
+## result file on disk stays the durable record, but the close signal carries
+## this so the bracket resolves from the runtime's own report instead of racing
+## the lobby's cached result-file index at the moment the match ends.
+func _get_status_file_match_result(session) -> Dictionary:
+	var status_data := _load_status_file(session)
+	if status_data.is_empty():
+		return {}
+	var winner_index := int(status_data.get("winner_index", -1))
+	if winner_index < 0:
+		return {}
+	return {
+		"winner_index": winner_index,
+		"player_session_ids": status_data.get("player_session_ids", []),
+		"series": status_data.get("series", {}),
+		"series_wins_by_session": status_data.get("series_wins_by_session", {}),
+		"result_message": str(status_data.get("result_message", "")),
+	}
 
 func _finished_status_allows_reconnect(status_data: Dictionary, now_unix: int = -1) -> bool:
 	if not bool(status_data.get("waiting_for_reconnect", false)):

@@ -941,7 +941,15 @@ func _write_status_file(status_override: String = "", reason: String = "") -> vo
 		"series": match_session.get_series_snapshot(),
 		"process_id": OS.get_process_id(),
 		"maintenance_paused": _maintenance_pause_active,
+		# The supervisor hands these to the bracket over its close signal, so a
+		# finished tournament match does not depend on the lobby re-reading a
+		# cached result index at the exact moment the match ends.
+		"player_session_ids": match_session.player_session_ids.duplicate(),
 	}
+	if not _series_end_payload.is_empty():
+		payload["winner_index"] = int(_series_end_payload.get("winner_index", -1))
+		payload["result_message"] = str(_series_end_payload.get("result_message", ""))
+		payload["series_wins_by_session"] = match_session.series_wins_by_session.duplicate()
 	var clean_reason := reason.strip_edges()
 	if not clean_reason.is_empty():
 		payload["reason"] = clean_reason
