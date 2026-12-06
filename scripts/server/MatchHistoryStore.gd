@@ -1026,23 +1026,33 @@ func _get_dedicated_results_dir() -> String:
 	return _get_storage_path().get_basename() + "_results"
 
 func _get_dedicated_results_cache_path() -> String:
-	return _get_dedicated_results_dir().get_base_dir().path_join("match_history_results_cache.json")
+	return _get_storage_path().get_basename() + "_results_cache.json"
 
 func _load_dedicated_results() -> void:
 	if _dedicated_results_loading:
 		return
-	_load_dedicated_results_sync()
+	var scan_result := _scan_dedicated_results_worker(
+		_get_dedicated_results_dir(),
+		_get_dedicated_results_cache_path(),
+		_dedicated_result_files_loaded.duplicate()
+	)
+	_apply_dedicated_results_scan(scan_result)
 	_dedicated_results_loaded = true
 
-func _load_dedicated_results_sync() -> void:
+static func _scan_dedicated_results_worker(
+	results_dir: String,
+	cache_path: String,
+	already_loaded: Dictionary
+) -> Dictionary:
 	# Subprocess-written results must be discovered promptly, but parsing all
 	# of them on every cold start made the lobby take minutes to become
 	# responsive. Cache the parsed entries keyed by file name and only parse
-	# files that are new or changed since the last run.
-	var results_dir := _get_dedicated_results_dir()
+	# files that are new or changed since the last run. Keep this worker pure
+	# (no instance state mutation) so background loading never races with main-
+	# thread queries.
+	var loaded_entries: Array[Dictionary] = []
 	if not DirAccess.dir_exists_absolute(results_dir):
-		return
-	var cache_path := _get_dedicated_results_cache_path()
+		return {"loaded_entries": loaded_entries}
 	var cache: Dictionary = JsonStoreScript.load_dictionary(cache_path, {}, "MatchHistoryStore", false)
 	var cached_entries: Dictionary = {}
 	if cache.has("entries") and cache["entries"] is Dictionary:
@@ -1056,9 +1066,13 @@ func _load_dedicated_results_sync() -> void:
 		if file_name.ends_with(".json"):
 			current_files.append(file_name)
 
+	var current_file_set := {}
+	for file_name in current_files:
+		current_file_set[file_name] = true
+
 	var cache_changed := false
 	for file_name in current_files:
-		if _dedicated_result_files_loaded.has(file_name):
+		if already_loaded.has(file_name):
 			continue
 		var entry: Dictionary = {}
 		if cached_entries.has(file_name) and cached_entries[file_name] is Dictionary:
@@ -1070,16 +1084,15 @@ func _load_dedicated_results_sync() -> void:
 		var match_id := str(entry.get("match_id", ""))
 		if match_id.is_empty() or not (entry.get("players") is Array):
 			continue
-		_dedicated_result_files_loaded[file_name] = true
 		cached_loaded[file_name] = true
-		if _matches_by_id.has(match_id):
-			continue
-		_matches_by_id[match_id] = entry
-		_index_result(entry)
+		loaded_entries.append({
+			"file_name": file_name,
+			"entry": entry,
+		})
 
 	# Drop cache entries for files that no longer exist.
 	for cached_name in cached_entries.keys().duplicate():
-		if not current_files.has(cached_name):
+		if not current_file_set.has(cached_name):
 			cached_entries.erase(cached_name)
 			cached_loaded.erase(cached_name)
 			cache_changed = true
@@ -1092,23 +1105,67 @@ func _load_dedicated_results_sync() -> void:
 		}
 		JsonStoreScript.save_json(cache_path, cache_data, "MatchHistoryStore", true)
 
+	return {"loaded_entries": loaded_entries}
+
+func _apply_dedicated_results_scan(scan_result: Dictionary) -> void:
+	for item_variant in scan_result.get("loaded_entries", []):
+		if not (item_variant is Dictionary):
+			continue
+		var item := item_variant as Dictionary
+		var file_name := str(item.get("file_name", ""))
+		var raw_entry = item.get("entry", {})
+		if file_name.is_empty() or not (raw_entry is Dictionary):
+			continue
+		var entry := raw_entry as Dictionary
+		var match_id := str(entry.get("match_id", ""))
+		if match_id.is_empty() or not (entry.get("players") is Array):
+			continue
+		_dedicated_result_files_loaded[file_name] = true
+		if _matches_by_id.has(match_id):
+			continue
+		_matches_by_id[match_id] = entry
+		_index_result(entry)
+
 func begin_load_dedicated_results_async() -> void:
 	if _dedicated_results_loaded or _dedicated_results_loading:
 		return
+	_ensure_loaded()
+	if not _uses_dedicated_results:
+		_dedicated_results_loaded = true
+		return
 	_dedicated_results_loading = true
+	var results_dir := _get_dedicated_results_dir()
+	var cache_path := _get_dedicated_results_cache_path()
+	var already_loaded := _dedicated_result_files_loaded.duplicate()
 	_dedicated_load_thread = Thread.new()
-	_dedicated_load_thread.start(Callable(self, "_thread_load_dedicated_results"))
+	_dedicated_load_thread.start(
+		Callable(self, "_thread_load_dedicated_results").bind(results_dir, cache_path, already_loaded)
+	)
 
-func _thread_load_dedicated_results() -> void:
-	_load_dedicated_results_sync()
+func _thread_load_dedicated_results(
+	results_dir: String,
+	cache_path: String,
+	already_loaded: Dictionary
+) -> Dictionary:
+	var scan_result := _scan_dedicated_results_worker(results_dir, cache_path, already_loaded)
 	call_deferred("_finish_load_dedicated_results")
+	return scan_result
 
 func _finish_load_dedicated_results() -> void:
-	_dedicated_results_loaded = true
+	if _dedicated_load_thread == null:
+		return
+	var scan_result = _dedicated_load_thread.wait_to_finish()
+	_dedicated_load_thread = null
 	_dedicated_results_loading = false
-	if _dedicated_load_thread != null:
-		_dedicated_load_thread.wait_to_finish()
-		_dedicated_load_thread = null
+	if scan_result is Dictionary:
+		_apply_dedicated_results_scan(scan_result as Dictionary)
+	_dedicated_results_loaded = true
+
+func wait_for_async_load() -> void:
+	_finish_load_dedicated_results()
+
+func is_dedicated_results_loading() -> bool:
+	return _dedicated_results_loading
 
 func is_dedicated_results_loaded() -> bool:
 	return _dedicated_results_loaded

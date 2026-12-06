@@ -239,7 +239,9 @@ try {
     $serverProcess = Start-Process @startArgs
     Write-Log "Startup: launched server process PID $($serverProcess.Id)."
 
-    $startupTimeoutSeconds = 10
+    # Cold start loads stores, card catalog, and tournament state before binding
+    # sockets, and Windows Defender may scan a newly-copied server binary.
+    $startupTimeoutSeconds = 60
     $serverData = Join-Path $Root 'server_runtime\server_data'
     $hermesMigrationMarker = Join-Path $serverData '.hermes_psychopompos_v1\complete'
     if ((Test-Path -LiteralPath $serverData -PathType Container) -and -not (Test-Path -LiteralPath $hermesMigrationMarker)) {

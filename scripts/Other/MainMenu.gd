@@ -11456,13 +11456,23 @@ func _release_local_bot_spectate_mapping() -> void:
 	HostReachabilityProbeScript.remove_mapping(port_to_release)
 
 func _on_remote_match_assigned(match_info: Dictionary) -> void:
+	# A stale launch flag with no running game must not block the next match,
+	# especially the next round of a multi-round tournament.
+	if _match_launch_queued and _get_active_embedded_game() == null:
+		_match_launch_queued = false
 	var is_manual_rejoin_assignment := _is_manual_rejoin_assignment(match_info)
 	if _match_launch_queued and not is_manual_rejoin_assignment:
 		# A multi-round tournament can assign this client a later round after
 		# its previous match socket closed and the bracket advanced.
-		if not (_tournament_smoke_active and _tournament_smoke_stage == "wait_finished"):
+		var is_tournament_assignment := not str(match_info.get("tournament_id", "")).strip_edges().is_empty()
+		var active_game := _get_active_embedded_game()
+		var previous_finished := active_game == null or bool(active_game.get("_game_finished"))
+		if is_tournament_assignment and previous_finished:
+			_match_launch_queued = false
+		elif _tournament_smoke_active and _tournament_smoke_stage == "wait_finished":
+			_match_launch_queued = false
+		else:
 			return
-		_match_launch_queued = false
 	_observe_room_in_flight = ""
 	_manual_rejoin_room_id = ""
 	_pending_rematch_room_id = ""
@@ -12514,6 +12524,12 @@ func _return_to_menu() -> void:
 	if lobby_client != null and lobby_client.is_authenticated():
 		if not _pending_leave_room_id.is_empty():
 			_maybe_leave_pending_room(lobby_client.current_room_snapshot, lobby_client.current_active_match_info)
+		# A tournament bracket may have advanced while we were in the match;
+		# launch the next round now that we are back in the lobby.
+		if _get_active_embedded_game() == null and not lobby_client.current_active_match_info.is_empty():
+			var _ami: Dictionary = lobby_client.current_active_match_info
+			if not str(_ami.get("tournament_id", "")).strip_edges().is_empty():
+				call_deferred("_resume_active_match_from_lobby", _ami.duplicate(true))
 	elif lobby_client == null or (not lobby_client.is_transport_connected() and not lobby_client.is_auto_reconnecting()):
 		if lobby_client != null:
 			_cleanup_lobby(false)
@@ -14840,8 +14856,17 @@ func _on_resume_match_pressed() -> void:
 
 func _resume_active_match_from_lobby(match_info: Dictionary) -> void:
 	var is_manual_rejoin_assignment := _is_manual_rejoin_assignment(match_info)
-	if match_info.is_empty() or (_match_launch_queued and not is_manual_rejoin_assignment):
+	if _match_launch_queued and _get_active_embedded_game() == null:
+		_match_launch_queued = false
+	var is_tournament_assignment := not str(match_info.get("tournament_id", "")).strip_edges().is_empty()
+	var active_game := _get_active_embedded_game()
+	var previous_finished := active_game == null or bool(active_game.get("_game_finished"))
+	if match_info.is_empty():
 		return
+	if _match_launch_queued and not is_manual_rejoin_assignment:
+		if not (is_tournament_assignment and previous_finished):
+			return
+		_match_launch_queued = false
 	_manual_rejoin_room_id = ""
 	_match_launch_queued = true
 	call_deferred(

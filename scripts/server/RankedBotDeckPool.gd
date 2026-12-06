@@ -916,10 +916,12 @@ func get_league_status() -> Dictionary:
 static func _is_stronger_record(first: Dictionary, second: Dictionary) -> bool:
 	if int(first.get("stars", 0)) != int(second.get("stars", 0)):
 		return int(first.get("stars", 0)) > int(second.get("stars", 0))
-	var first_games := int(first.get("wins", 0)) + int(first.get("losses", 0))
-	var second_games := int(second.get("wins", 0)) + int(second.get("losses", 0))
-	var first_score := int(first.get("wins", 0)) * second_games
-	var second_score := int(second.get("wins", 0)) * first_games
+	var first_wins := maxi(0, int(first.get("wins", 0)))
+	var second_wins := maxi(0, int(second.get("wins", 0)))
+	var first_games := maxi(1, first_wins + maxi(0, int(first.get("losses", 0))))
+	var second_games := maxi(1, second_wins + maxi(0, int(second.get("losses", 0))))
+	var first_score := first_wins * second_games
+	var second_score := second_wins * first_games
 	if first_score != second_score:
 		return first_score > second_score
 	return str(first.get("deck_name", "")).nocasecmp_to(str(second.get("deck_name", ""))) < 0
@@ -1704,17 +1706,21 @@ func _retire_list(pool: Dictionary, list: Dictionary) -> void:
 func _is_higher_ranked(first: Dictionary, second: Dictionary) -> bool:
 	if int(first["stars"]) != int(second["stars"]):
 		return int(first["stars"]) > int(second["stars"])
-	var first_games := int(first["wins"]) + int(first["losses"])
-	var second_games := int(second["wins"]) + int(second["losses"])
-	var first_record_score := int(first["wins"]) * second_games
-	var second_record_score := int(second["wins"]) * first_games
+	var first_wins := maxi(0, int(first["wins"]))
+	var second_wins := maxi(0, int(second["wins"]))
+	var first_games := maxi(1, first_wins + maxi(0, int(first["losses"])))
+	var second_games := maxi(1, second_wins + maxi(0, int(second["losses"])))
+	var first_record_score := first_wins * second_games
+	var second_record_score := second_wins * first_games
 	if first_record_score != second_record_score:
 		return first_record_score > second_record_score
 	return str(first["deck_name"]).nocasecmp_to(str(second["deck_name"])) < 0
 
 func _compare_trial_records(first: Dictionary, second: Dictionary) -> int:
-	var first_score := (2 * int(first["wins"]) + int(first["draws"])) * _get_played_match_count(second)
-	var second_score := (2 * int(second["wins"]) + int(second["draws"])) * _get_played_match_count(first)
+	var first_played := maxi(1, _get_played_match_count(first))
+	var second_played := maxi(1, _get_played_match_count(second))
+	var first_score := (2 * maxi(0, int(first["wins"])) + maxi(0, int(first["draws"]))) * second_played
+	var second_score := (2 * maxi(0, int(second["wins"])) + maxi(0, int(second["draws"]))) * first_played
 	if first_score != second_score:
 		return signi(first_score - second_score)
 	return signi(int(first["stars"]) - int(second["stars"]))

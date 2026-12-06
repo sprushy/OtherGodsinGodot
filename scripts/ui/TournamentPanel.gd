@@ -617,6 +617,7 @@ func _build_seeding_page() -> void:
 	_seeding_preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_seeding_scroll.add_child(_seeding_preview)
 	_seeding_preview.entrant_selected.connect(_on_bracket_entrant_selected)
+	_seeding_preview.match_winner_requested.connect(_on_bracket_set_winner)
 	_seeding_preview.seed_swap_requested.connect(_on_bracket_seed_swap_requested, CONNECT_DEFERRED)
 
 

@@ -310,6 +310,10 @@ func _ready() -> void:
 	_ensure_tournament_runner()
 	_ensure_network_manager()
 
+func _exit_tree() -> void:
+	if match_history_store != null and match_history_store.has_method("wait_for_async_load"):
+		match_history_store.wait_for_async_load()
+
 func _process(delta: float) -> void:
 	if tournament_runner != null:
 		tournament_runner.tick(delta)
@@ -340,7 +344,7 @@ func _process(delta: float) -> void:
 	if match_history_store != null and match_history_store.is_dedicated_results_loaded() \
 			and not _dedicated_results_load_was_loaded:
 		_dedicated_results_load_was_loaded = true
-		_pool_dirty = true
+		_invalidate_ladder_cache()
 	_ensure_server_bot_seeks()
 	_maintain_bot_self_play()
 
@@ -2985,10 +2989,10 @@ func _build_bot_ladder_row(bot: Dictionary, god_name: String) -> Dictionary:
 func _is_higher_ladder_row(a: Dictionary, b: Dictionary) -> bool:
 	if int(a["points"]) != int(b["points"]):
 		return int(a["points"]) > int(b["points"])
-	var a_wins := int(a.get("wins", 0))
-	var b_wins := int(b.get("wins", 0))
-	var a_games := a_wins + int(a.get("losses", 0))
-	var b_games := b_wins + int(b.get("losses", 0))
+	var a_wins := maxi(0, int(a.get("wins", 0)))
+	var b_wins := maxi(0, int(b.get("wins", 0)))
+	var a_games := maxi(1, a_wins + maxi(0, int(a.get("losses", 0))))
+	var b_games := maxi(1, b_wins + maxi(0, int(b.get("losses", 0))))
 	var a_record_score := a_wins * b_games
 	var b_record_score := b_wins * a_games
 	if a_record_score != b_record_score:
@@ -3864,9 +3868,9 @@ func _ensure_server_bot_deck_factory() -> void:
 func _refresh_ranked_bot_deck_pool() -> void:
 	if not _pool_dirty:
 		return
-	# Never block startup on the history scan: wait until the async load of
-	# match results has finished. Keep the pool dirty so it rebuilds then.
-	if match_history_store == null or not match_history_store.is_dedicated_results_loaded():
+	# Never block startup on the history scan: wait while the async load of
+	# match results is running. Keep the pool dirty so it rebuilds once loaded.
+	if match_history_store == null or match_history_store.is_dedicated_results_loading():
 		return
 	var started_msec := Time.get_ticks_msec()
 	_pool_dirty = false
