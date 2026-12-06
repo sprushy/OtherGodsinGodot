@@ -938,6 +938,7 @@ func get_match_entry(match_id: String) -> Dictionary:
 		# one scan before the caller concludes there is no authoritative result.
 		_load_dedicated_results(true)
 		entry = _get_match_entry(resolved_match_id)
+	entry.erase("_slim_cached")
 	return entry
 
 
@@ -962,6 +963,7 @@ func find_tournament_match_entries(tournament_id: String, match_key: String) -> 
 			continue
 		if str(entry.get("tournament_match_key", "")).strip_edges() != resolved_key:
 			continue
+		entry.erase("_slim_cached")
 		entries.append(entry.duplicate(true))
 	if entries.is_empty() and _uses_dedicated_results:
 		# Same reasoning as get_match_entry(): a pairing's result file can be
@@ -983,9 +985,21 @@ func find_tournament_match_entries(tournament_id: String, match_key: String) -> 
 
 func _get_match_entry(match_id: String) -> Dictionary:
 	var entry = _matches_by_id.get(match_id, {})
-	if entry is Dictionary:
-		return (entry as Dictionary).duplicate(true)
-	return {}
+	if not (entry is Dictionary):
+		return {}
+	var entry_dict: Dictionary = (entry as Dictionary).duplicate(true)
+	# Slim cached entries lack bot_deck_results / bot_battle. Load the full
+	# entry from the individual result file when those fields are needed.
+	if bool(entry_dict.get("_slim_cached", false)) and _uses_dedicated_results:
+		var file_name := "%s.json" % match_id.sha256_text()
+		var results_dir := _get_dedicated_results_dir()
+		var full_entry := JsonStoreScript.load_dictionary(results_dir.path_join(file_name), {}, "MatchHistoryStore")
+		if not full_entry.is_empty():
+			full_entry.erase("_slim_cached")
+			_matches_by_id[match_id] = full_entry
+			return full_entry.duplicate(true)
+		entry_dict.erase("_slim_cached")
+	return entry_dict
 
 func _get_player_entry_for_profile(entry: Dictionary, profile_id: String) -> Dictionary:
 	for raw_player_entry in entry.get("players", []):
@@ -1199,15 +1213,26 @@ static func _scan_dedicated_results_worker(
 		if already_loaded.has(file_name):
 			continue
 		var entry: Dictionary = {}
+		var is_cached := false
 		if cached_entries.has(file_name) and cached_entries[file_name] is Dictionary:
 			entry = (cached_entries[file_name] as Dictionary).duplicate(true)
+			is_cached = true
 		else:
 			entry = JsonStoreScript.load_dictionary(results_dir.path_join(file_name), {}, "MatchHistoryStore")
-			cached_entries[file_name] = entry.duplicate(true)
+			# Cache only essential metadata to keep the cache file small.
+			# Large fields (bot_deck_results, bot_battle) are excluded; they
+			# are loaded from the individual file on demand when needed.
+			var slim_entry := entry.duplicate(true)
+			slim_entry.erase("bot_deck_results")
+			slim_entry.erase("bot_battle")
+			slim_entry["_slim_cached"] = true
+			cached_entries[file_name] = slim_entry
 			cache_changed = true
 		var match_id := str(entry.get("match_id", ""))
 		if match_id.is_empty() or not (entry.get("players") is Array):
 			continue
+		if is_cached:
+			entry["_slim_cached"] = true
 		cached_loaded[file_name] = true
 		loaded_entries.append({
 			"file_name": file_name,
