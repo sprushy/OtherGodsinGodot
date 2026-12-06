@@ -1405,12 +1405,48 @@ func _reconcile_stale_matches(tournament: Tournament, include_void_recovery: boo
 		if state not in [TournamentScript.MATCH_ASSIGNED, TournamentScript.MATCH_ROOM_OPEN]:
 			continue
 		var match_id := str(bracket_match.get("server_match_id", "")).strip_edges()
-		if match_id.is_empty() or lobby.get_match_session(match_id) != null:
+		if match_id.is_empty():
+			# Nothing settles an assigned pairing without a match id through the
+			# match lifecycle, and an older build could clear it while voiding.
+			# Recover a recorded result for this bracket slot before giving up;
+			# otherwise void it, because a silently stuck pairing blocks its round
+			# (and therefore the rest of the bracket) forever.
+			if state != TournamentScript.MATCH_ASSIGNED:
+				continue
+			var orphan_result := _recover_void_from_history(tournament, bracket_match)
+			var orphan_winner := str(orphan_result.get("winner_entrant_id", ""))
+			if not orphan_winner.is_empty() and tournament.record_match_result(
+				str(bracket_match.get("key", "")),
+				orphan_winner,
+				orphan_result.get("score", bracket_match.get("score", {}))
+			):
+				bracket_match["note"] = RESTART_RECOVERY_NOTE
+				tournament.add_admin_log("restart_result_recovery", "", {
+					"match_key": str(bracket_match.get("key", "")),
+					"winner_entrant_id": orphan_winner,
+				})
+			elif str(bracket_match.get("state", "")) != TournamentScript.MATCH_VOID \
+					and not tournament.void_match(str(bracket_match.get("key", "")), RESTART_VOID_NOTE):
+				continue
+			_close_match_room(tournament, bracket_match)
+			changed = true
 			continue
 		# Local bot workers only exist in _client_bot_jobs, not in the match
 		# supervisor, but they are still live pairings.
 		if lobby.is_tournament_bot_work_match(match_id):
 			continue
+		# A session object is not proof the match is still playing: sessions in the
+		# non-dedicated modes are never swept, so a leaked one pins this pairing as
+		# assigned forever with no note and no recovery. Settle it through the
+		# supervisor's normal close path first so a recorded winner is recovered.
+		if lobby.get_match_session(match_id) != null:
+			if lobby.is_match_session_live(match_id):
+				continue
+			lobby.refresh_match_session(match_id)
+			if str(bracket_match.get("state", "")) in [TournamentScript.MATCH_DONE, TournamentScript.MATCH_VOID]:
+				changed = true
+				continue
+			lobby.discard_stale_match_session(match_id)
 		var result := _resolve_authoritative_winner(tournament, bracket_match, match_id)
 		var winner_id := str(result.get("winner_entrant_id", ""))
 		if not winner_id.is_empty():

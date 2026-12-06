@@ -528,6 +528,28 @@ func get_match_session(match_id: String):
 		return null
 	return match_supervisor.get_match(match_id)
 
+
+## See MatchSupervisor.is_match_live. A session object can outlive its runtime,
+## so bracket recovery must check liveness instead of mere presence.
+func is_match_session_live(match_id: String) -> bool:
+	if match_supervisor == null:
+		return false
+	return match_supervisor.is_match_live(match_id)
+
+
+## Runs the supervisor's normal close path for one match, which emits
+## match_closed and lets tournament rooms resolve with a recorded result.
+func refresh_match_session(match_id: String) -> void:
+	if match_supervisor == null:
+		return
+	match_supervisor.refresh_match_status(match_id)
+
+
+func discard_stale_match_session(match_id: String) -> void:
+	if match_supervisor == null:
+		return
+	match_supervisor.discard_stale_match(match_id)
+
 func _handle_request(peer_id: int, message: Dictionary) -> void:
 	var validation_error: String = LobbyProtocolScript.validate_request(message)
 	if not validation_error.is_empty():

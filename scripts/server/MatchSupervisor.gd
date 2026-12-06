@@ -171,6 +171,42 @@ func create_match(
 func get_match(match_id: String):
 	return active_matches.get(match_id, null)
 
+## True while this session still represents a running match. A session object can
+## outlive its runtime, so callers that must not hang forever (tournament bracket
+## recovery) cannot treat "a session exists" as "the match is still playing".
+func is_match_live(match_id: String) -> bool:
+	var session = active_matches.get(match_id.strip_edges(), null)
+	if session == null:
+		return false
+	var status := str(session.status).strip_edges()
+	if status in [MatchSessionScript.STATUS_FINISHED, MatchSessionScript.STATUS_ABANDONED]:
+		return false
+	if session.has_spawned_process() and not OS.is_process_running(int(session.process_id)):
+		return false
+	# Player-hosted and in-process sessions have no status file the supervisor
+	# polls, so their lifecycle is driven by the lobby itself.
+	if not session.is_dedicated_headless():
+		return true
+	return _get_status_file_close_reason(session, int(Time.get_unix_time_from_system())).is_empty()
+
+## Forgets a session whose match runtime is already gone. _refresh_match only
+## sweeps dedicated-headless sessions, so a player-hosted or in-process session
+## can outlive its match and stay in the table holding a match port and, for a
+## tournament pairing, a bracket slot. Does not emit match_closed: the caller
+## owns settling whatever depended on the session.
+func discard_stale_match(match_id: String) -> bool:
+	var resolved_id := match_id.strip_edges()
+	var session = active_matches.get(resolved_id, null)
+	if session == null or is_match_live(resolved_id):
+		return false
+	# A finished runtime may still be delivering its final state; leave a live
+	# process to the normal close path rather than killing it here.
+	if session.has_spawned_process():
+		return false
+	_shutdown_match_runtime(session, false)
+	active_matches.erase(resolved_id)
+	return true
+
 func start_local_bot_match(session: MatchSession, shared_worker: bool = false) -> bool:
 	if session == null or not session.is_bot_self_play() or active_matches.has(session.match_id):
 		return false
