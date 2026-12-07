@@ -18,6 +18,7 @@ const _STATUS_PETRIFY_COLOR := Color(1.0, 0.45, 0.45)
 const _STATUS_POISON_COLOR := Color(0.62, 0.95, 0.55)
 const _STATUS_SILENCE_COLOR := Color(1.0, 0.78, 0.86)
 const _STATUS_ENSLAVE_COLOR := Color(1.0, 0.60, 0.35)
+const _STATUS_QUELL_COLOR := Color(0.85, 0.70, 1.0)
 
 static func build_visual_hover_body(card: Card, viewer: Player, config: Dictionary = {}) -> Control:
 	var content_width := float(config.get("content_width", 300.0))
@@ -714,12 +715,14 @@ static func _get_status_keyword_sections(card: Card, game_manager = null) -> Dic
 			],
 			_STATUS_SILENCE_COLOR
 		)
-	if card.is_enslaved():
+	if card.is_enslaved() or card.has_status_effect("enslaved"):
 		var enslaved_detail := ""
 		var enslaver := card.get_controller()
 		if enslaver != null and enslaver.player_name != "":
 			enslaved_detail = "(fighting for %s)" % enslaver.player_name
 		sections["Enslave"] = _build_status_keyword_section("Enslave", enslaved_detail, _STATUS_ENSLAVE_COLOR)
+	if card.has_status_effect(Card.ABILITY_NEGATED_STATUS) or card.is_enslaved() or card.has_status_effect("enslaved"):
+		sections["Quell"] = _build_status_keyword_section("Quell", "", _STATUS_QUELL_COLOR)
 	if game_manager != null and card.card_type == Card.CardType.STRUCTURE:
 		var forcing_silencer = game_manager.get_structure_summon_forcing_silencer(card)
 		if forcing_silencer != null:

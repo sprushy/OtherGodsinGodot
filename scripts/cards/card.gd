@@ -1544,6 +1544,35 @@ func _has_raw_enki_hex_immunity() -> bool:
 		return true
 	return false
 
+func is_hex_immune() -> bool:
+	# Public, GameManager-free check used by hex eligibility (can_activate) and
+	# bot planning. Mirrors the Enki Class Immunity rule: friendly Mages are
+	# immune to hexes while an unsuppressed Enki (or the Enki God) is present.
+	if not is_creature_card():
+		return false
+	var controller := get_controller()
+	if controller == null:
+		return false
+	if not CardSubtypes.includes(get_subtypes(), "Mage"):
+		return false
+	for zone in controller.frontline_zones + controller.reserve_zones + controller.power_zones:
+		for zone_card in zone.cards:
+			if not (zone_card is EnkiLordOfEridu):
+				continue
+			var enki := zone_card as EnkiLordOfEridu
+			if enki == null:
+				continue
+			if enki.get_controller() != controller:
+				continue
+			if enki.hex_protection_is_suppressed_raw():
+				continue
+			return true
+	if controller.god_zone != null:
+		for god_card in controller.god_zone.cards:
+			if god_card != null and god_card.is_god and str(god_card.card_name).strip_edges() == "Enki":
+				return true
+	return false
+
 func mute_for_turns(turns: int, game_manager: GameManager = null) -> void:
 	var was_muted := is_muted
 	is_muted = turns > 0

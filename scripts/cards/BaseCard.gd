@@ -67,6 +67,7 @@ const KEYWORD_HINTS = {
 	"Prime": "Put a card on top of your deck.",
 	"Perish": "This effect triggers when this card is sent from the field to the graveyard.",
 	"Silence": "Remove this card's abilities.",
+	"Quell": "All of this creature's abilities and effects are negated/suppressed.",
 	"Frontlined": "This effect applies while this card is in the frontline.",
 	"Upkeep": "This effect happens during upkeep at the beginning of your turn.",
 	"Harbor": "Place a qualifying card under this card. Harbored cards are not on the field until returned.",

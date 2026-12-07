@@ -7186,7 +7186,7 @@ func _refresh_turn_choice_options() -> void:
 		mana_gain = game_manager.get_base_upkeep_mana_gain()
 		mana_gain = game_manager.get_effective_upkeep_mana_gain(mana_gain, game_manager.current_player)
 	draw_button.text = "+1 card"
-	if game_manager != null and game_manager.current_player != null:
+	if game_manager != null and game_manager.current_player != null and game_manager.current_player.deck_zone != null:
 		draw_button.set_deck_count(game_manager.current_player.deck_zone.get_card_count())
 	# Automatic mana has already been granted before opening this choice.
 	mana_button.text = "+%d mana" % mana_gain
@@ -7217,7 +7217,8 @@ func _can_choose_turn_start_option() -> bool:
 
 func _turn_start_props_are_ready() -> bool:
 	return game_manager != null and not _awaiting_initial_full_state \
-		and _get_display_player() != null and _get_display_opponent() != null
+		and _get_display_player() != null and _get_display_opponent() != null \
+		and _get_display_player().deck_zone != null and _get_display_opponent().deck_zone != null
 
 func _add_deck_rank_badge(node_name: String) -> RankBadgeScript:
 	var badge := RankBadgeScript.new()
@@ -7293,12 +7294,18 @@ func _sync_turn_start_props() -> void:
 	_opponent_deck_badge_name.text = _get_player_display_name_for_index(game_manager.players.find(opponent))
 	_local_deck_badge_name.visible = show_badge_names
 	_opponent_deck_badge_name.visible = show_badge_names
-	draw_button.set_deck_count(display_player.deck_zone.get_card_count())
-	_opponent_draw_deck.set_deck_count(opponent.deck_zone.get_card_count())
-	var local_top := display_player.deck_zone.get_primed_top_card()
+	if display_player.deck_zone != null:
+		draw_button.set_deck_count(display_player.deck_zone.get_card_count())
+	if opponent.deck_zone != null:
+		_opponent_draw_deck.set_deck_count(opponent.deck_zone.get_card_count())
+	var local_top: Card = null
+	if display_player.deck_zone != null:
+		local_top = display_player.deck_zone.get_primed_top_card()
 	if local_top != null and _card_shelve_animations.has(local_top.uid):
 		local_top = null
-	var opponent_top := opponent.deck_zone.get_primed_top_card()
+	var opponent_top: Card = null
+	if opponent.deck_zone != null:
+		opponent_top = opponent.deck_zone.get_primed_top_card()
 	var viewer := game_manager.get_feedback_viewer()
 	draw_button.set_primed_top_card(local_top, _is_deck_card_identity_hidden(local_top, viewer))
 	_opponent_draw_deck.set_primed_top_card(opponent_top, _is_deck_card_identity_hidden(opponent_top, viewer))
@@ -9083,8 +9090,13 @@ func _get_display_player() -> Player:
 			return game_manager.players[_observer_perspective_player_index]
 		return game_manager.current_player
 	var viewer := game_manager.get_feedback_viewer()
-	if viewer != null:
+	# Spectator viewers do not own zones; never use one as the displayed player.
+	if viewer != null and viewer.deck_zone != null:
 		return viewer
+	if game_manager.current_player != null and game_manager.current_player.deck_zone != null:
+		return game_manager.current_player
+	if not game_manager.players.is_empty() and game_manager.players[0] != null and game_manager.players[0].deck_zone != null:
+		return game_manager.players[0]
 	return game_manager.current_player
 
 func _get_display_opponent() -> Player:
@@ -11767,6 +11779,7 @@ func _start_card_shelve_animation(card: Card, source: Dictionary) -> void:
 	var deck_button := _get_deck_button_for_shelve_owner(card.card_owner if card != null else null)
 	if card == null or source.is_empty() or _card_shelve_animations.has(card.uid) \
 			or _game_finished or deck_button == null or not deck_button.is_visible_in_tree() \
+			or card.card_owner == null or card.card_owner.deck_zone == null \
 			or card.current_zone != card.card_owner.deck_zone:
 		return
 	deck_button.set_deck_count(card.card_owner.deck_zone.get_card_count())
@@ -25979,7 +25992,11 @@ func _show_priority_seal(priority_text: String, action_message: String, has_resp
 		add_child(seal)
 		seal.size = seal.get_combined_minimum_size()
 	seal.has_responses = has_responses
-	var details := priority_text + ". Click the seal or press Space to pass priority."
+	var priority_phase_text := _get_priority_phase_name()
+	var details := priority_text
+	if not priority_phase_text.is_empty():
+		details += " (" + priority_phase_text + ")"
+	details += ". Click the seal or press Space to pass priority."
 	if not action_message.strip_edges().is_empty():
 		details += "\n" + action_message.strip_edges()
 	if has_responses:
@@ -25995,6 +26012,20 @@ func _show_priority_seal(priority_text: String, action_message: String, has_resp
 	_sync_network_turn_controls()
 	_sync_visual_linger_input_blocker()
 	_arm_priority_prompt_timeout()
+
+func _get_priority_phase_name() -> String:
+	if game_manager == null:
+		return ""
+	match game_manager.current_phase:
+		GameManager.GamePhase.MULLIGAN:
+			return "Mulligan"
+		GameManager.GamePhase.MAIN:
+			return "Main"
+		GameManager.GamePhase.COMBAT:
+			return "Combat"
+		GameManager.GamePhase.END:
+			return "End Turn"
+	return ""
 
 func _hide_priority_prompt() -> void:
 	_pending_local_priority_prompt_signature.clear()

@@ -1158,8 +1158,10 @@ func _score_obsidian_reflection(card: ObsidianReflection, action: CardAction, ta
 		return CardStrategy.BAD
 	var normal := _estimate_projected_attack_economy(action, {})
 	var reversed := _estimate_projected_attack_economy(action, {}, true, -1, false, true)
-	return _score_attack_economy(reversed) - _score_attack_economy(normal) - _obsidian_reflection_hold_value() \
-		- CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card))
+	var gain := _score_attack_economy(reversed) - _score_attack_economy(normal)
+	return gain - _obsidian_reflection_hold_value() \
+		- CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card)) \
+		- _obsidian_reflection_hold_charge(card, action, gain)
 
 # The reversal is only worth a full card while the follower pool is healthy:
 # the opponent's attackers only grow over the coming turns, so holding the
@@ -1170,6 +1172,60 @@ func _obsidian_reflection_hold_value() -> int:
 	if bot_player == null:
 		return ECON_CARD_VALUE
 	return roundi(float(ECON_CARD_VALUE) * clampf(float(bot_player.followers) / 100.0, 0.0, 1.0))
+
+# Obsidian Reflection is a one-shot follower-damage reversal: it pays the most
+# against the largest prospective attacker still to come this turn, not the first
+# one to declare. While more ready enemies can still attack followers this turn,
+# passing keeps the mirror banked for the bigger swing at the price of letting
+# this one resolve, so the fire-now score carries that trade: a small attacker
+# can no longer bait the mirror out of the bot. A second copy of the mirror
+# makes holding free -- fire one now, keep the other for the bigger fish.
+func _obsidian_reflection_hold_charge(card: ObsidianReflection, action: CardAction, fire_now_score: int) -> int:
+	if card == null or action == null or action.type != CardAction.Type.ATTACK or action.attacker == null \
+			or game_manager == null or opponent == null or bot_player == null \
+			or game_manager.current_player != opponent or not CardStrategy.combat_visible(self, action):
+		return 0
+	var bullets := 0
+	for zone in bot_player.frontline_zones + bot_player.reserve_zones:
+		for held in zone.cards:
+			if held.get_script() == card.get_script():
+				bullets += 1
+	for held in bot_player.hand_zone.cards:
+		if held.get_script() == card.get_script() \
+				and bot_player.mana >= game_manager.get_card_play_mana_cost(bot_player, held, false):
+			bullets += 1
+	if bullets > 1:
+		return 0
+	var remaining_mana := opponent.mana - game_manager.get_creature_action_mana_cost(action.attacker, "attack")
+	var best_future := 0
+	for attacker in _get_board_creatures(opponent):
+		if attacker == action.attacker \
+				or _has_committed_attack(attacker) or not _can_attack_after_priority(attacker) \
+				or attacker.current_zone not in opponent.frontline_zones \
+				or not CardStrategy.visible(self, attacker) \
+				or attacker.creature_mode != Card.CreatureMode.AGGRESSIVE \
+				or game_manager.get_creature_action_mana_cost(attacker, "attack") > remaining_mana \
+				or game_manager.is_followers_attack_blocked_by_active_structure(attacker, bot_player, []) \
+				or game_manager._is_hex_immune(attacker, card):
+			continue
+		var probe := CardAction.new()
+		probe.type = CardAction.Type.ATTACK
+		probe.source_player = opponent
+		probe.attacker = attacker
+		probe.target = bot_player
+		if not game_manager.can_card_respond_to_action(card, probe, bot_player):
+			continue
+		var probe_normal := _estimate_projected_attack_economy(probe, {})
+		var probe_reversed := _estimate_projected_attack_economy(probe, {}, true, -1, false, true)
+		var future_gain := _score_attack_economy(probe_reversed) - _score_attack_economy(probe_normal)
+		best_future = maxi(best_future, future_gain)
+	var upgrade := best_future - maxi(0, fire_now_score)
+	if upgrade <= 0:
+		return 0
+	var current_normal := _estimate_attack_economy(action, null, 0, 0)
+	var combat := _score_attack_economy(current_normal)
+	@warning_ignore("integer_division")
+	return maxi(combat + upgrade / 2, 0)
 
 func _score_e2_abzu_dodge(source: E2Abzu, target: Card, action: CardAction) -> int:
 	if source == null or target == null or action == null or action.source_player != opponent:
@@ -3550,7 +3606,7 @@ func _has_prepared_answer_to_champions_call(attacker: Card, target: Card, mana: 
 		if hex is Sap:
 			answers = hex.is_valid_target(game_manager, attacker)
 		elif hex is Smite or hex is VoidShield:
-			answers = hex.can_activate(attacker, target)
+			answers = hex.can_activate(attacker, target) and not attacker.is_hex_immune()
 		if answers and CardStrategy.can_remove_from_board(self, hex, attacker, not hex is VoidShield):
 			return true
 	return false
@@ -8183,12 +8239,16 @@ func _get_known_attack_response_cards(action: CardAction) -> Array[Card]:
 		for card in zone.cards:
 			if not (card is TheInferno or card is VoidShield or card is Smite or card is DivineLightning or card is ObsidianReflection) or not CardStrategy.visible(self, card):
 				continue
+			if (card is VoidShield or card is Smite or card is ObsidianReflection) and action.attacker != null and action.attacker.is_hex_immune():
+				continue
 			if game_manager.can_card_respond_to_action(card, action, opponent):
 				responses.append(card)
 	# Revealed hand responses (Seer, Dellingr, effects that expose the hand)
 	# are modeled exactly like their prepared counterparts, priced by mana.
 	for card in opponent.hand_zone.cards:
 		if not (card is TheInferno or card is VoidShield or card is Smite or card is DivineLightning) or not CardStrategy.visible(self, card):
+			continue
+		if (card is VoidShield or card is Smite) and action.attacker != null and action.attacker.is_hex_immune():
 			continue
 		if opponent.mana < game_manager.get_card_play_mana_cost(opponent, card, false):
 			continue
@@ -13888,6 +13948,10 @@ func _score_summon_sacrifice_candidate(card: Card, include_reveal_charge: bool =
 	if opponent != null and card.card_owner == opponent and game_manager.is_temporarily_controlled(card):
 		return -_get_card_economic_value(card)
 	var score := _score_projected_card(card)
+	# A sacrificed body costs a developed card, not just its printed stats.
+	# Charge a base card value so near-equal replacements are not treated as
+	# free trades; spent/disabled bodies can still be discounted below this.
+	score += 2000
 	# A stealth creature with a banked reveal trigger forfeits that trigger
 	# when sacrificed without revealing first. Charge the full trigger value
 	# so the bot either finds a cheaper sacrifice or reveals before paying.
@@ -13916,8 +13980,7 @@ func _score_summon_sacrifice_candidate(card: Card, include_reveal_charge: bool =
 			and card.current_zone != null and card.current_zone.zone_type == Zone.ZoneType.FRONTLINE \
 			and card.creature_mode == Card.CreatureMode.AGGRESSIVE \
 			and card.can_take_major_creature_action():
-		@warning_ignore("integer_division")
-		score += _score_follower_loss(opponent, card.get_effective_strength()) / 2
+		score += _score_follower_loss(opponent, card.get_effective_strength())
 	# A premium body's engine value survives only while the body does, so a
 	# summon paid with it forfeits that premium on top of the stats: charge
 	# the named engine premium (Tree of Life's cycle). The charge must not

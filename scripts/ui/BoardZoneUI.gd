@@ -4423,7 +4423,15 @@ func _build_debuff_entry_from_status(card: Card, status: Dictionary) -> Dictiona
 			"preview_texture": FREYJA_ABILITY_BADGE_TEXTURE,
 			"count": 1,
 		}
-	if status_name in ["cannot_attack", "cannot_intercept", "cannot_move", "activation_locked", Card.ABILITY_NEGATED_STATUS, "silence", "paralyzed", "paralyze"]:
+	if status_name == Card.ABILITY_NEGATED_STATUS:
+		return {
+			"key": "source:%s" % source_key,
+			"stack_key": "status:%s" % status_name,
+			"source_card": source_card,
+			"tooltip": "Quelled: all of this creature's abilities and effects are negated/suppressed.",
+			"count": 1,
+		}
+	if status_name in ["cannot_attack", "cannot_intercept", "cannot_move", "activation_locked", "silence", "paralyzed", "paralyze"]:
 		return {
 			"key": "source:%s" % source_key,
 			"stack_key": "status:%s" % status_name,
