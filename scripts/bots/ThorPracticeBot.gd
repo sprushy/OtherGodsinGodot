@@ -923,6 +923,14 @@ func _upkeep_mana_enables_manifestation(mana_gain: int) -> bool:
 func _handle_priority() -> void:
 	if game_manager.priority_player != bot_player:
 		return
+	# Ananke's Binding is a deck-search power: there is never a worthwhile
+	# reactive response to its activation, so always pass instead of spending
+	# time searching for one (and risking a stall).
+	var top_action: CardAction = game_manager.action_stack.back() if not game_manager.action_stack.is_empty() else null
+	if top_action != null and top_action.type == CardAction.Type.ABILITY and top_action.card is AnankesBinding:
+		_crumb("priority:ananke_pass")
+		_submit_action({"type": "priority_pass"})
+		return
 	_crumb("priority:choose")
 	var chosen_response := _choose_priority_response()
 	if chosen_response != null and _submit_priority_response(chosen_response):
@@ -1197,17 +1205,45 @@ func _obsidian_reflection_hold_charge(card: ObsidianReflection, action: CardActi
 	if bullets > 1:
 		return 0
 	var remaining_mana := opponent.mana - game_manager.get_creature_action_mana_cost(action.attacker, "attack")
-	var best_future := 0
+	# Collect candidate future attackers first, then only fully project the
+	# strongest few. Projecting every opposing attacker (including weak ones)
+	# could block the bot thread for a long time on crowded boards.
+	var candidates: Array[Card] = []
+	var current_attacker_strength := 0
+	if action.attacker != null:
+		current_attacker_strength = action.attacker.get_effective_strength()
 	for attacker in _get_board_creatures(opponent):
-		if attacker == action.attacker \
-				or _has_committed_attack(attacker) or not _can_attack_after_priority(attacker) \
-				or attacker.current_zone not in opponent.frontline_zones \
-				or not CardStrategy.visible(self, attacker) \
-				or attacker.creature_mode != Card.CreatureMode.AGGRESSIVE \
-				or game_manager.get_creature_action_mana_cost(attacker, "attack") > remaining_mana \
-				or game_manager.is_followers_attack_blocked_by_active_structure(attacker, bot_player, []) \
-				or game_manager._is_hex_immune(attacker, card):
+		if attacker == null or attacker == action.attacker:
 			continue
+		if attacker.current_zone == null or attacker.current_zone not in opponent.frontline_zones:
+			continue
+		if _has_committed_attack(attacker) or not _can_attack_after_priority(attacker):
+			continue
+		if not CardStrategy.visible(self, attacker):
+			continue
+		if attacker.creature_mode != Card.CreatureMode.AGGRESSIVE:
+			continue
+		if game_manager.get_creature_action_mana_cost(attacker, "attack") > remaining_mana:
+			continue
+		if game_manager.is_followers_attack_blocked_by_active_structure(attacker, bot_player, []):
+			continue
+		if game_manager._is_hex_immune(attacker, card):
+			continue
+		candidates.append(attacker)
+	candidates.sort_custom(func(a: Card, b: Card) -> bool:
+		return a.get_effective_strength() > b.get_effective_strength()
+	)
+	var best_future := 0
+	var evaluated := 0
+	var max_candidates := 4
+	var start_msec := Time.get_ticks_msec()
+	for attacker in candidates:
+		if evaluated >= max_candidates:
+			break
+		if best_future > 0 and attacker.get_effective_strength() <= current_attacker_strength:
+			break
+		if Time.get_ticks_msec() - start_msec > 75:
+			break
 		var probe := CardAction.new()
 		probe.type = CardAction.Type.ATTACK
 		probe.source_player = opponent
@@ -1215,6 +1251,7 @@ func _obsidian_reflection_hold_charge(card: ObsidianReflection, action: CardActi
 		probe.target = bot_player
 		if not game_manager.can_card_respond_to_action(card, probe, bot_player):
 			continue
+		evaluated += 1
 		var probe_normal := _estimate_projected_attack_economy(probe, {})
 		var probe_reversed := _estimate_projected_attack_economy(probe, {}, true, -1, false, true)
 		var future_gain := _score_attack_economy(probe_reversed) - _score_attack_economy(probe_normal)
