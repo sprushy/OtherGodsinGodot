@@ -160,7 +160,9 @@ const TURN_ATTACK_SEARCH_INCOMPLETE := -2147483648
 # Both the live planner and speculative actions can ask for combat forecasts.
 # Share their expensive work across one decision on large boards.
 const CROWDED_REPLY_FORECAST_LIMIT := 2
-const CROWDED_BOARD_CREATURES := 12
+# Boards at or above this size use the reduced-search budget. 11 covers the
+# range the old hard-pass guard skipped, so the bot still plans a main phase.
+const CROWDED_BOARD_CREATURES := 11
 const CROWDED_COMBAT_SEARCH_WIDTH := 3
 const CROWDED_COMBAT_SEARCH_DEPTH := 2
 const CROWDED_WORKER_SEARCH_DEPTH := 4
@@ -1383,17 +1385,18 @@ func _begin_crowded_planning(deepen: bool) -> void:
 
 func _take_main_phase_action() -> bool:
 	_begin_crowded_planning(allow_deep_crowded_combat)
+	# Keep the deadline scoped to this decision so it cannot leak into the next
+	# upkeep's planning pass.
+	_planning_deadline = Time.get_ticks_msec() + 1500
 	var acted := _choose_main_phase_action()
+	_planning_deadline = 0
 	_crowded_budget = null
 	return acted
 
 func _choose_main_phase_action() -> bool:
-	# Bound the planning search: if the board is complex or planning takes
-	# too long, finish the turn instead of hanging the match.
-	var total_board_creatures := _get_board_creatures(bot_player).size() + _get_board_creatures(opponent).size()
-	if total_board_creatures > 6:
-		return false
-	_planning_deadline = Time.get_ticks_msec() + 1500
+	# Always plan a main-phase action. Crowded boards use the reduced-search
+	# budget above instead of skipping the turn, so the bot keeps summoning,
+	# attacking, and playing cards late in the game.
 	# Compare acting first against attacking now and ending the turn.
 	var mana_budget := bot_player.mana + _ready_brew_mana_gain()
 	var attacks := _get_combat_candidates(mana_budget)
@@ -8620,8 +8623,11 @@ func _guaranteed_attack_casualties(candidate: Dictionary, removed: Array, outcom
 		)
 	)
 
+func _planning_timed_out() -> bool:
+	return _planning_deadline > 0 and Time.get_ticks_msec() > _planning_deadline
+
 func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed: Card = null, mana_spent: int = 0, occupied_zone: Zone = null, projected_mana: int = -1, additional_committed: Array = [], recruit: Card = null, forecast: Dictionary = {}) -> Dictionary:
-	if _planning_deadline > 0 and Time.get_ticks_msec() > _planning_deadline:
+	if _planning_timed_out():
 		return {}
 	var best := {}
 	var best_score := 0
@@ -8666,6 +8672,8 @@ func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed:
 			trick_risks.append(Vector2(remaining_risk, original_risk - remaining_risk))
 	var depth := 0
 	while not frontier.is_empty():
+		if _planning_timed_out():
+			break
 		if crowded and depth >= CROWDED_COMBAT_SEARCH_DEPTH:
 			# Extend only the best surviving position. Charge a full layer before
 			# starting it so candidate order cannot decide where the budget cuts off.
@@ -8681,7 +8689,11 @@ func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed:
 		)
 		var next := {}
 		var weight := pow(0.75, depth)
+		var timed_out := false
 		for line in frontier:
+			if _planning_timed_out():
+				timed_out = true
+				break
 			for index in candidates.size():
 				var attack := candidates[index]
 				var extended := _extend_combat_line(line, attack, occupied_zone, weight, recruit)
@@ -8722,6 +8734,8 @@ func _plan_combat(candidates: Array[Dictionary], removed: Array = [], committed:
 				var key := _combat_line_key(extended)
 				if not next.has(key) or score > int(next[key]["evaluation"]):
 					next[key] = extended
+		if timed_out:
+			break
 		# Equivalent board and resource states share one continuation.
 		frontier.assign(next.values())
 		frontier.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["evaluation"]) > int(b["evaluation"]))
