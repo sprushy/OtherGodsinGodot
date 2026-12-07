@@ -978,6 +978,7 @@ var _move_timer_budget_turn_number: int = -1
 var _move_timer_player_budgets: Dictionary = {}
 var _move_timer_context: Dictionary = {}
 var _pending_ranked_timeout_turn_pass: bool = false
+var _priority_recovery_in_progress: bool = false
 var _pending_ranked_timeout_upkeep_skip_turn: int = -1
 var _pending_ranked_timeout_priority_pass_turn: int = -1
 
@@ -24350,24 +24351,34 @@ func _can_auto_resume_paused_stack_resolution() -> bool:
 	return true
 
 func _recover_stalled_priority_state() -> bool:
+	if _priority_recovery_in_progress:
+		return false
 	if game_manager == null or match_manager == null:
 		return false
 	if match_manager.is_authoritative_stack_resolution_pending():
 		return false
+	_priority_recovery_in_progress = true
 	if _stack_resolution_paused:
 		if _can_auto_resume_paused_stack_resolution():
 			_resume_after_deferred_resolution(_consume_resolution_feedback(action_label.text))
+			_priority_recovery_in_progress = false
 			return true
+		_priority_recovery_in_progress = false
 		return false
 	if _is_networked_client or _executing_stack_action:
+		_priority_recovery_in_progress = false
 		return false
 	if _has_pending_target_selection():
+		_priority_recovery_in_progress = false
 		return false
 	if _is_priority_prompt_visible() or _is_intercept_prompt_visible():
+		_priority_recovery_in_progress = false
 		return false
 	if game_manager.action_stack.is_empty():
+		_priority_recovery_in_progress = false
 		return false
 	match_manager.advance_priority()
+	_priority_recovery_in_progress = false
 	return true
 
 func _describe_unresolved_priority_state() -> String:
@@ -30997,6 +31008,10 @@ func _on_end_turn_button_pressed() -> void:
 		Callable(self, "_retry_end_turn_button_pressed"),
 		"end turn"
 	):
+		# A priority state may be stuck without a visible prompt; try to
+		# recover it before leaving the turn locked.
+		if _recover_stalled_priority_state() and not _has_unresolved_priority_state():
+			call_deferred("_on_end_turn_button_pressed")
 		return
 	if _is_networked_client:
 		end_turn_button.visible = false
@@ -33817,7 +33832,14 @@ func _update_waiting_overlay() -> void:
 	if _has_pending_click_selection() or _is_priority_prompt_visible() or _is_intercept_prompt_visible():
 		_update_waiting_status(false)
 		return
-		
+
+	# If a priority state is unresolved but no prompt is visible, try to
+	# recover it so the player is not left stuck with glowing cards.
+	if _has_unresolved_priority_state() and not _priority_recovery_in_progress:
+		if _recover_stalled_priority_state():
+			_update_waiting_overlay()
+			return
+
 	var local_idx := _get_local_priority_player_index()
 	var current_priority_player := game_manager.priority_player
 	var priority_idx := game_manager.players.find(current_priority_player)
