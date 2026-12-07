@@ -33,7 +33,7 @@ const GAME_END_REASON_FORFEIT := "forfeit"
 const GAME_END_REASON_MATCH_FORFEIT := "match_forfeit"
 const FOLLOWER_PROTECTION_EFFECT := "follower_protection"
 const GOD_DEATH_FOLLOWER_LOSS := 7
-const FATIGUE_START_TURN := 49
+const FATIGUE_START_TURN := 98
 const FATIGUE_INITIAL_FOLLOWER_LOSS := 7
 const FATIGUE_ESCALATION_TURNS := 7
 const FATIGUE_ESCALATION_STEP := 7
@@ -1295,7 +1295,7 @@ func is_first_game_turn() -> bool:
 	return turn_number == 1
 
 # Fatigue is an unavoidable upkeep penalty that kicks in deep into long games.
-# Turn 49 costs 7 followers; every 7 more turns the cost grows by another 7.
+# Turn 98 costs 7 followers; every 7 more turns the cost grows by another 7.
 func is_fatigue_active(turn: int = -1) -> bool:
 	var target_turn := turn_number if turn < 0 else turn
 	return target_turn >= FATIGUE_START_TURN

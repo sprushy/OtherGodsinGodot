@@ -182,7 +182,7 @@ The very first turn of the game has no automatic mana. God Death also removes th
 
 God Death applies only after you have had a God in play during the match and no longer control a face-up, awake God on the field. Starting without a God, as in some story encounters, does not trigger God Death.
 
-**Fatigue** sets in from turn 49. At each upkeep from that point on, the turn player loses 7 followers. Every 7 turns the loss grows by another 7: turns 49–55 cost 7 followers, turns 56–62 cost 14, turns 63–69 cost 21, and so on. Long games become increasingly dangerous, so plan to finish before Fatigue grinds you down.
+**Fatigue** sets in from turn 98. At each upkeep from that point on, the turn player loses 7 followers. Every 7 turns the loss grows by another 7: turns 98–104 cost 7 followers, turns 105–111 cost 14, turns 112–118 cost 21, and so on. Long games become increasingly dangerous, so plan to finish before Fatigue grinds you down.
 
 Choose mana when you have several cards you can play. Choose draw when your hand is weak, empty, or missing threats.
 

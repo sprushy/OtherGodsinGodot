@@ -160,7 +160,7 @@ static func _god_death_bleed(bot, player: Player) -> int:
 
 
 # Upkeeps (of this player's own turns) until fatigue alone reduces their
-# followers to zero. Fatigue starts at turn 49 and escalates every 7 turns.
+# followers to zero. Fatigue starts at turn 98 and escalates every 7 turns.
 static func _fatigue_upkeeps_to_death(bot, player: Player) -> int:
 	if bot.game_manager == null or player == null:
 		return MAX_FATIGUE_UPKEEPS
