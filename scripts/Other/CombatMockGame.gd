@@ -24357,6 +24357,14 @@ func _recover_stalled_priority_state() -> bool:
 		return false
 	if match_manager.is_authoritative_stack_resolution_pending():
 		return false
+	# An open modal decision (Tactical Retreat, pause menu, ...) or a prompt
+	# another seat has not answered yet is a waiting state, not a stall.
+	# Priority cannot advance through either, and reporting that as a
+	# successful recovery lets callers retry it without end.
+	if _has_active_modal_prompt():
+		return false
+	if match_manager.has_live_pending_ui_interaction():
+		return false
 	_priority_recovery_in_progress = true
 	if _stack_resolution_paused:
 		if _can_auto_resume_paused_stack_resolution():
@@ -33833,13 +33841,10 @@ func _update_waiting_overlay() -> void:
 		_update_waiting_status(false)
 		return
 
-	# If a priority state is unresolved but no prompt is visible, try to
-	# recover it so the player is not left stuck with glowing cards.
-	if _has_unresolved_priority_state() and not _priority_recovery_in_progress:
-		if _recover_stalled_priority_state():
-			_update_waiting_overlay()
-			return
-
+	# Do not recover a stalled priority state from here. This runs every
+	# process frame, and a recovery that cannot make progress (for example a
+	# prompt the other seat is still answering) would re-enter this function
+	# until the stack overflows. _sync_local_priority_recovery() owns that.
 	var local_idx := _get_local_priority_player_index()
 	var current_priority_player := game_manager.priority_player
 	var priority_idx := game_manager.players.find(current_priority_player)

@@ -1867,6 +1867,13 @@ func _get_pending_ui_debug_summary(limit: int = 5) -> String:
 func get_pending_ui_interaction_count() -> int:
 	return _pending_ui_interactions.size()
 
+## True while any seat still has a live (non-stale) prompt waiting on an
+## answer. Priority cannot advance through that state, so it is a wait, not
+## a stall, and recovery must not report it as progress.
+func has_live_pending_ui_interaction() -> bool:
+	_prune_stale_ui_interactions_for_current_turn()
+	return not _pending_ui_interactions.is_empty() or not _queued_ui_interactions.is_empty()
+
 func get_action_clock_context() -> Dictionary:
 	if game_manager == null or game_manager.current_player == null:
 		return {}
