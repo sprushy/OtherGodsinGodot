@@ -303,10 +303,32 @@ static func build_command(bot, type: String, data: Dictionary) -> Dictionary:
 			}
 		"habrok_breakout":
 			var target_uids: Array = data.get("target_uids", [])
+			var habrok := source as HabrokParagonOfHawks
+			var bp: Player = bot.bot_player
+			# Removal value: a target exists to destroy.
+			var has_removal := not target_uids.is_empty()
+			# Evacuation value: clearing a debuff or dodging a destructive
+			# effect (e.g. a prepared self-Deluge that would otherwise wipe
+			# Habrok) can make bouncing worthwhile even with no target.
+			var evacuation_value := false
+			if habrok != null:
+				if habrok.is_sleeping or habrok.is_paralyzed() \
+						or habrok.has_status_effect("poison") \
+						or habrok.has_status_effect("petrified"):
+					evacuation_value = true
+			if not evacuation_value and bp != null:
+				for zone in bp.frontline_zones + bp.reserve_zones:
+					for card in zone.cards:
+						if card is TheDeluge and card.is_prepared:
+							evacuation_value = true
+							break
+					if evacuation_value:
+						break
+			var do_breakout := has_removal or evacuation_value
 			command.merge({
 				"type": "habrok_breakout_choice",
-				"do_breakout": true,
-				"target_uid": str(target_uids[0]) if not target_uids.is_empty() else "",
+				"do_breakout": do_breakout,
+				"target_uid": str(target_uids[0]) if (do_breakout and has_removal) else "",
 			})
 		"hati_moon_hunt":
 			command.merge(bot._plan_moon_hunt(source as Hati))

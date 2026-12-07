@@ -2697,16 +2697,20 @@ func _check_aphrodite_loving_presence(failures: PackedStringArray) -> void:
 	survivor.resilience = 24
 	opponent.frontline_zones[0].add_card(survivor)
 	game.resolve_combat(aphrodite, survivor)
-	if survivor.get_controller() != opponent:
-		failures.append("Loving Presence must leave a creature that survives combat under its current controller.")
+	if survivor.get_controller() != player:
+		failures.append("Loving Presence must convert a creature that survives combat with her.")
 
 	aphrodite.is_muted = true
-	survivor.resilience = 16
-	game.resolve_combat(aphrodite, survivor)
-	if survivor.current_zone != opponent.graveyard_zone:
+	var muted_target := BrownBear.new()
+	muted_target.card_owner = opponent
+	muted_target.creature_mode = Card.CreatureMode.DEFENSIVE
+	muted_target.resilience = 16
+	opponent.frontline_zones[0].add_card(muted_target)
+	game.resolve_combat(aphrodite, muted_target)
+	if muted_target.current_zone != opponent.graveyard_zone:
 		failures.append("Muted Aphrodite must destroy defeated creatures normally.")
-
 	aphrodite.is_muted = false
+
 	var protected_defender := StoneMonkey.new()
 	protected_defender.card_owner = opponent
 	protected_defender.creature_mode = Card.CreatureMode.DEFENSIVE
