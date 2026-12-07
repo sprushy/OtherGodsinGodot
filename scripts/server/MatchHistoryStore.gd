@@ -13,7 +13,6 @@ const RECORD_FIELD_BY_RESULT := {"win": "wins", "loss": "losses", "draw": "draws
 ## made main-thread cost scale with total history, so only rescan when the
 ## results directory changed, and fall back to a slow periodic rescan for
 ## filesystems whose directory mtime does not move on create/delete.
-const DEDICATED_RESULTS_SCAN_INTERVAL_MSEC := 1000
 const DEDICATED_RESULTS_FALLBACK_SCAN_MSEC := 30000
 
 var _storage_file_name: String = DEFAULT_STORAGE_FILE_NAME
@@ -1118,17 +1117,25 @@ func _get_dedicated_results_cache_path() -> String:
 ## file, so the gate could otherwise hide a just-written result for up to 30
 ## seconds — long enough to void a finished tournament pairing.
 func _load_dedicated_results(force: bool = false) -> void:
-	# Never block the main thread: if the dedicated results have not been
-	# loaded yet, kick off the async loader and return. Blocking here (to
-	# parse hundreds of result files or an oversized cache) stalls the lobby
-	# WebSocket server and causes 502s during match finalization.
+	# Never parse on the main thread: if the dedicated results have not been
+	# loaded yet, kick off the async loader and join it. The parsing work stays
+	# on the loader thread, so this waits for off-thread work instead of doing
+	# it here. Synchronous callers (bracket recovery, ladder reads, preflight)
+	# must see committed results instead of an empty store; callers that must
+	# not wait check is_dedicated_results_loading() first, like LobbyServer's
+	# bot pool refresh, which defers until the background load lands.
 	if not _dedicated_results_loaded and not _dedicated_results_loading:
 		begin_load_dedicated_results_async()
-		return
 	if _dedicated_results_loading:
+		wait_for_async_load()
 		return
 	# From here on _dedicated_results_loaded is true; the normal (fast) scan
-	# only re-parses when the directory mtime moved.
+	# only re-parses when the directory mtime moved. A moved mtime means a
+	# match runtime just committed a result file, and read-after-write (another
+	# store instance in this process, or a match subprocess) has to see it on
+	# the next query, so that case is never throttled. The fallback gate only
+	# collapses repeat scans from several callers in the same frame, after a
+	# scan has already recorded the current mtime.
 	var results_dir := _get_dedicated_results_dir()
 	var dir_modified := FileAccess.get_modified_time(results_dir)
 	if _dedicated_results_loaded and not force:
@@ -1137,8 +1144,6 @@ func _load_dedicated_results(force: bool = false) -> void:
 		if dir_modified == _dedicated_results_dir_mtime:
 			if since_scan < DEDICATED_RESULTS_FALLBACK_SCAN_MSEC:
 				return
-		elif since_scan < DEDICATED_RESULTS_SCAN_INTERVAL_MSEC:
-			return
 	# Prune an oversized cache before parsing so we never try to read 80+ MB.
 	var cache_path := _get_dedicated_results_cache_path()
 	var cache_file_size := 0
@@ -1198,6 +1203,12 @@ static func _scan_dedicated_results_worker(
 	var cached_loaded: Dictionary = {}
 	if cache.has("loaded") and cache["loaded"] is Dictionary:
 		cached_loaded = cache["loaded"]
+	# Version 2 slim entries carry the bot-results marker that lets the store
+	# rehydrate bot matches from their individual result files. Older caches
+	# predate the marker and would hide bot results, so rebuild them.
+	if int(cache.get("cache_version", 0)) < 2:
+		cached_entries = {}
+		cached_loaded = {}
 
 	var current_files: Array[String] = []
 	for file_name in DirAccess.get_files_at(results_dir):
@@ -1221,11 +1232,13 @@ static func _scan_dedicated_results_worker(
 			entry = JsonStoreScript.load_dictionary(results_dir.path_join(file_name), {}, "MatchHistoryStore")
 			# Cache only essential metadata to keep the cache file small.
 			# Large fields (bot_deck_results, bot_battle) are excluded; they
-			# are loaded from the individual file on demand when needed.
+			# are reloaded from the individual file when the entry is applied
+			# (see _apply_dedicated_results_scan).
 			var slim_entry := entry.duplicate(true)
 			slim_entry.erase("bot_deck_results")
 			slim_entry.erase("bot_battle")
 			slim_entry["_slim_cached"] = true
+			slim_entry["_has_bot_deck_results"] = entry.has("bot_deck_results") or entry.has("bot_deck_result")
 			cached_entries[file_name] = slim_entry
 			cache_changed = true
 		var match_id := str(entry.get("match_id", ""))
@@ -1261,6 +1274,7 @@ static func _scan_dedicated_results_worker(
 
 	if cache_changed:
 		var cache_data := {
+			"cache_version": 2,
 			"file_count": current_files.size(),
 			"entries": cached_entries,
 			"loaded": cached_loaded,
@@ -1287,6 +1301,17 @@ func _apply_dedicated_results_scan(scan_result: Dictionary) -> void:
 		_dedicated_result_files_loaded[file_name] = true
 		if _matches_by_id.has(match_id):
 			continue
+		if bool(entry.get("_slim_cached", false)) and bool(entry.get("_has_bot_deck_results", false)):
+			# Slim cache entries drop bot_deck_results to keep the cache file
+			# small. Bot queries (pool refresh, record pages, recent matches)
+			# need those rows, so load the full entry from its individual
+			# result file before indexing it.
+			var full_entry := JsonStoreScript.load_dictionary(
+				_get_dedicated_results_dir().path_join(file_name), {}, "MatchHistoryStore"
+			)
+			if not full_entry.is_empty():
+				full_entry.erase("_slim_cached")
+				entry = full_entry
 		_matches_by_id[match_id] = entry
 		_index_result(entry)
 	var cache_data = scan_result.get("cache_data", null)
@@ -1321,7 +1346,11 @@ func _thread_load_dedicated_results(
 	cache_path: String,
 	already_loaded: Dictionary
 ) -> Dictionary:
+	# Capture the mtime before the scan: files committed while the thread is
+	# parsing must leave the recorded mtime stale so the next query rescans.
+	var dir_mtime := FileAccess.get_modified_time(results_dir)
 	var scan_result := _scan_dedicated_results_worker(results_dir, cache_path, already_loaded)
+	scan_result["dir_mtime"] = dir_mtime
 	call_deferred("_finish_load_dedicated_results")
 	return scan_result
 
@@ -1336,9 +1365,14 @@ func _finish_load_dedicated_results() -> void:
 	if load_thread.is_started():
 		var scan_result = load_thread.wait_to_finish()
 		if scan_result is Dictionary:
-			_apply_dedicated_results_scan(scan_result as Dictionary)
+			var scan_result_dict := scan_result as Dictionary
+			_apply_dedicated_results_scan(scan_result_dict)
+			# Use the pre-scan mtime (see _thread_load_dedicated_results) so
+			# files committed during the parse still look new to the next query.
+			_dedicated_results_dir_mtime = int(scan_result_dict.get("dir_mtime", 0))
 	_dedicated_results_loaded = true
-	_dedicated_results_dir_mtime = FileAccess.get_modified_time(_get_dedicated_results_dir())
+	if _dedicated_results_dir_mtime == 0:
+		_dedicated_results_dir_mtime = FileAccess.get_modified_time(_get_dedicated_results_dir())
 	_dedicated_results_last_scan_msec = Time.get_ticks_msec()
 
 func wait_for_async_load() -> void:
