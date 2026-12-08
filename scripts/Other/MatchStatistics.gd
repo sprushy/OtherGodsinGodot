@@ -118,6 +118,15 @@ func record_loss(victim: Player, amount: int, sources: Array[Card], players: Arr
 			hit = portrait.duplicate(true)
 		else:
 			hit["name"] = str(hit.get("name", "")) + " + " + str(portrait.get("name", ""))
+	if not hit.is_empty():
+		hit["damage"] = amount
+		if int(hit.get("player_index", -1)) != victim_index and amount > int(biggest_hit.get("damage", 0)):
+			biggest_hit = hit.duplicate(true)
+	# An unattributed lethal loss must clear an older candidate as well.
+	if victim.followers - amount <= 0:
+		lethal_hits[victim_index] = hit
+
+func finish() -> void:
 	if _finished_msec < 0:
 		_finished_msec = Time.get_ticks_msec()
 
