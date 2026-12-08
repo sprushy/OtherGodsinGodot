@@ -87,7 +87,7 @@ const STEALTH_SUPPRESSED_KEYS := [
 	"ThirdSageEnmedugga", "TianlongHolyDragon", "UriskGrovekeepers", "WhiteStag", "WolfAdolescent",
 	"WolfCub",
 ]
-const EQUIPMENT := ["BeardedAxe", "RunicShortsword", "ReedBow", "SharurTheFlyingMace", "SevenLeagueBoots", "DraupnirTheMultiplying", "Gambanteinn"]
+const EQUIPMENT := ["BeardedAxe", "RunicShortsword", "ReedBow", "RazorShield", "SharurTheFlyingMace", "SevenLeagueBoots", "DraupnirTheMultiplying", "Gambanteinn"]
 const STRUCTURES := ["AncientPyre", "Watchtower", "WardingStone", "DoorwayToTheVoid", "E2Abzu",
 	"AnointingStatue", "EriduCityOfSages", "GlitnirThePeaceful", "HildskjalfThroneOfOdin", "SleepOfTheDuat"]
 const PLANNED_POWERS := ["AnankesBinding", "Breidablik", "WalkOfTheSage", "DivineCaprice", "FireAndGold"]
@@ -905,6 +905,10 @@ static func stat_changes(bot, card: Card, target: Card) -> Dictionary:
 					if override_speed != null:
 						old_base = int(override_speed)
 			return {"str": 0, "res": 0, "spd": SevenLeagueBoots.SPEED_OVERRIDE - old_base}
+		"RazorShield":
+			# Combat STR becomes the bearer's (boosted) RES; forecast that swing.
+			var razor_str_swing: int = target.get_effective_resilience() + card.resilience_modifier - target.get_effective_strength()
+			return {"str": razor_str_swing, "res": card.resilience_modifier, "spd": 0}
 	if card is EquipmentCard:
 		return {"str": card.strength_modifier, "res": card.resilience_modifier, "spd": card.speed_modifier}
 	return {}

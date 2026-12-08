@@ -21,6 +21,11 @@ func changes_visible_stats_when_entering_combat() -> bool:
 
 func get_combat_strength_against(_opponent: Card, strength_delta: int = 0) -> int:
 	# Read-only forecast for AI. Overrides must never run combat hooks or add buffs.
+	# Equipment combat-strength overrides replace STR outright, so a hypothetical
+	# STR delta no longer changes combat math while such gear is equipped.
+	var overridden_strength: Variant = _get_equipment_combat_strength_override()
+	if overridden_strength != null:
+		return maxi(0, int(overridden_strength))
 	return get_effective_strength(strength_delta)
 
 func on_summon(_game_manager: GameManager) -> void:

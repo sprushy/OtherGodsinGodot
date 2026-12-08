@@ -260,7 +260,7 @@ func load_featured_card_test_scenario() -> void:
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new()]
+	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new()]
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
@@ -274,6 +274,8 @@ func load_featured_card_test_scenario() -> void:
 				load_card_selection_test_scenario(true)
 			elif chosen is Banishment:
 				load_banishment_chains_test_scenario()
+			elif chosen is RazorShield:
+				load_razor_shield_test_scenario()
 			else:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		Callable(), "", "", true, false
@@ -907,6 +909,52 @@ func load_gala_tura_test_scenario() -> void:
 		"Choose Mana, then attack the opposing Valkyrie Warrior with Gala-Tura. "
 		+ "Pass priority to resolve combat and open Water of Life. "
 		+ "Check the light-blue glow before choosing up to 3 graveyard creatures, then click Submit or Decline."
+	)
+	update_ui()
+
+func load_razor_shield_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, ManannanMacLir.new())
+	_add_test_god(player2, Thor.new())
+
+	# Razor Shield sandbox: Afanc (20 STR / 40 RES) picks the shield up from
+	# hand so the STR-becomes-RES combat replacement is easy to verify.
+	var afanc := Afanc.new()
+	_place_test_board_card(player1, player1.frontline_zones[2], afanc)
+	_add_test_hand_card(player1, RazorShield.new())
+	_place_test_board_card(player2, player2.frontline_zones[2], ValkyrieWarrior.new(), Card.CreatureMode.DEFENSIVE)
+	_place_test_board_card(player2, player2.frontline_zones[3], Berserker.new())
+	# Keep the upkeep draw option stable if the sandbox runs longer.
+	_add_test_deck_card(player1, BrownBear.new())
+	_add_test_deck_card(player1, PictishBeast.new())
+
+	player1.spend_mana(player1.mana)
+	player1.gain_mana(40)
+	player2.spend_mana(player2.mana)
+	player2.gain_mana(40)
+	player1.followers = 100
+	player2.followers = 100
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+	player1.has_summoned_this_turn = false
+	player2.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	player1.is_turn_player = true
+	player2.is_turn_player = false
+	_test_turn_owner = player1
+	_test_turn_opponent = player2
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = (
+		"Choose Mana, then play Razor Shield from your hand onto Afanc. "
+		+ "Afanc's RES becomes 45, and while it is in combat its STR is treated as its RES: "
+		+ "attacking the defensive Valkyrie Warrior (RES 21) destroys it, "
+		+ "attacking the aggressive Berserker (STR 17) destroys it and P2 loses 28 Followers, "
+		+ "and attacking Thor deals 45 Followers when nothing intercepts."
 	)
 	update_ui()
 

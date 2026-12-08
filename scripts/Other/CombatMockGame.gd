@@ -33,6 +33,8 @@ const RETREAT_PREVIEW_OUTLINE := Color(0.10, 0.04, 0.06, 0.94)
 const RETREAT_BADGE_IDLE_GLOW := Color(0.32, 0.68, 1.0, 0.34)
 const RETREAT_BADGE_IDLE_GLOW_SIZE := 11
 const RETREAT_BADGE_GLOW_SECONDS := 0.18
+const RETREAT_PROMPT_CARD_GAP := 4.0
+const RETREAT_PROMPT_SCREEN_MARGIN := 8.0
 const AncientPyreCursorSource = preload("res://images/ui/cursors/PyreCursor.png")
 const TezTitlacauanCursorSource = preload("res://images/ui/cursors/SlaveCollar Cursor.png")
 const AnointingStatueCursorSource = preload("res://scripts/Other/Annointing Statue Cursor.png")
@@ -517,6 +519,7 @@ var _pending_retreat_opposing_uid: String = ""
 var _pending_retreat_deck_owner_indices: Dictionary = {}
 var _pending_retreat_prompt_id: int = -1
 var _retreat_prompt_panel: Control = null
+var _retreat_prompt_choices: HBoxContainer = null
 var _retreat_preview_layer: Node2D = null
 var _retreat_preview_returns_to_decks: bool = false
 var _draw_offer_prompt_panel: Control = null
@@ -4656,6 +4659,8 @@ func _process(delta: float) -> void:
 	_layout_match_grave_turn_label()
 	_sync_turn_start_props()
 	_layout_turn_start_props()
+	if is_instance_valid(_retreat_prompt_panel):
+		_layout_retreat_prompt()
 	if is_instance_valid(_retreat_preview_layer) and _retreat_preview_layer.is_visible_in_tree():
 		_retreat_preview_layer.queue_redraw()
 	_sync_observer_series_format_label()
@@ -26439,6 +26444,7 @@ func _apply_retreat_prompt(data: Dictionary) -> void:
 			_refresh_retreat_card_highlights(opposing_uid)
 		if not deck_owner_indices.is_empty():
 			_pending_retreat_deck_owner_indices = deck_owner_indices
+		_layout_retreat_prompt()
 		return
 	_hide_retreat_prompt()
 	_pending_retreat_uid = ask_uid
@@ -26462,7 +26468,7 @@ func _get_retreat_prompt_opposing_uid(data: Dictionary, ask_card: Askelladen) ->
 
 func _show_retreat_prompt() -> void:
 	_close_action_log_popup()
-	var center := CenterContainer.new()
+	var center := Control.new()
 	center.name = "RetreatPromptCenter"
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_retreat_prompt_panel = center
@@ -26479,13 +26485,51 @@ func _show_retreat_prompt() -> void:
 	hbox.add_theme_constant_override("separation", 12)
 	hbox.add_child(_make_retreat_choice("Retreat", ASKELLADEN_RETREAT_BADGE, true))
 	hbox.add_child(_make_retreat_choice("Fight", ASKELLADEN_FIGHT_BADGE, false))
+	_retreat_prompt_choices = hbox
 
 	center.add_child(hbox)
 	add_child(center)
 	_promote_transient_ui(center, DECISION_PROMPT_Z_INDEX)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_layout_retreat_prompt()
 	_refresh_retreat_card_highlights(_pending_retreat_uid)
 	_refresh_retreat_card_highlights(_pending_retreat_opposing_uid)
+
+func _layout_retreat_prompt() -> void:
+	if not is_instance_valid(_retreat_prompt_panel) or not is_instance_valid(_retreat_prompt_choices):
+		return
+	var choices := _retreat_prompt_choices
+	if not choices.is_inside_tree() or choices.is_queued_for_deletion():
+		return
+	choices.reset_size()
+	var pair_size := choices.size
+	if pair_size.x <= 0.0 or pair_size.y <= 0.0:
+		return
+	# The pair hangs directly below the creature Askelladen is engaged with.
+	# It is allowed to spill into neighboring lanes, so keep it clamped on
+	# screen rather than resizing the medallions.
+	var anchor_global := _get_retreat_prompt_anchor_global()
+	var local_anchor := _retreat_prompt_panel.get_global_transform().affine_inverse() * anchor_global
+	var prompt_size := _retreat_prompt_panel.size
+	var margin := RETREAT_PROMPT_SCREEN_MARGIN
+	var target_position := Vector2(local_anchor.x - pair_size.x * 0.5, local_anchor.y)
+	target_position.x = clampf(target_position.x, margin, maxf(margin, prompt_size.x - pair_size.x - margin))
+	target_position.y = clampf(target_position.y, margin, maxf(margin, prompt_size.y - pair_size.y - margin))
+	choices.position = target_position
+
+func _get_retreat_prompt_anchor_global() -> Vector2:
+	var opposing_card: Card = null
+	if game_manager != null and not _pending_retreat_opposing_uid.is_empty():
+		opposing_card = game_manager.get_card_by_uid(_pending_retreat_opposing_uid)
+	if opposing_card != null:
+		var zone_ui := _get_zone_ui_for_zone(opposing_card.current_zone)
+		if zone_ui != null and is_instance_valid(zone_ui) and zone_ui.is_visible_in_tree():
+			var zone_rect := zone_ui.get_global_rect()
+			if zone_rect.size.x > 0.0 and zone_rect.size.y > 0.0:
+				return Vector2(zone_rect.get_center().x, zone_rect.end.y + RETREAT_PROMPT_CARD_GAP)
+	if board_separator != null and is_instance_valid(board_separator):
+		return board_separator.get_global_rect().get_center()
+	return get_viewport_rect().get_center()
 
 func _make_retreat_choice(caption: String, badge: Texture2D, retreat: bool) -> Button:
 	var button := Button.new()
@@ -26674,6 +26718,7 @@ func _hide_retreat_prompt() -> void:
 			_retreat_prompt_panel.get_parent().remove_child(_retreat_prompt_panel)
 		_retreat_prompt_panel.queue_free()
 	_retreat_prompt_panel = null
+	_retreat_prompt_choices = null
 	_retreat_preview_layer = null
 	if was_open:
 		_refresh_retreat_card_highlights(_pending_retreat_uid)

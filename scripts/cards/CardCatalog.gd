@@ -154,6 +154,7 @@ const CARD_SCRIPT_PATHS := [
 	"res://scripts/cards/Equipment/DraupnirTheMultiplying.gd",
 	"res://scripts/cards/Equipment/Gambanteinn.gd",
 	"res://scripts/cards/Equipment/ReedBow.gd",
+	"res://scripts/cards/Equipment/RazorShield.gd",
 	"res://scripts/cards/Equipment/SevenLeagueBoots.gd",
 	"res://scripts/cards/Equipment/RunicShortsword.gd",
 	"res://scripts/cards/Equipment/SharurTheFlyingMace.gd",

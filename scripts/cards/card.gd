@@ -860,6 +860,30 @@ func get_effective_strength(strength_delta: int = 0) -> int:
 func get_effective_resilience(resilience_delta: int = 0) -> int:
 	return maxi(0, get_unclamped_effective_resilience() + resilience_delta)
 
+# STR as used by combat math (attack comparisons and combat-derived follower
+# damage). Equipment such as Razor Shield can replace the equipped creature's
+# combat strength (for example, treating its STR as equal to its RES while it
+# is in combat). Non-combat STR checks keep using get_effective_strength().
+func get_combat_strength() -> int:
+	var overridden_strength: Variant = _get_equipment_combat_strength_override()
+	if overridden_strength != null:
+		return maxi(0, int(overridden_strength))
+	return get_effective_strength()
+
+# True while actively-equipped gear (e.g. Razor Shield) replaces this
+# creature's combat STR. UI uses this to keep the replacement stat visible.
+func has_combat_strength_override_equipped() -> bool:
+	return _get_equipment_combat_strength_override() != null
+
+func _get_equipment_combat_strength_override() -> Variant:
+	for equip in equipment:
+		if equip == null or not equip.has_method("get_combat_strength_override_for_equipped_creature"):
+			continue
+		var override_candidate = equip.get_combat_strength_override_for_equipped_creature(self)
+		if override_candidate != null:
+			return override_candidate
+	return null
+
 # Effective resilience without the floor-at-zero clamp. Used to detect lethal
 # stat damage (e.g. poison) that should destroy a creature at 0 or below.
 func get_unclamped_effective_resilience() -> int:

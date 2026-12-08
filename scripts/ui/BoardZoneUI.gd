@@ -6046,7 +6046,11 @@ func _refresh_display() -> void:
 				right_badge.tooltip_text = spd_breakdown
 				right_badge.mouse_filter = Control.MOUSE_FILTER_PASS
 
-			if _hovered:
+			# Razor Shield-style gear replaces the creature's combat STR with its
+			# RES: keep RES visible while such a bearer is in aggressive stance,
+			# because that value is what its attacks actually use.
+			var always_show_secondary_stat := not is_def and card.has_combat_strength_override_equipped()
+			if _hovered or always_show_secondary_stat:
 				var hover_stat := "str" if is_def else "res"
 				var hover_value := eff_str if is_def else eff_res
 				var hover_base := card.strength if is_def else card.resilience

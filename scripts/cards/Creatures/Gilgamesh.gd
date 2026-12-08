@@ -32,6 +32,10 @@ func changes_visible_stats_when_entering_combat() -> bool:
 	return true
 
 func get_combat_strength_against(opponent: Card, strength_delta: int = 0) -> int:
+	var overridden_strength: Variant = _get_equipment_combat_strength_override()
+	if overridden_strength != null:
+		# Equipment such as Razor Shield replaces combat STR outright.
+		return maxi(0, int(overridden_strength))
 	var total := strength + strength_delta
 	for equip in equipment:
 		total += equip.strength_modifier

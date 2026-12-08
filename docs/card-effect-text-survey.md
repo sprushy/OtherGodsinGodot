@@ -292,6 +292,7 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | [Draupnir the Multiplying](../scripts/cards/Equipment/DraupnirTheMultiplying.gd) | “While equipped, gain 2 mana at the end of each of your turns. Send this to the Graveyard after the third payout.” |
 | [Gambanteinn](../scripts/cards/Equipment/Gambanteinn.gd) | Lead with “Mages and Shamans only.” Put each equip-dependent mode on its own line beneath the shared mana cost. Preserve the end-of-turn duration on both. |
 | [Reed Bow](../scripts/cards/Equipment/ReedBow.gd) | “Equipped creature gets +4 STR and gains Archer.” |
+| [Razor Shield](../scripts/cards/Equipment/RazorShield.gd) | “Equipped creature gets +5 RES. While it is in combat, its STR is treated as equal to its RES.” Keep “treated as equal to” so the replacement reads as a combat-math rule, not a stat bonus. |
 | [Runic Shortsword](../scripts/cards/Equipment/RunicShortsword.gd) | “+8 STR. Once per turn, a Norse Warrior can pick this up without spending an action.” |
 | [Seven-League Boots](../scripts/cards/Equipment/SevenLeagueBoots.gd) | “Equipped creature’s SPD becomes 7.” Keep “becomes” to distinguish replacement from a bonus. |
 | [Sharur, the Flying Mace](../scripts/cards/Equipment/SharurTheFlyingMace.gd) | Use three lines for equip eligibility and STR bonus, the SPD-rated equip action, and the SPD-rated hand-return response. Keep the broader equip eligibility distinct from the narrower effect target. Check the exact type grouping before recasting either list. |

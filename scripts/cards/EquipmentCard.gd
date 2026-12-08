@@ -70,6 +70,11 @@ func on_equip(_creature: Card) -> void:
 func get_bonus_strength_vs_defense(_attacker: Card) -> int:
 	return 0
 
+# Return a replacement combat STR for the equipped creature while it is in
+# combat, or null to keep its effective STR. Overrides must stay read-only.
+func get_combat_strength_override_for_equipped_creature(_creature: Card) -> Variant:
+	return null
+
 func apply_telchine_apprentice_imbue(source_card: Card = null, source_owner: Player = null) -> void:
 	if not has_type("Weapon"):
 		return

@@ -4128,10 +4128,10 @@ func _launch_bot_self_play(best_of: int = 1) -> void:
 	if first["cards"] == second["cards"] and first["special_setup"] == second["special_setup"]:
 		_log_bot_self_play_block("The selected self-play pair decks are identical.")
 		return
-	# Keep the public name from the first appearance onward, including history.
-	for deck in [first, second]:
-		if str(deck["list_id"]).is_empty():
-			deck["deck_name"] = "%s: %s" % [RankedBotDeckPoolScript.display_god_name(deck["god_name"]), _generate_id(5)]
+	# Fresh (not-yet-listed) decks keep the "<God>: Challenger" name from
+	# _validate_server_bot_deck. RankedBotDeckPool treats that as a placeholder
+	# and gives the bot a unique permanent name once its first rated result is
+	# replayed, so do not replace it with a random suffix here.
 	var room_id := _generate_room_code()
 	while rooms_by_id.has(room_id):
 		room_id = _generate_room_code()

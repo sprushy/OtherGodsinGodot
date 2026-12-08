@@ -2446,7 +2446,7 @@ func resolve_followers_attack(attackers: Array[Card], defending_player: Player) 
 	var strength_terms := PackedStringArray()
 	var halving_sources := PackedStringArray()
 	for combatant in active_attackers:
-		var strength := combatant.get_effective_strength()
+		var strength := combatant.get_combat_strength()
 		combined_strength += strength
 		if active_attackers.size() > 1:
 			strength_terms.append(_format_follower_damage_stat(strength, "STR", _follower_damage_card_label(combatant, active_attackers)))
@@ -2647,13 +2647,13 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 		var god_damage_target := defender_controller
 		if _temporary_combat_follower_damage_reversed:
 			god_damage_target = attacker_controller
-		var god_damage := _apply_combat_follower_damage(attacker, god_damage_target, attacker.get_effective_strength(), combat_follower_damage_halving_sources(attacker, defender))
+		var god_damage := _apply_combat_follower_damage(attacker, god_damage_target, attacker.get_combat_strength(), combat_follower_damage_halving_sources(attacker, defender))
 		print(attacker.card_name + " attacks " + defender_controller.player_name + "'s followers for " + str(god_damage) + " (via god)!")
 		finish.call()
 		return true
 	if defender.has_method("on_defend") and not defender.abilities_suppressed():
 		defender.on_defend(self, attacker)
-	var attacker_str := maxi(0, attacker.get_effective_strength() + _loving_presence_stat_delta(attacker, [defender]))
+	var attacker_str := maxi(0, attacker.get_combat_strength() + _loving_presence_stat_delta(attacker, [defender]))
 
 	print("=== COMBAT: " + attacker.card_name + " (STR:" + str(attacker_str) + ") vs " + defender.card_name + " ===")
 	
@@ -2672,7 +2672,7 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 		var defender_label := _follower_damage_card_label(defender, combatants)
 		if defender.creature_mode == Card.CreatureMode.AGGRESSIVE:
 			# Strength vs Strength — real stats determine who wins; disdain halves for damage only
-			var defender_str_real: int = maxi(0, defender.get_effective_strength() + _loving_presence_stat_delta(defender, [attacker]))
+			var defender_str_real: int = maxi(0, defender.get_combat_strength() + _loving_presence_stat_delta(defender, [attacker]))
 			var defender_str_for_damage: int = _get_giants_disdain_damage_stat(defender, [attacker], defender_str_real)
 			var attacker_str_for_damage: int = _get_giants_disdain_damage_stat(attacker, [defender], attacker_str)
 			print("	STR vs STR: " + str(attacker_str) + " vs " + str(defender_str_real) + ((" (disdain→damage as %d)" % defender_str_for_damage) if defender_str_for_damage != defender_str_real else ""))
@@ -2807,8 +2807,8 @@ func resolve_united_front_combat(
 		_notify_attack_declared(combatant, defender)
 	if defender.has_method("on_defend") and not defender.abilities_suppressed():
 		defender.on_defend(self, primary)
-	var primary_strength := maxi(0, primary.get_effective_strength() + _loving_presence_stat_delta(primary, [defender]))
-	var support_strength := maxi(0, support.get_effective_strength() + _loving_presence_stat_delta(support, [defender]))
+	var primary_strength := maxi(0, primary.get_combat_strength() + _loving_presence_stat_delta(primary, [defender]))
+	var support_strength := maxi(0, support.get_combat_strength() + _loving_presence_stat_delta(support, [defender]))
 	var combined_strength := primary_strength + support_strength
 	var combatants: Array[Card] = [primary, support, defender]
 	var primary_label := _follower_damage_card_label(primary, combatants)
@@ -2851,7 +2851,7 @@ func resolve_united_front_combat(
 			_format_strength_for_damage(support_str_for_damage, support_strength, support_label),
 		]
 		if defender.creature_mode == Card.CreatureMode.AGGRESSIVE:
-			var defender_str_real: int = maxi(0, defender.get_effective_strength() + _loving_presence_stat_delta(defender, active_attackers))
+			var defender_str_real: int = maxi(0, defender.get_combat_strength() + _loving_presence_stat_delta(defender, active_attackers))
 			var defender_str_for_damage: int = _get_giants_disdain_damage_stat(defender, active_attackers, defender_str_real)
 			print("	Combined STR vs STR: %d vs %d" % [combined_strength, defender_str_real])
 			if combined_strength > defender_str_real:
@@ -3005,7 +3005,7 @@ func resolve_combat_with_continuation(
 		var god_damage_target := defender_controller
 		if _temporary_combat_follower_damage_reversed:
 			god_damage_target = attacker_controller
-		var god_damage := _apply_combat_follower_damage(attacker, god_damage_target, attacker.get_effective_strength(), combat_follower_damage_halving_sources(attacker, defender))
+		var god_damage := _apply_combat_follower_damage(attacker, god_damage_target, attacker.get_combat_strength(), combat_follower_damage_halving_sources(attacker, defender))
 		print(attacker.card_name + " attacks " + defender_controller.player_name + "'s followers for " + str(god_damage) + " (via god)!")
 		_notify_opponent_attacks_followers(attacker, defender_controller)
 		finish.call()
@@ -3015,7 +3015,7 @@ func resolve_combat_with_continuation(
 		var defense_damage_recipient := defender_controller if _temporary_combat_follower_damage_reversed else attacker_controller
 		if defender.has_method("on_defend") and not defender.abilities_suppressed():
 			defender.on_defend(self, attacker)
-		var attacker_str := maxi(0, attacker.get_effective_strength() + _loving_presence_stat_delta(attacker, [defender]))
+		var attacker_str := maxi(0, attacker.get_combat_strength() + _loving_presence_stat_delta(attacker, [defender]))
 		print("=== COMBAT: " + attacker.card_name + " (STR:" + str(attacker_str) + ") vs " + defender.card_name + " ===")
 		if defender.is_petrified() or defender.card_type == Card.CardType.STRUCTURE:
 			var defender_res := defender.get_effective_resilience()
@@ -3030,7 +3030,7 @@ func resolve_combat_with_continuation(
 			var attacker_label := _follower_damage_card_label(attacker, combatants)
 			var defender_label := _follower_damage_card_label(defender, combatants)
 			if defender.creature_mode == Card.CreatureMode.AGGRESSIVE:
-				var defender_str_real: int = maxi(0, defender.get_effective_strength() + _loving_presence_stat_delta(defender, [attacker]))
+				var defender_str_real: int = maxi(0, defender.get_combat_strength() + _loving_presence_stat_delta(defender, [attacker]))
 				var defender_str_for_damage: int = _get_giants_disdain_damage_stat(defender, [attacker], defender_str_real)
 				var attacker_str_for_damage: int = _get_giants_disdain_damage_stat(attacker, [defender], attacker_str)
 				print("	STR vs STR: " + str(attacker_str) + " vs " + str(defender_str_real))
@@ -3113,8 +3113,8 @@ func capture_committed_combat_snapshot(attacker: Card, defender: Card) -> void:
 	_notify_attack_declared(attacker, defender)
 	if defender.has_method("on_defend") and not defender.abilities_suppressed():
 		defender.on_defend(self, attacker)
-	var attacker_str := maxi(0, attacker.get_effective_strength() + _loving_presence_stat_delta(attacker, [defender]))
-	var defender_str: int = maxi(0, defender.get_effective_strength() + _loving_presence_stat_delta(defender, [attacker]))
+	var attacker_str := maxi(0, attacker.get_combat_strength() + _loving_presence_stat_delta(attacker, [defender]))
+	var defender_str: int = maxi(0, defender.get_combat_strength() + _loving_presence_stat_delta(defender, [attacker]))
 	var defender_res: int = maxi(0, defender.get_effective_resilience() + _loving_presence_stat_delta(defender, [attacker]))
 	var vs_defense_bonus := 0
 	for equip in attacker.equipment:
