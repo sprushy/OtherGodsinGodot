@@ -1876,6 +1876,37 @@ static func _bot_can_safely_contain(bot, enemy: Card) -> bool:
 			return true
 	return false
 
+# A visible, lone Habrok can trigger Breakout at the end of the bot's own turn:
+# it bounces to hand and destroys the bot's lowest-STR creature for free. The
+# generic summon/equipment pricing never sees that trigger, so board development
+# and gear attached to the doomed body read as free value.
+static func opponent_has_breakout_threat(bot) -> bool:
+	if bot == null or bot.game_manager == null or bot.opponent == null or bot.bot_player == null:
+		return false
+	var game: GameManager = bot.game_manager
+	for card in game.get_field_cards(bot.opponent):
+		if not (card is HabrokParagonOfHawks):
+			continue
+		var habrok := card as HabrokParagonOfHawks
+		# Ending player is the bot: Breakout resolves at the end of the
+		# Habrok controller's opponent's turn.
+		if habrok.can_trigger_breakout(game, bot.bot_player):
+			return true
+	return false
+
+# The body the opponent's lone Habrok would delete at end of the bot's turn:
+# the lowest effective STR among the bot's board creatures.
+static func breakout_victim_card(bot) -> Card:
+	if bot == null or bot.game_manager == null or bot.bot_player == null:
+		return null
+	var victim: Card = null
+	var lowest := 999999
+	for creature in bot._get_board_creatures(bot.bot_player):
+		if creature.get_effective_strength() < lowest:
+			lowest = creature.get_effective_strength()
+			victim = creature
+	return victim
+
 static func wild_magic_gain(bot, spell: Card) -> int:
 	if not spell.is_prepared and open_spaces(bot.bot_player) == 0:
 		return BAD
@@ -2029,6 +2060,12 @@ static func _harii_shaman_transform_gain(bot, _source: Card, target: Card) -> in
 static func equipment_score(bot, equipment: Card, bearer: Card) -> int:
 	if not equipment.can_equip_to(bearer) or bearer.is_sleeping:
 		return BAD
+	if opponent_has_breakout_threat(bot) and bearer != null:
+		var victim := breakout_victim_card(bot)
+		# No existing body means a first summon becomes the victim; gear put on
+		# the doomed body is left unequipped and exposed when Breakout resolves.
+		if victim == null or bearer == victim:
+			return BAD
 	if key(equipment) == "DraupnirTheMultiplying":
 		if not bot.game_manager.can_player_gain_mana_now(bot.bot_player):
 			return 0
@@ -2074,6 +2111,10 @@ static func equipment_score(bot, equipment: Card, bearer: Card) -> int:
 static func equipment_pickup_score(bot, equipment: EquipmentCard, bearer: Card) -> int:
 	if equipment == null or bearer == null or not equipment.can_equip_to(bearer):
 		return BAD
+	if opponent_has_breakout_threat(bot):
+		var victim := breakout_victim_card(bot)
+		if victim == null or bearer == victim:
+			return BAD
 	if key(equipment) == "DraupnirTheMultiplying":
 		var remaining := maxi(0, DraupnirTheMultiplying.MAX_ACTIVATIONS - equipment.activations_used)
 		var safety_bonus := 500 if bearer.current_zone in bot.bot_player.reserve_zones else 0

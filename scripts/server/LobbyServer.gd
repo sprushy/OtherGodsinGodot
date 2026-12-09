@@ -181,6 +181,7 @@ const TOP_TEN_NOTIFICATION_DEPTH := 10
 var _pool_dirty: bool = true
 var _dedicated_results_load_was_loaded: bool = false
 var _pool_state_paths: Dictionary = {}
+var _pools_synced_from_results: bool = false
 # Per-format result buckets for the two bot pools. Maintained by appending only
 # newly recorded results, so the full history is split once instead of on every
 # pool refresh.
@@ -221,6 +222,22 @@ func _clear_ladder_caches() -> void:
 	_ladder_cache.clear()
 	_ladder_cache_bo3.clear()
 	_invalidate_ladder_cache()
+
+## Community submissions change rarely; a deletion (or quarantine/submission) only
+## changes the submission set, not the result stream, so the pools can re-sync
+## from the bot directory alone — no result-stream replay, no dedicated-results
+## scan, and no join of the background parse.
+func _sync_community_bots_into_pools() -> void:
+	if not _pools_synced_from_results:
+		return
+	var community_bots := _load_community_bots_by_id()
+	for best_of in [1, 3]:
+		_bot_pool(best_of).sync_community_bots(community_bots)
+	_bot_deck_fingerprints_by_list_id.clear()
+	for best_of in [1, 3]:
+		var bot_pool := _bot_pool(best_of)
+		if _pool_state_paths.has(best_of) and bot_pool.needs_save():
+			bot_pool.save_state(_pool_state_paths[best_of], (_pool_results_by_format[best_of] as Array[Dictionary]).size())
 
 func _bot_pool(best_of: int) -> RankedBotDeckPoolScript:
 	return _ranked_bot_deck_pool_bo3 if int(best_of) == 3 else _ranked_bot_deck_pool
@@ -2161,7 +2178,11 @@ func _handle_submit_bot_deck(peer_id: int, payload: Dictionary) -> void:
 	file.store_string(JSON.stringify(bot, "\t"))
 	file.flush()
 	file.close()
-	_invalidate_ladder_cache()
+	_sync_community_bots_into_pools()
+	_ladder_cache.clear()
+	_ladder_cache_bo3.clear()
+	_ladder_cache_dirty = true
+	_ladder_cache_bo3_dirty = true
 	_send_to_peer(peer_id, LobbyProtocolScript.BOT_DECK_SUBMISSION_RESULT, {
 		"success": true, "message": "Bot submitted to the community pool.",
 		"bot": _public_bot_entry(bot),
@@ -2213,10 +2234,16 @@ func _handle_delete_bot(peer_id: int, payload: Dictionary) -> void:
 			"success": false, "message": "The server could not delete that bot.", "bot_id": bot_id,
 		})
 		return
-	# Expunge the deleted bot's record from the ranked bot ladder so it no
-	# longer appears in standings or recent bot activity.
-	_clear_ladder_caches()
-	_refresh_ranked_bot_deck_pool()
+	# Expunge the deleted bot from the ranked pools without the full result replay:
+	# a deletion changes the community submission set, not the result stream, so
+	# the ladder rebuild must not pay the bot-result scan/join.
+	_sync_community_bots_into_pools()
+	DirAccess.remove_absolute(bot_dir.path_join("%s.json.bak" % bot_id))
+	DirAccess.remove_absolute(bot_dir.path_join("%s.json.tmp" % bot_id))
+	_ladder_cache.clear()
+	_ladder_cache_bo3.clear()
+	_ladder_cache_dirty = true
+	_ladder_cache_bo3_dirty = true
 	_send_to_peer(peer_id, LobbyProtocolScript.BOT_DELETED, {
 		"success": true, "message": "Bot deleted from the community pool.", "bot_id": bot_id,
 	})
@@ -2249,8 +2276,11 @@ func _handle_quarantine_bot(peer_id: int, payload: Dictionary) -> void:
 			"success": false, "message": "The server could not update that bot.", "bot_id": bot_id, "quarantined": quarantined,
 		})
 		return
-	_clear_ladder_caches()
-	_refresh_ranked_bot_deck_pool()
+	_sync_community_bots_into_pools()
+	_ladder_cache.clear()
+	_ladder_cache_bo3.clear()
+	_ladder_cache_dirty = true
+	_ladder_cache_bo3_dirty = true
 	_send_to_peer(peer_id, LobbyProtocolScript.BOT_QUARANTINED, {
 		"success": true,
 		"message": "Bot quarantined. It stays in the pool but will not be paired into matches." if quarantined \
@@ -2457,6 +2487,9 @@ func _do_broadcast_bot_match_history() -> void:
 	if not _has_signed_in_peer():
 		return
 	var started_msec := Time.get_ticks_msec()
+	if match_history_store != null and match_history_store.is_dedicated_results_loading():
+		_bot_history_broadcast_pending = true
+		return
 	var page: Dictionary = match_history_store.get_recent_bot_matches(50)
 	page["before_match_id"] = ""
 	page["live_matches"] = _get_live_bot_work_matches()
@@ -3943,6 +3976,7 @@ func _refresh_ranked_bot_deck_pool() -> void:
 		var bot_pool := _bot_pool(best_of)
 		if is_default_store and bot_pool.needs_save():
 			bot_pool.save_state(_pool_state_paths[best_of], (_pool_results_by_format[best_of] as Array[Dictionary]).size())
+	_pools_synced_from_results = true
 	_log_slow_path("bot pool refresh", started_msec)
 
 # Splits the bot result stream into per-format buckets incrementally: the full

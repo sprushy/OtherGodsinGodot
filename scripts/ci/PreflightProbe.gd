@@ -88,6 +88,7 @@ func run() -> bool:
 	_check_class_rend_ability_destruction(failures)
 	_check_guardian_targeting(failures)
 	_check_habrok_breakout_ties(failures)
+	_check_bot_avoids_breakout_feed(failures)
 	_check_ragnarok_doorway(failures)
 	_check_freyja_doorway(failures)
 	_check_card_interception_exceptions(failures)
@@ -7761,6 +7762,84 @@ func _check_habrok_breakout_ties(failures: PackedStringArray) -> void:
 			or habrok.current_zone != player.hand_zone:
 		failures.append("Breakout failed to destroy the chosen tied creature and return Habrok")
 
+func _check_bot_avoids_breakout_feed(failures: PackedStringArray) -> void:
+	# A lone enemy Habrok deletes the bot's lowest-STR creature for free at the
+	# end of the bot's turn. The summon scorer and the equipment planners must
+	# price that removal instead of developing a body (and gear) into the bounce.
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 3
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = 6
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var habrok := HabrokParagonOfHawks.new()
+	habrok.card_owner = opponent
+	habrok.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(habrok)
+	var nimue := Nimue.new()
+	nimue.card_owner = player
+	player.hand_zone.add_card(nimue)
+	var shields: Array[Card] = []
+	for _copy in range(2):
+		var shield := RazorShield.new()
+		shield.card_owner = player
+		player.hand_zone.add_card(shield)
+		shields.append(shield)
+	if not BotCardStrategyScript.opponent_has_breakout_threat(bot):
+		failures.append("Bot did not detect a lone enemy Habrok's end-of-turn Breakout")
+	if bot._breakout_summon_penalty(nimue) <= 0:
+		failures.append("Breakout summon penalty did not charge for exposing the lowest-STR body")
+	if bot._score_creature_play_in_zone(nimue, player.frontline_zones[0], player.mana) > 0:
+		failures.append("Bot still valued summoning its only creature into a lone Habrok's Breakout")
+	bot._take_main_phase_action()
+	if nimue.current_zone != player.hand_zone or shields[0].current_zone != player.hand_zone \
+			or shields[1].current_zone != player.hand_zone:
+		failures.append("Bot developed Nimue and gear into a lone Habrok's Breakout")
+	bot.detach()
+
+	# With a surviving higher-STR body already on the board, the doomed body is
+	# still the Breakout victim: gear on it is a loss, gear on the survivor is not.
+	game = _new_fixture_game()
+	player = _new_fixture_player()
+	opponent = _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 3
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = 6
+	manager = _new_fixture_match(game)
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	habrok = HabrokParagonOfHawks.new()
+	habrok.card_owner = opponent
+	habrok.creature_mode = Card.CreatureMode.AGGRESSIVE
+	opponent.frontline_zones[0].add_card(habrok)
+	nimue = Nimue.new()
+	nimue.card_owner = player
+	nimue.creature_mode = Card.CreatureMode.DEFENSIVE
+	player.frontline_zones[0].add_card(nimue)
+	var bear := BrownBear.new()
+	bear.card_owner = player
+	bear.creature_mode = Card.CreatureMode.DEFENSIVE
+	player.frontline_zones[1].add_card(bear)
+	var shield := RazorShield.new()
+	shield.card_owner = player
+	player.hand_zone.add_card(shield)
+	var gear: Array[Card] = [shield]
+	if BotCardStrategyScript.equipment_score(bot, shield, nimue) != BotCardStrategyScript.BAD:
+		failures.append("Bot priced equipment on the Breakout victim as worthwhile")
+	if BotCardStrategyScript.equipment_score(bot, shield, bear) == BotCardStrategyScript.BAD:
+		failures.append("Breakout guard blocked equipment on a surviving higher-STR bearer")
+	if not bot._plan_equipment_for_bearer(nimue, gear, player.mana, 0).is_empty():
+		failures.append("Bot still planned equipment on the Breakout victim")
+	bot.detach()
+
 func _check_ragnarok_doorway(failures: PackedStringArray) -> void:
 	var manager := _new_doorway_match()
 	var game := manager.game_manager
@@ -10403,6 +10482,11 @@ func _check_community_bot_rank_badge(failures: PackedStringArray) -> void:
 	if not lobby._find_community_bot(owner_id, bot_id).is_empty() \
 			or not lobby._ranked_bot_deck_pool.get_deck_details(bot_id).is_empty():
 		failures.append("A deleted community bot remained available in the pool or through its backup")
+	for format in [1, 3]:
+		var post_delete_page := lobby._build_ladder_page({"request_id": format + 10, "best_of": format})
+		var post_delete_ids: Array = post_delete_page["ladder"].map(func(row: Dictionary) -> String: return row["list_id"])
+		if bot_id in post_delete_ids:
+			failures.append("A deleted community bot remained on the Bo%d ladder" % format)
 	for fixture_path in [bot_path, fresh_path]:
 		DirAccess.remove_absolute(fixture_path)
 		DirAccess.remove_absolute(fixture_path + ".bak")

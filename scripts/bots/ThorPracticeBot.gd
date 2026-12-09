@@ -3061,10 +3061,15 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 			var needs_attack := creature is RedCap
 			var forced_aggressive_summon := game_manager._any_active_structure_forces_aggressive_summon(removed_before_summon)
 			var prefer_stealth := _prefers_stealth_summon(creature)
+			# Breakout resolves at the end of the bot's own turn, so a recruit it
+			# would delete never blocks, intercepts, or holds a lane for the
+			# opponent's reply. Do not credit that survivability to the line.
+			var breakout_victim := CardStrategy.opponent_has_breakout_threat(self) \
+					and _breakout_victim_with(creature, true) == creature
 			@warning_ignore("integer_division")
-			var face_up_block_value := 0 if fenrir != null else _estimate_defensive_summon_value(creature, summon_zone) / 2
+			var face_up_block_value := 0 if fenrir != null or breakout_victim else _estimate_defensive_summon_value(creature, summon_zone) / 2
 			var reveal_value := _estimate_reveal_trigger_value(creature)
-			var hold_reveal_value := maxi(reveal_value, _estimate_banked_reveal_value(creature))
+			var hold_reveal_value := 0 if breakout_victim else maxi(reveal_value, _estimate_banked_reveal_value(creature))
 			var search_value := _estimate_summon_search_value(creature, available_mana - summon_cost, danger)
 			if prefer_stealth and creature is HariiJarl:
 				var warband_value := _estimate_harii_jarl_warband_value(creature)
@@ -3075,7 +3080,7 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 			var stealth_block_value := 0
 			if reveal_defender or prefer_stealth:
 				@warning_ignore("integer_division")
-				stealth_block_value = _estimate_defensive_summon_value(creature, summon_zone, true) / 2
+				stealth_block_value = 0 if breakout_victim else _estimate_defensive_summon_value(creature, summon_zone, true) / 2
 			var block_value := maxi(face_up_block_value, stealth_block_value)
 			var rage_attacks: Array[Dictionary] = []
 			if rage_ready and fenrir == null:
@@ -3184,6 +3189,11 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 					}
 					var line := _plan_combat(projected, removed, committed, mana_spent, occupied_zone, bot_player.mana + brew, [], recruit, forecast)
 					var hold_safety := int(forecast.get("hold_safety", 0))
+					if breakout_victim:
+						# The reply forecast prices this recruit as a surviving
+						# blocker; Breakout removes it before the opponent's turn.
+						hold_safety = 0
+						forecast["hold_safety"] = 0
 					var combat_score := int(line.get("score", 0))
 					var attack_value := combat_score - baseline_score
 					if prefer_stealth and not returns_to_hand and not projected_defensive and not summon_attacks.is_empty():
@@ -5738,6 +5748,9 @@ func _plan_combat_equipment(mana_budget: int, hidden_hexes: int, recruit: Card =
 
 func _plan_equipment_for_bearer(bearer: Card, gear: Array[Card], mana_budget: int, hidden_hexes: int, zone: Zone = null) -> Dictionary:
 	var summoning := zone != null
+	if CardStrategy.opponent_has_breakout_threat(self) \
+			and _breakout_victim_with(bearer, summoning) == bearer:
+		return {}
 	var summon_cost := _get_play_cost(bearer, false) if summoning else 0
 	var attack_cost := game_manager.get_creature_action_mana_cost(bearer, "attack")
 	var gear_budget := mana_budget - summon_cost - attack_cost
@@ -13455,6 +13468,8 @@ func _score_creature_play_in_zone(
 	score += CardStrategy.clanking_chains_gain(self, card, removed)
 	if zone in bot_player.frontline_zones and _opponent_has_known_board_wipe(card, zone):
 		score -= _get_card_economic_value(card)
+	if CardStrategy.opponent_has_breakout_threat(self):
+		score -= _breakout_summon_penalty(card)
 	if card is Askelladen and _get_askelladen_problem_creature() != null:
 		score += 1600
 	if card is HariiFransiscan:
@@ -13471,6 +13486,43 @@ func _score_creature_play_in_zone(
 			if field_card is HeavySnow and not field_card.is_face_down and not field_card.abilities_suppressed():
 				return -1000000
 	return score
+
+# Marginal Breakout cost of a summon while the opponent holds a lone Habrok:
+#   - no existing body: the new summon becomes the victim  -> full value
+#   - new body is lower STR than the current victim: swap    -> difference
+#   - otherwise: the existing victim still dies              -> no change
+# Breakout resolves at the end of the bot's own turn, so pricing the victim as a
+# certain loss keeps the bot from developing a body (and gear) into the bounce.
+func _breakout_summon_penalty(card: Card) -> int:
+	if card == null or not CardStrategy.opponent_has_breakout_threat(self):
+		return 0
+	var existing_min_str := 999999
+	var existing_min_value := 0
+	var has_existing := false
+	for creature in _get_board_creatures(bot_player):
+		if creature.get_effective_strength() < existing_min_str:
+			existing_min_str = creature.get_effective_strength()
+			existing_min_value = _get_card_economic_value(creature)
+			has_existing = true
+	if not has_existing:
+		return _get_card_economic_value(card)
+	if card.get_effective_strength() < existing_min_str:
+		return _get_card_economic_value(card) - existing_min_value
+	return 0
+
+# The body that would be the opponent's Breakout victim once `bearer` is on the
+# board: a projected recruit counts when summoning, otherwise the existing
+# lowest-STR creature is the victim.
+func _breakout_victim_with(bearer: Card, summoning: bool) -> Card:
+	var victim: Card = null
+	var lowest := 999999
+	for creature in _get_board_creatures(bot_player):
+		if creature.get_effective_strength() < lowest:
+			lowest = creature.get_effective_strength()
+			victim = creature
+	if summoning and bearer != null and bearer.get_effective_strength() < lowest:
+		victim = bearer
+	return victim
 
 # Deployment-time credit for creature triggers the engine resolves but the
 # generic body score never sees. Each entry prices what playing the card
