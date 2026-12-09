@@ -13,6 +13,7 @@ var tactic_counters: int = 0
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Supply Disruption"
 	culture = "Tian"
 	level = 0

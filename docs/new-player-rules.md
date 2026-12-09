@@ -210,7 +210,7 @@ When you summon a Creature, choose a stance:
 
 You may only perform one normal Creature summon per turn unless a card grants an extra normal summon. That normal summon spends one Minor Action from the summoned Creature. A Stealth summon also spends a Major Action.
 
-Creatures do not have summoning sickness. If a Creature is otherwise eligible, it can act on the turn it enters the board. However, no Creature can attack on turn 1, and a Creature summoned after the first attack of the turn resolves cannot attack that turn.
+Creatures do not have summoning sickness. If a Creature is otherwise eligible, it can act on the turn it enters the board. However, no Creature can attack on turn 1, and a Creature summoned after your first attack of the turn resolves cannot attack that turn.
 
 ## 12. Use Creature Actions
 
@@ -287,7 +287,7 @@ To attack:
 4. The opponent may respond or intercept if able.
 5. The attack resolves if it is not stopped.
 
-An attacker must be a face-up Creature you control, in your Frontline, in Aggressive stance, able to spend a Major Action, not Sleeping, not blocked by a cannot-attack status, and not summoned after the first resolved attack of the turn. A Stealthed Creature must switch to Aggressive before attacking. Dragging it onto a target changes its stance first, then declares the attack if it is still legal. The game also blocks all attacks on turn 1.
+An attacker must be a face-up Creature you control, in your Frontline, in Aggressive stance, able to spend a Major Action, not Sleeping, not blocked by a cannot-attack status, and not summoned after your first resolved attack of the turn. A Stealthed Creature must switch to Aggressive before attacking. Dragging it onto a target changes its stance first, then declares the attack if it is still legal. The game also blocks all attacks on turn 1.
 
 Legal targets usually include:
 

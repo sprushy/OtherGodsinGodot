@@ -9302,7 +9302,7 @@ func _get_tutorial_lessons() -> Array[Dictionary]:
 			"steps": [
 				{
 					"title": "Declare Legal Attacks",
-					"body": "An attacker must be your Aggressive Frontline Creature, able to spend a Major Action, not Sleeping, not blocked by a status, and not summoned after the first resolved attack of the turn. The game blocks all attacks on turn 1.",
+					"body": "An attacker must be your Aggressive Frontline Creature, able to spend a Major Action, not Sleeping, not blocked by a status, and not summoned after your first resolved attack of the turn. The game blocks all attacks on turn 1.",
 					"try": "When an attack is unavailable, read the prompt or disabled-action reason before changing the board.",
 					"action": "practice"
 				},

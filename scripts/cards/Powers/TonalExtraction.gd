@@ -13,6 +13,7 @@ var _is_cleaning_up: bool = false
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Tonal Extraction"
 	culture = "Nahuatl"
 	level = 0

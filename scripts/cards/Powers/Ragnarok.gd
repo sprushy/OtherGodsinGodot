@@ -11,6 +11,7 @@ var _relock_activation_turn: int = -1
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Ragnarok"
 	culture = "Norse"
 	level = 0

@@ -3107,7 +3107,6 @@ func _get_selection_cursor_mode_for_source(card: Card) -> String:
 		or card is TabletOfLife \
 		or card is Hringhorni \
 		or card is HuntingTactics \
-		or card is FoolishOptimism \
 		or card is TheChangelingExchange:
 		return "divine_lightning"
 	if _uses_good_fortune_cursor_fallback(card):
@@ -22254,6 +22253,9 @@ func _resolve_foolish_optimism_prompt(
 			return
 		var on_choose_defender := func(chosen_defender: Card) -> void:
 			finish_resolution.call(chosen_attacker, chosen_defender)
+		if current_defender_choices.size() == 1:
+			on_choose_defender.call(current_defender_choices[0])
+			return
 		_prompt_card_target_selection(
 			card,
 			current_defender_choices,
@@ -22268,6 +22270,9 @@ func _resolve_foolish_optimism_prompt(
 		return
 	var on_choose_attacker := func(chosen_attacker: Card) -> void:
 		prompt_defender_choice.call(chosen_attacker)
+	if current_attacker_choices.size() == 1:
+		on_choose_attacker.call(current_attacker_choices[0])
+		return
 	_prompt_card_target_selection(
 		card,
 		current_attacker_choices,

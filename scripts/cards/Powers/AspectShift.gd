@@ -9,6 +9,7 @@ var _hades_aspect_uid := ""
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Aspect Shift"
 	culture = "Olympic"
 	mana_cost = SHIFT_COST

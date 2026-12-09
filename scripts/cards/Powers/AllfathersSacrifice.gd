@@ -7,6 +7,7 @@ const ART_PATH := "res://images/card_art/powers/allfathers_sacrifice.jpg"
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Allfather's Sacrifice"
 	mana_cost = UNLOCK_COST
 	card_types = ["Searching", "Spells"]

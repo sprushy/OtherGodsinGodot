@@ -8,6 +8,7 @@ const ART_PATH := "res://images/card_art/powers/OraclesSightEdit.png"
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Oracle's Sight"
 	culture = "Neutral"
 	level = 0

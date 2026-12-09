@@ -7,6 +7,7 @@ const ART_PATH := "res://images/card_art/powers/CalloftheValkyrieAIEdit.png"
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Call of the Valkyrie"
 	culture = "Norse"
 	level = 0

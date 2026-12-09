@@ -296,8 +296,12 @@ func _cleanup_stale_stack_action(action: CardAction) -> void:
 	# A declared attack still counts as finalized if an effect removes every
 	# attacker before combat resolves (for example, The Inferno destroying the
 	# attacking player's Frontline). This also prevents queued turn actions from
-	# treating the attack as if it never happened.
-	note_attack_resolved()
+	# treating the attack as if it never happened. Only the current turn
+	# player's own attacks mark the turn's first resolved attack; compelled
+	# attacks by the opponent's creatures (Foolish Optimism, Eris' Battle Cry)
+	# do not.
+	if action.source_player == null or action.source_player == current_player:
+		note_attack_resolved()
 	var declared_target: Card = action.interceptor
 	if declared_target == null and action.target is Card:
 		declared_target = action.target as Card
@@ -2356,7 +2360,7 @@ func creature_attack(attacker: Card, target) -> void:
 		note_player_feedback(attacker.card_name + " cannot attack this turn because Heavy Snow blocks creatures on the turn they enter play.")
 		return
 	if attacker.summoned_after_first_attack_this_turn:
-		note_player_feedback(attacker.card_name + " cannot attack because it was summoned after the first attack resolved this turn.")
+		note_player_feedback(attacker.card_name + " cannot attack because it was summoned after your first attack resolved this turn.")
 		return
 	if attack_restrictions.has(attacker_controller):
 		note_player_feedback(attacker_controller.player_name + " cannot attack for " + str(attack_restrictions[attacker_controller].turns) + " more turn(s).")
@@ -2403,7 +2407,10 @@ func creature_attack(attacker: Card, target) -> void:
 	var attack_resolved := false
 	if target is Card:
 		if united_front_partner != null:
-			resolve_united_front_combat(attacker, united_front_partner, target, note_attack_resolved)
+			resolve_united_front_combat(attacker, united_front_partner, target, func():
+				if attacker_controller == current_player:
+					note_attack_resolved()
+			)
 			return
 		else:
 			resolve_combat(attacker, target)
@@ -2411,7 +2418,7 @@ func creature_attack(attacker: Card, target) -> void:
 	elif target is Player:
 		resolve_followers_attack(_get_active_united_front_attackers(attacker, united_front_partner), target)
 		attack_resolved = true
-	if attack_resolved:
+	if attack_resolved and (attacker_controller == current_player):
 		note_attack_resolved()
 
 func note_attack_resolved() -> void:

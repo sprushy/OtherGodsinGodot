@@ -17,7 +17,7 @@ const GENERAL: Array[String] = [
 	# Creatures, lanes, and combat.
 	"You get summon one creature and build one structure per turn normally.",
 	"Creatures can act on the turn they enter. All attacks are blocked on the very first turn of the game.",
-	"Summon your attackers before the first attack resolves. Creatures summoned afterward have to wait until next turn to attack.",
+	"Summon your attackers before your first attack resolves. Creatures summoned afterward have to wait until next turn to attack.",
 	"Creatures normally get one Minor Action and one Major Action each turn. A normal summon spends the Minor Action.",
 	"Moving to an adjacent empty slot or changing stance usually costs a Minor Action.",
 	"Attacking usually costs a Major Action. Some activated abilities also spend that action.",

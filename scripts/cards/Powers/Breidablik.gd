@@ -12,6 +12,7 @@ var return_window_open: bool = false
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Breidablik"
 	culture = "Norse"
 	mana_cost = UNLOCK_COST

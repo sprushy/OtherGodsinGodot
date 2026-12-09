@@ -10,6 +10,7 @@ var activations_this_turn: int = 0
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Mech Factory"
 	culture = "Atlanitan"
 	level = 0

@@ -6,6 +6,7 @@ const ACTIVATION_DISCARD_COST := 1
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Fire and Gold"
 	culture = "Tian"
 	level = 0

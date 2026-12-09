@@ -167,6 +167,19 @@ func _should_show_power_lock_overlay() -> bool:
 		and card_data.card_type == Card.CardType.POWER \
 		and card_data.is_face_down
 
+func _should_show_locked_power_cursor() -> bool:
+	# The key cursor means "you can unlock this power", so only show it for
+	# powers the viewer controls. Opposing face-down powers keep the lock
+	# texture overlay but are not the viewer's to unlock.
+	if not _should_show_power_lock_overlay():
+		return false
+	var viewer := _hover_viewer
+	if viewer == null and _hover_game_manager != null and _hover_game_manager.has_method("get_feedback_viewer"):
+		viewer = _hover_game_manager.get_feedback_viewer()
+	if viewer == null:
+		return true
+	return card_data.get_controller() == viewer or viewer.reveals_all_hidden_cards
+
 func _make_power_lock_overlay() -> TextureRect:
 	var power_lock_texture := _get_power_lock_texture()
 	if power_lock_texture == null:
@@ -896,8 +909,8 @@ func _set_locked_power_cursor_active(active: bool) -> void:
 	LockedPowerCursorScript.set_viewport_owner_active(get_viewport(), self, active)
 
 func _refresh_mouse_cursor_shape() -> void:
-	_set_locked_power_cursor_active(_mouse_hovered and _is_mouse_actually_over_control() and _should_show_power_lock_overlay())
-	if _should_show_power_lock_overlay():
+	_set_locked_power_cursor_active(_mouse_hovered and _is_mouse_actually_over_control() and _should_show_locked_power_cursor())
+	if _should_show_locked_power_cursor():
 		mouse_default_cursor_shape = LockedPowerCursorScript.get_control_cursor_shape(Control.CURSOR_POINTING_HAND as Control.CursorShape)
 		return
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -1600,7 +1613,7 @@ func _notification(what: int) -> void:
 			_layout_power_lock_overlay()
 		NOTIFICATION_MOUSE_ENTER:
 			_mouse_hovered = true
-			_set_locked_power_cursor_active(_is_mouse_actually_over_control() and _should_show_power_lock_overlay())
+			_set_locked_power_cursor_active(_is_mouse_actually_over_control() and _should_show_locked_power_cursor())
 			if _hand_mode:
 				if not _picked_up:
 					hand_hovered.emit(self)

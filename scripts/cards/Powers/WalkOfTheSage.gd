@@ -7,6 +7,7 @@ const ART_PATH := "res://images/card_art/powers/Walk of the Sage(web).jpg"
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Walk of the Sage"
 	culture = "Ancient"
 	level = 0

@@ -12,6 +12,7 @@ var _turns_until_return: Dictionary[Card, int] = {}
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Ananke's Binding"
 	mana_cost = UNLOCK_COST
 	culture = "Olympic"

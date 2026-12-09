@@ -19,6 +19,7 @@ var is_publicly_revealed: bool = false:
 	get:
 		return _is_publicly_revealed
 var _pending_activation_discards: Array[Card] = []
+var has_activated_ability: bool = false
 
 func _init() -> void:
 	super._init()
@@ -70,6 +71,8 @@ func on_unlock(_game_manager: GameManager) -> void:
 
 # Override to add conditions (mana check, once-per-turn, etc.)
 func can_activate(game_manager: GameManager) -> bool:
+	if not has_activated_ability:
+		return false
 	if is_face_down:
 		return false
 	if is_muted:

@@ -1718,7 +1718,13 @@ func _finalize_resolved_action(action: CardAction) -> void:
 		action.resolve_callback = Callable()
 	if game_manager != null and action != null and action.type == CardAction.Type.ATTACK:
 		game_manager.set_temporary_combat_follower_damage_reversed(false)
-		game_manager.note_attack_resolved()
+		# Only the current turn player's own attacks mark "first attack of the
+		# turn". Compelled attacks by the opponent's creatures (Foolish
+		# Optimism, Eris' Battle Cry) do not, so summons/attacks after them stay
+		# legal. A missing source player is treated as the current player's
+		# attack to preserve the "fizzled attacks still count" guarantee.
+		if action.source_player == null or action.source_player == game_manager.current_player:
+			game_manager.note_attack_resolved()
 	_remove_resolved_action(action)
 	if game_manager != null and action != null:
 		game_manager.end_stack_action_resolution(action)
@@ -4370,7 +4376,7 @@ func get_attack_invalid_reason(card: Card) -> String:
 	if game_manager.is_first_turn_attack_blocked_by_weather(card):
 		return card.card_name + " cannot attack on the turn it enters play while Heavy Snow is active."
 	if card.summoned_after_first_attack_this_turn:
-		return card.card_name + " cannot attack because it was summoned after the first attack resolved this turn."
+		return card.card_name + " cannot attack because it was summoned after your first attack resolved this turn."
 	if not card.can_take_major_creature_action():
 		if card.creature_major_action_used:
 			return card.card_name + " has already used its major action this turn."
@@ -4402,7 +4408,7 @@ func _emit_attack_invalid_feedback(reason: String) -> void:
 	var trimmed_reason := reason.strip_edges()
 	if trimmed_reason == "":
 		return
-	if trimmed_reason.contains("cannot attack because it was summoned after the first attack resolved this turn"):
+	if trimmed_reason.contains("cannot attack because it was summoned after your first attack resolved this turn"):
 		game_manager.note_player_feedback(trimmed_reason)
 	move_failed.emit(trimmed_reason)
 

@@ -2260,6 +2260,8 @@ func _get_board_card_custom_ability_badge_texture(card: Card) -> Texture2D:
 	if card.card_name == "Berserker Mead":
 		return BERSERKER_MEAD_BADGE_TEXTURE
 	if card.card_type == Card.CardType.POWER:
+		if card is PowerCard and not (card as PowerCard).has_activated_ability:
+			return null
 		return POWER_PLACEHOLDER_BADGE_TEXTURE
 	return null
 
@@ -5376,7 +5378,17 @@ func _add_empty_zone_slab() -> void:
 	_add_empty_zone_slab_label(overlay)
 
 func _is_locked_power_cursor_card(card: Card) -> bool:
-	return card != null and card.card_type == Card.CardType.POWER and card.is_face_down
+	if card == null or card.card_type != Card.CardType.POWER or not card.is_face_down:
+		return false
+	# The key cursor means "you can unlock this power", so it must only appear
+	# over powers the viewer actually controls. Opposing face-down powers still
+	# show the lock texture, but they are not the viewer's to unlock.
+	if _is_public_power(card) or card.is_temporarily_revealed():
+		return false
+	var viewer := _get_viewer_player()
+	if viewer == null:
+		return false
+	return card.get_controller() == viewer or _viewer_reveals_hidden_cards(viewer)
 
 func _set_locked_power_cursor_active(active: bool) -> void:
 	if _locked_power_cursor_active == active:

@@ -8,6 +8,7 @@ const PALISADE_STRUCTURE_SCRIPT := preload("res://scripts/cards/Structures/Palis
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Palisade"
 	culture = "Neutral"
 	level = 0

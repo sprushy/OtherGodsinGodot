@@ -7,6 +7,7 @@ const SLOT_GROUP_BOARD := "board"
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Divine Caprice"
 	culture = "Neutral"
 	level = 0

@@ -9,6 +9,7 @@ const ART_PATH := "res://images/card_art/powers/SavingGrace.jpg"
 
 func _init() -> void:
 	super._init()
+	has_activated_ability = true
 	card_name = "Saving Grace"
 	culture = "Neutral"
 	level = 0
