@@ -2,7 +2,7 @@ extends Control
 
 signal landed
 
-const CARD_BACK := preload("res://images/cardbackAI.png")
+const CARD_BACK := preload("res://images/ui/deck/card_back_painted.png")
 const GOLD := Color(0.97, 0.79, 0.43)
 
 var _flight: Control

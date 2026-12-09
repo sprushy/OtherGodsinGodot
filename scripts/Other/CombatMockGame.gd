@@ -29,8 +29,8 @@ const ASKELLADEN_FIGHT_BADGE := preload("res://images/ability_badges/AskelladenF
 const ASKELLADEN_RETREAT_BADGE := preload("res://images/ability_badges/AskelladenRetreatBadge.png")
 const RETREAT_CHOICE_COLOR := Color(0.27, 0.92, 0.43)
 const FIGHT_CHOICE_COLOR := Color(0.98, 0.22, 0.24)
-const RETREAT_PREVIEW_OUTLINE := Color(0.10, 0.04, 0.06, 0.94)
 const RETREAT_BADGE_IDLE_GLOW := Color(0.32, 0.68, 1.0, 0.34)
+const RETREAT_BADGE_PLATE_COLOR := Color(0.06, 0.065, 0.085, 1.0)
 const RETREAT_BADGE_IDLE_GLOW_SIZE := 11
 const RETREAT_BADGE_GLOW_SECONDS := 0.18
 const RETREAT_PROMPT_CARD_GAP := 4.0
@@ -62,7 +62,7 @@ const SEVENTH_SAGE_CURSOR_IMAGE_PATH := "res://images/ui/cursors/SeventhSageCurs
 const GEOPHAGIA_CURSOR_IMAGE_PATH := "res://images/ui/cursors/GeophagiaCursor.png"
 const ENTROPY_CURSOR_IMAGE_PATH := "res://images/ui/cursors/EntropyCursor.png"
 const BINDING_CURSOR_IMAGE_PATH := "res://images/ui/cursors/MetallicChainCursor.png"
-const CardBackTexture = preload("res://images/cardbackAI.png")
+const CardBackTexture = preload("res://images/ui/deck/card_back_painted.png")
 const CardDrawAnimationScript = preload("res://scripts/ui/CardDrawAnimation.gd")
 const CardShelveAnimationScript = preload("res://scripts/ui/CardShelveAnimation.gd")
 const CardGraveAnimationScript = preload("res://scripts/ui/CardGraveAnimation.gd")
@@ -72,6 +72,7 @@ const MeteorStormEffectScript = preload("res://scripts/ui/MeteorStormEffect.gd")
 const DivineLightningEffectScript = preload("res://scripts/ui/DivineLightningEffect.gd")
 const SnowballThrowEffectScript = preload("res://scripts/ui/SnowballThrowEffect.gd")
 const SnowballPileEffectScript = preload("res://scripts/ui/SnowballPileEffect.gd")
+const PaintedTargetingScript = preload("res://scripts/ui/PaintedTargeting.gd")
 const OccultSingularityEffectScript = preload("res://scripts/ui/OccultSingularityEffect.gd")
 const RagnarokSerpentEffectScript = preload("res://scripts/ui/RagnarokSerpentEffect.gd")
 const BoardScorchMarksScript = preload("res://scripts/ui/BoardScorchMarks.gd")
@@ -12575,7 +12576,7 @@ func _build_hand_keywords_panel(sections: Array) -> Control:
 	return panel
 
 func _make_deck_panel(zone: Zone) -> Control:
-	const CARD_BACK := "res://images/cardbackAI.png"
+	const CARD_BACK := "res://images/ui/deck/card_back_painted.png"
 	const W := 165
 	const H := 110
 	var tex: Texture2D = load(CARD_BACK)
@@ -26549,7 +26550,9 @@ func _make_retreat_choice(caption: String, badge: Texture2D, retreat: bool) -> B
 	button.add_theme_constant_override("icon_max_width", 110)
 
 	var glow_style := StyleBoxFlat.new()
-	glow_style.bg_color = RETREAT_BADGE_IDLE_GLOW
+	# Opaque plate behind the badge art so the card underneath never shows
+	# through the transparent corners; the glow stays on the outer shadow.
+	glow_style.bg_color = RETREAT_BADGE_PLATE_COLOR
 	glow_style.set_corner_radius_all(60)
 	glow_style.shadow_color = RETREAT_BADGE_IDLE_GLOW
 	glow_style.shadow_size = RETREAT_BADGE_IDLE_GLOW_SIZE
@@ -26590,11 +26593,13 @@ func _set_retreat_badge_hovered(button: Button, label: Label, glow_style: StyleB
 		var previous_tween := button.get_meta(&"retreat_glow_tween") as Tween
 		previous_tween.kill()
 	var choice_color := RETREAT_CHOICE_COLOR if retreat else FIGHT_CHOICE_COLOR
-	var color := Color(choice_color.lerp(Color.WHITE, 0.12), 0.54) if hovered else RETREAT_BADGE_IDLE_GLOW
+	var glow_color := Color(choice_color.lerp(Color.WHITE, 0.12), 0.54) if hovered else RETREAT_BADGE_IDLE_GLOW
+	var plate_color := choice_color.darkened(0.55) if hovered else RETREAT_BADGE_PLATE_COLOR
+	plate_color.a = 1.0
 	var spread := 16 if hovered else RETREAT_BADGE_IDLE_GLOW_SIZE
 	var tween := button.create_tween().set_parallel().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	tween.tween_property(glow_style, "bg_color", color, RETREAT_BADGE_GLOW_SECONDS)
-	tween.tween_property(glow_style, "shadow_color", color, RETREAT_BADGE_GLOW_SECONDS)
+	tween.tween_property(glow_style, "bg_color", plate_color, RETREAT_BADGE_GLOW_SECONDS)
+	tween.tween_property(glow_style, "shadow_color", glow_color, RETREAT_BADGE_GLOW_SECONDS)
 	tween.tween_property(glow_style, "shadow_size", spread, RETREAT_BADGE_GLOW_SECONDS)
 	button.set_meta(&"retreat_glow_tween", tween)
 
@@ -26616,25 +26621,30 @@ func _draw_retreat_preview() -> void:
 	if not first_rect.has_area() or not second_rect.has_area():
 		return
 
-	BoardZoneUI.AttackAura.draw_card_outline(_retreat_preview_layer, first_rect, _retreat_preview_returns_to_decks)
-	BoardZoneUI.AttackAura.draw_card_outline(_retreat_preview_layer, second_rect, _retreat_preview_returns_to_decks)
+	var outline_color := RETREAT_CHOICE_COLOR if _retreat_preview_returns_to_decks else FIGHT_CHOICE_COLOR
+	var outline_pulse := _get_retreat_preview_pulse()
+	PaintedTargetingScript.draw_card_outline(_retreat_preview_layer, first_rect, outline_color, 7.0, outline_pulse)
+	PaintedTargetingScript.draw_card_outline(_retreat_preview_layer, second_rect, outline_color, 7.0, outline_pulse)
 	var first := first_rect.get_center()
 	var second := second_rect.get_center()
 	if _retreat_preview_returns_to_decks:
 		var first_bend := -1.0 if first.y < second.y else 1.0
+		_draw_retreat_deck_glow(asker, to_preview)
+		_draw_retreat_deck_glow(opposing_card, to_preview)
 		_draw_retreat_deck_arrow(asker, first_rect, to_preview, first_bend)
 		_draw_retreat_deck_arrow(opposing_card, second_rect, to_preview, -first_bend)
 		return
 
 	var midpoint := first.lerp(second, 0.5)
 	var sword_scale := clampf(first.distance_to(second) / 140.0, 0.60, 1.0)
+	var fight_variant := 0
 	for card_rect: Rect2 in [first_rect, second_rect]:
 		var direction := card_rect.get_center().direction_to(midpoint)
 		var start := _get_retreat_arrow_edge(card_rect, midpoint)
 		var end := midpoint - direction * (24.0 * sword_scale)
-		if (end - start).dot(direction) < 16.0:
-			continue
-		_draw_retreat_preview_arrow(start, start.lerp(end, 0.5), end, FIGHT_CHOICE_COLOR)
+		if (end - start).dot(direction) >= 16.0:
+			_draw_retreat_preview_arrow(start, start.lerp(end, 0.5), end, FIGHT_CHOICE_COLOR, 1.0, fight_variant)
+		fight_variant += 1
 	_draw_retreat_preview_swords(midpoint, sword_scale)
 
 func _get_retreat_arrow_edge(card_rect: Rect2, target: Vector2) -> Vector2:
@@ -26644,17 +26654,32 @@ func _get_retreat_arrow_edge(card_rect: Rect2, target: Vector2) -> Vector2:
 	var edge_ratio := maxf(absf(offset.x) / half_size.x, absf(offset.y) / half_size.y)
 	return center + offset / edge_ratio if edge_ratio > 0.0 else center
 
-func _draw_retreat_deck_arrow(card: Card, card_rect: Rect2, to_preview: Transform2D, bend_side: float) -> void:
+func _get_retreat_deck_for_card(card: Card) -> DrawDeckButtonScript:
 	var deck_owner := card.card_owner
 	var owner_index := int(_pending_retreat_deck_owner_indices.get(str(card.uid), -1))
 	if owner_index >= 0 and owner_index < game_manager.players.size():
 		deck_owner = game_manager.players[owner_index]
 	if deck_owner == null:
-		return
+		return null
 	var deck: DrawDeckButtonScript = draw_button if deck_owner == _get_display_player() else _opponent_draw_deck
 	if deck == null or not deck.is_visible_in_tree():
+		return null
+	return deck
+
+func _draw_retreat_deck_glow(card: Card, to_preview: Transform2D) -> void:
+	var deck := _get_retreat_deck_for_card(card)
+	if deck == null:
 		return
-	var end := to_preview * (deck.get_global_transform() * deck.get_top_card_rect().get_center())
+	var stack_rect := to_preview * (deck.get_global_transform() * deck.get_stack_rect())
+	if not stack_rect.has_area():
+		return
+	PaintedTargetingScript.draw_card_outline(_retreat_preview_layer, stack_rect, RETREAT_CHOICE_COLOR, 8.0, _get_retreat_preview_pulse())
+
+func _draw_retreat_deck_arrow(card: Card, card_rect: Rect2, to_preview: Transform2D, bend_side: float) -> void:
+	var deck := _get_retreat_deck_for_card(card)
+	if deck == null:
+		return
+	var end := to_preview * (deck.get_global_transform() * deck.get_bottom_card_long_side_center())
 	if card_rect.has_point(end):
 		return
 	var start := _get_retreat_arrow_edge(card_rect, end)
@@ -26665,55 +26690,16 @@ func _draw_retreat_deck_arrow(card: Card, card_rect: Rect2, to_preview: Transfor
 		control.y = minf(control.y, start.y)
 	elif is_equal_approx(start.y, card_rect.end.y):
 		control.y = maxf(control.y, start.y)
-	_draw_retreat_preview_arrow(start, control, end, RETREAT_CHOICE_COLOR, 1.5)
+	_draw_retreat_preview_arrow(start, control, end, RETREAT_CHOICE_COLOR, 1.25, posmod(hash(str(card.uid)), 3))
 
-func _draw_retreat_preview_arrow(start: Vector2, control: Vector2, end: Vector2, color: Color, width_scale: float = 1.0) -> void:
-	var distance := start.distance_to(end)
-	if distance < 4.0:
-		return
-	var shaft := PackedVector2Array()
-	for step in range(17):
-		shaft.append(_quadratic_bezier(start, control, end, float(step) / 16.0))
+func _get_retreat_preview_pulse() -> float:
+	return 0.92 + 0.08 * sin(float(Time.get_ticks_msec()) * 0.0012)
 
-	# Follow the curve back from the tip and stop the shaft at the head's base.
-	var remaining_head_length := minf(16.0 * width_scale, distance * 0.42)
-	var shaft_end_index := shaft.size() - 1
-	while shaft_end_index > 1:
-		var segment_length := shaft[shaft_end_index].distance_to(shaft[shaft_end_index - 1])
-		if remaining_head_length <= segment_length:
-			break
-		remaining_head_length -= segment_length
-		shaft_end_index -= 1
-	var base := shaft[shaft_end_index].move_toward(shaft[shaft_end_index - 1], remaining_head_length)
-	var direction := base.direction_to(end)
-	var head_half_width := base.distance_to(end) * 0.53
-	var wing := direction.orthogonal() * head_half_width
-	shaft.resize(shaft_end_index + 1)
-	# A slight overlap keeps the shaft and head joined without extending past the wings.
-	shaft[shaft_end_index] = base + direction * minf(width_scale, head_half_width * 0.15)
-	var shaft_width := minf(8.0 * width_scale, head_half_width * 1.6)
-	_retreat_preview_layer.draw_polyline(shaft, RETREAT_PREVIEW_OUTLINE, shaft_width, true)
-	_retreat_preview_layer.draw_polyline(shaft, color, shaft_width * (4.5 / 8.0), true)
-
-	var head := PackedVector2Array([base + wing, end, base - wing])
-	_retreat_preview_layer.draw_colored_polygon(head, color)
-	_retreat_preview_layer.draw_polyline(head, RETREAT_PREVIEW_OUTLINE, 2.0 * width_scale, true)
+func _draw_retreat_preview_arrow(start: Vector2, control: Vector2, end: Vector2, color: Color, width_scale: float = 1.0, variant: int = 0) -> void:
+	PaintedTargetingScript.draw_arrow(_retreat_preview_layer, start, control, end, color, width_scale, variant, _get_retreat_preview_pulse())
 
 func _draw_retreat_preview_swords(center: Vector2, sword_scale: float) -> void:
-	var sword := PackedVector2Array([
-		Vector2(0, -22), Vector2(4, -16), Vector2(4, 4),
-		Vector2(9, 4), Vector2(9, 7), Vector2(3, 7), Vector2(3, 15),
-		Vector2(5, 15), Vector2(5, 19), Vector2(-5, 19), Vector2(-5, 15),
-		Vector2(-3, 15), Vector2(-3, 7), Vector2(-9, 7), Vector2(-9, 4),
-		Vector2(-4, 4), Vector2(-4, -16),
-	])
-	for angle in [-PI / 4.0, PI / 4.0]:
-		var outline := PackedVector2Array()
-		for point in sword:
-			outline.append(center + (point * sword_scale).rotated(angle))
-		_retreat_preview_layer.draw_colored_polygon(outline, FIGHT_CHOICE_COLOR)
-		outline.append(outline[0])
-		_retreat_preview_layer.draw_polyline(outline, RETREAT_PREVIEW_OUTLINE, 2.0, true)
+	PaintedTargetingScript.draw_swords(_retreat_preview_layer, center, sword_scale, _get_retreat_preview_pulse())
 
 func _hide_retreat_prompt() -> void:
 	var was_open := is_instance_valid(_retreat_prompt_panel)

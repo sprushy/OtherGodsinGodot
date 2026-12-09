@@ -3805,7 +3805,7 @@ func _add_binding_affordances(overlay: Control, card: Card) -> void:
 	var target_hidden := target.is_hidden_from_viewer(viewer)
 	var preview := _make_debuff_source_preview({
 		"source_card": target,
-		"preview_texture": UITextureCacheScript.get_texture("res://images/cardbackAI.png") if target_hidden else null,
+		"preview_texture": UITextureCacheScript.get_texture("res://images/ui/deck/card_back_painted.png") if target_hidden else null,
 	})
 	if preview == null:
 		return
@@ -5600,7 +5600,7 @@ func _refresh_display() -> void:
 			elif show_revealed_card_art or (is_own_hidden_card and card.art_path != ""):
 				tex = UITextureCacheScript.get_texture(card.art_path)
 			else:
-				tex = UITextureCacheScript.get_texture("res://images/cardbackAI.png")
+				tex = UITextureCacheScript.get_texture("res://images/ui/deck/card_back_painted.png")
 			if tex:
 				var art := TextureRect.new()
 				art.texture = tex
@@ -5938,7 +5938,7 @@ func _refresh_display() -> void:
 		if card.is_stealth:
 			var stealth_viewer := _get_viewer_player()
 			var is_own := card.get_controller() == stealth_viewer or _viewer_reveals_hidden_cards(stealth_viewer)
-			var tex_path := card.art_path if (is_own or show_public_stealth) and card.art_path != "" else "res://images/cardbackAI.png"
+			var tex_path := card.art_path if (is_own or show_public_stealth) and card.art_path != "" else "res://images/ui/deck/card_back_painted.png"
 			var tex: Texture2D = UITextureCacheScript.get_texture(tex_path)
 			if tex:
 				var art := TextureRect.new()

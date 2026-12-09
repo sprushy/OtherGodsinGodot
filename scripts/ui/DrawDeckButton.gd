@@ -2,7 +2,17 @@ extends Button
 
 signal inspect_requested
 
-const CARD_BACK := preload("res://images/cardbackAI.png")
+# Painted deck artwork. The same back is used by peel and insertion.
+const CARD_BACK := preload("res://images/ui/deck/card_back_painted.png")
+const PAINTED_PAPER_LAYERS := [
+	preload("res://images/ui/deck/paper_layer_1.png"),
+	preload("res://images/ui/deck/paper_layer_2.png"),
+	preload("res://images/ui/deck/paper_layer_3.png"),
+	preload("res://images/ui/deck/paper_layer_4.png"),
+]
+const KEYHOLE_GLOW := preload("res://images/ui/deck/keyhole_glow.png")
+const PAINTED_STACK_MAX_BANDS := 9
+const KEYHOLE_GLOW_STRENGTH := 0.65
 const CARD_PROTECTOR := preload("res://images/ui/zones/snow_gargoyle_card_protector_cw45.png")
 const OPPONENT_CARD_PROTECTOR := preload("res://images/ui/zones/snow_gargoyle_card_protector_opponent_v7.png")
 const UITextureCacheScript = preload("res://scripts/ui/UITextureCache.gd")
@@ -13,7 +23,7 @@ const CARD_SIZE := Vector2(104.0, 157.0)
 const CARD_LAYER_OFFSET := Vector2(0.3, 0.55)
 const MAX_VISIBLE_STACK_LAYERS := 40
 const PAPER_SEAM_WIDTH := 0.35
-const PAPER_EDGE := Color(0.82, 0.79, 0.72)
+const PAPER_EDGE := Color(0.58, 0.45, 0.31)
 const PAPER_SEAM := Color(0.51, 0.48, 0.41)
 const PAPER_SIDE_SEAM := Color(0.60, 0.56, 0.48)
 const COUNT_CHANGE_DISPLAY_MSEC := 2500
@@ -137,6 +147,17 @@ func get_top_card_rect() -> Rect2:
 	var card_x := 12.0 if _card_protector_enabled else (size.x - CARD_SIZE.x - _get_stack_offset().x) * 0.5
 	return Rect2(Vector2(card_x, 12.0), CARD_SIZE)
 
+## Middle of the bottom card's long side: the exposed right edge of the deck
+## stack, where the retreat preview arrow points.
+func get_bottom_card_long_side_center() -> Vector2:
+	var top := get_top_card_rect()
+	return top.position + _get_stack_offset() + Vector2(CARD_SIZE.x, CARD_SIZE.y * 0.5)
+
+## Bounding rect of the visible card stack, used by the retreat destination glow.
+func get_stack_rect() -> Rect2:
+	var top := get_top_card_rect()
+	return Rect2(top.position, top.size + _get_stack_offset())
+
 func _get_stack_offset() -> Vector2:
 	return CARD_LAYER_OFFSET * float(_get_visible_stack_layers())
 
@@ -196,16 +217,14 @@ func _draw() -> void:
 	if _deck_count > 0:
 		# Ground the whole stack; a shadow on the top card hides the paper seams.
 		draw_style_box(_stack_shadow_style, Rect2(top.position + _get_stack_offset(), CARD_SIZE))
-		# Cap visible thickness for large decks. Smaller stacks lose one layer
-		# per draw, and a single remaining card is flat.
-		for i in range(_get_visible_stack_layers(), 0, -1):
+		# Keep the original count-dependent stack offset, but group hairline seams
+		# into broad painted bands. The bottom band always follows the true count.
+		var visible_layers := _get_visible_stack_layers()
+		var band_step := maxi(1, ceili(float(visible_layers) / float(PAINTED_STACK_MAX_BANDS)))
+		for i in range(visible_layers, 0, -band_step):
 			var layer := Rect2(top.position + CARD_LAYER_OFFSET * float(i), CARD_SIZE)
-			draw_style_box(_stack_card_style, layer)
-			# Thin seams leave a bright paper band between cards, with a darker
-			# right edge to distinguish the two exposed sides of the stack.
-			draw_line(Vector2(layer.position.x + 6.0, layer.end.y), Vector2(layer.end.x - 6.0, layer.end.y), PAPER_SEAM, PAPER_SEAM_WIDTH, true)
-			draw_line(Vector2(layer.end.x, layer.position.y + 6.0), Vector2(layer.end.x, layer.end.y - 6.0), PAPER_SIDE_SEAM, PAPER_SEAM_WIDTH, true)
-			draw_arc(layer.end - Vector2(6.0, 6.0), 6.0, 0.0, PI * 0.5, 8, PAPER_SEAM, PAPER_SEAM_WIDTH, true)
+			var paper_texture: Texture2D = PAINTED_PAPER_LAYERS[i % PAINTED_PAPER_LAYERS.size()]
+			draw_texture_rect(paper_texture, layer, false)
 		draw_set_transform(Vector2.ZERO)
 		var tint := Color.WHITE if _is_draw_available() else Color(0.64, 0.62, 0.57)
 		_draw_top_card(center, get_top_card_rotation() if _top_card_name.is_empty() else 0.0, tint)
@@ -294,11 +313,14 @@ func _draw_top_card(center: Vector2, angle: float, tint: Color) -> void:
 	edge.border_color = Color(GOLD, 0.8)
 	edge.set_border_width_all(1)
 	edge.set_corner_radius_all(6)
-	draw_style_box(edge, rect.grow(1.0))
 	if showing_face:
+		draw_style_box(edge, rect.grow(1.0))
 		_draw_card_face(rect)
 	else:
 		draw_texture_rect(CARD_BACK, rect, false, tint)
+		if _is_draw_available() and not disabled and _hover_amount <= 0.001:
+			var glow_amount := KEYHOLE_GLOW_STRENGTH * (0.82 + 0.18 * sin(float(Time.get_ticks_msec()) * 0.0018))
+			draw_texture_rect(KEYHOLE_GLOW, rect, false, Color(1.0, 1.0, 1.0, glow_amount))
 		if _hover_amount > 0.0:
 			_draw_peeled_card(tint)
 	draw_set_transform(Vector2.ZERO)
