@@ -5599,6 +5599,8 @@ func _refresh_display() -> void:
 				)
 			elif show_revealed_card_art or (is_own_hidden_card and card.art_path != ""):
 				tex = UITextureCacheScript.get_texture(card.art_path)
+			elif card.is_stealth and card.card_type == Card.CardType.CREATURE and not is_own_hidden_card:
+				tex = UITextureCacheScript.get_texture("res://images/ui/stealth/opposing_stealth_creature.png")
 			else:
 				tex = UITextureCacheScript.get_texture("res://images/ui/deck/card_back_painted.png")
 			if tex:
