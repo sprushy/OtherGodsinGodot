@@ -19,6 +19,10 @@ const _STATUS_POISON_COLOR := Color(0.62, 0.95, 0.55)
 const _STATUS_SILENCE_COLOR := Color(1.0, 0.78, 0.86)
 const _STATUS_ENSLAVE_COLOR := Color(1.0, 0.60, 0.35)
 const _STATUS_QUELL_COLOR := Color(0.85, 0.70, 1.0)
+const _MANA_ORB_TEXTURE := preload("res://images/ui/ManaOrb.png")
+const _MINOR_ACTION_ICON_TEXTURE := preload("res://images/ui/MinorActionSymbol.png")
+const _MAJOR_ACTION_ICON_TEXTURE := preload("res://images/ui/MajorActionSymbol.png")
+const _HIDDEN_COST_ICON_SIZE := 16.0
 
 static func build_visual_hover_body(card: Card, viewer: Player, config: Dictionary = {}) -> Control:
 	var content_width := float(config.get("content_width", 300.0))
@@ -527,6 +531,10 @@ static func build_board_popup_body(card: Card, viewer: Player, config: Dictionar
 	header_row.add_child(name_lbl)
 
 	if is_hidden_card:
+		# The cost paid to stealth-summon the creature is public information, so
+		# show it the same way a hand card shows its summon cost.
+		if card.card_type == Card.CardType.CREATURE and not card.is_god:
+			vbox.add_child(_make_stealth_summon_cost_row(card))
 		return vbox
 
 	if bool(config.get("show_status_keyword_row", true)):
@@ -759,37 +767,42 @@ static func _get_hidden_card_hover_label(card: Card) -> String:
 	if card != null and card.is_prepared and card.is_magical_card():
 		return "Prepared magical card"
 	if card != null and card.card_type == Card.CardType.CREATURE:
-		var cost_text := _get_hidden_creature_cost_text(card)
-		if cost_text != "":
-			return "Hidden Creature that cost " + cost_text
 		return "Hidden Creature"
 	return "Hidden card"
 
-static func _get_hidden_creature_cost_text(card: Card) -> String:
-	if card == null:
-		return ""
-	var cost_parts: Array[String] = []
+# Mirrors the summon-cost row a hand card shows: action symbols, then the mana
+# number with its orb, then any sacrifice/discard/banish/shelve shorthand.
+static func _make_stealth_summon_cost_row(card: Card) -> Control:
+	var cost_row := HBoxContainer.new()
+	cost_row.add_theme_constant_override("separation", 3)
+	cost_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for action_kind in Card.get_creature_summon_action_cost_kinds(card.is_stealth):
+		var action_texture := _MAJOR_ACTION_ICON_TEXTURE if action_kind == Card.ACTION_COST_MAJOR else _MINOR_ACTION_ICON_TEXTURE
+		cost_row.add_child(_make_cost_icon(action_texture, _HIDDEN_COST_ICON_SIZE))
 	if card.mana_cost > 0:
-		cost_parts.append(_format_hidden_cost_amount(card.mana_cost, "mana", "mana"))
-	if card.sacrifice_cost > 0:
-		cost_parts.append(_format_hidden_cost_amount(card.sacrifice_cost, "sacrifice", "sacrifices"))
-	if card.discard_cost > 0:
-		cost_parts.append(_format_hidden_cost_amount(card.discard_cost, "discard", "discards"))
-	if card.banish_cost > 0:
-		cost_parts.append(_format_hidden_cost_amount(card.banish_cost, "banish", "banishes"))
-	if card.shelve_cost > 0:
-		cost_parts.append(_format_hidden_cost_amount(card.shelve_cost, "shelve", "shelves"))
-	if cost_parts.is_empty():
-		return ""
-	if cost_parts.size() == 1:
-		return cost_parts[0]
-	if cost_parts.size() == 2:
-		return cost_parts[0] + " and " + cost_parts[1]
-	var last_part: String = str(cost_parts.pop_back())
-	return ", ".join(cost_parts) + ", and " + last_part
+		cost_row.add_child(_make_cost_number_label(str(card.mana_cost)))
+		cost_row.add_child(_make_cost_icon(_MANA_ORB_TEXTURE, _HIDDEN_COST_ICON_SIZE))
+	for part in card.get_cost_shorthand_parts(0):
+		if part.ends_with("S"):
+			cost_row.add_child(_make_cost_number_label(part.trim_suffix("S")))
+			cost_row.add_child(_make_cost_icon(BaseCard.get_sacrifice_cost_icon_texture(), _HIDDEN_COST_ICON_SIZE))
+		else:
+			cost_row.add_child(_make_cost_number_label(part))
+	return cost_row
 
-static func _format_hidden_cost_amount(amount: int, singular: String, plural: String) -> String:
-	return "%d %s" % [amount, singular if amount == 1 else plural]
+static func _make_cost_icon(texture: Texture2D, icon_size: float) -> TextureRect:
+	var icon := TextureRect.new()
+	icon.texture = texture
+	icon.custom_minimum_size = Vector2(icon_size, icon_size)
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return icon
+
+static func _make_cost_number_label(text: String) -> Label:
+	var label := _make_label(text, 15, Color(0.95, 0.9, 0.75))
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	return label
 
 static func extract_card_keywords(card: Card) -> Array[String]:
 	var found: Array[String] = []

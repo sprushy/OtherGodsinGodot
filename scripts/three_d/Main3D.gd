@@ -603,6 +603,7 @@ func _process(delta: float) -> void:
 	_sync_3d_display_to_window()
 	_refresh_display_mode()
 	_refresh_stealth_fog_cursor_from_window(delta)
+	_sync_living_stealth_hover()
 	_stealth_fog_hover_clear_rects = _get_visible_stealth_fog_hover_clear_rects()
 	_refresh_stealth_fog_top_ui_overlay()
 	_stealth_fog_motion_elapsed += delta
@@ -613,6 +614,7 @@ func _process(delta: float) -> void:
 	else:
 		_update_existing_stealth_fog_cursor_effect()
 	_animate_stealth_fog_layers()
+	_sync_living_stealth_fog_breath()
 	_decay_stealth_fog_cursor_motion(delta)
 
 func _sync_3d_display_to_window() -> void:
@@ -1247,6 +1249,9 @@ uniform vec2 smoke_flip = vec2(1.0, 1.0);
 uniform vec2 smoke_anchor = vec2(0.0, 0.0);
 uniform float density_bias = 0.0;
 uniform float texture_mix = 0.46;
+// x = outward displacement envelope; y/z reserved for compatibility.
+uniform vec3 creature_breath = vec3(0.0);
+uniform vec2 creature_muzzle = vec2(0.5, 0.63);
 
 float hash(vec2 p) {
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -1364,7 +1369,14 @@ void fragment() {
 	healing_clear = max(healing_clear, cursor_trail_field(uv, cursor_trail_4));
 	healing_clear = max(healing_clear, cursor_trail_field(uv, cursor_trail_5));
 	vec2 radial_push = normalize(to_cursor + vec2(0.0001, 0.0001)) * gust_field * 0.18;
-	vec2 stirred_uv = uv + radial_push;
+	// Same sustained displacement as the approved browser preview.
+	// Inverse sampling moves the existing mist outward; no density is added.
+	vec2 d = UV - creature_muzzle;
+	vec2 q = d * vec2(3.2, 2.8);
+	float region = exp(-dot(q, q)) * smoothstep(-0.09, 0.045, d.y);
+	vec2 push = vec2(d.x * 0.15, 0.025 + max(d.y, 0.0) * 0.08) * region * clamp(creature_breath.x, 0.0, 4.5) / max(layer_card_scale, vec2(0.001));
+	vec2 breath_uv = uv - push;
+	vec2 stirred_uv = breath_uv + radial_push;
 	vec2 drift = variant_drift * TIME * drift_speed + vec2(phase * 0.017, phase * 0.013);
 	float flow_time = TIME * (0.42 + drift_speed * 1.8) + phase;
 	float broad = fbm(stirred_uv * cloud_scale + drift);
@@ -1376,7 +1388,7 @@ void fragment() {
 		vec2 smoke_offset_a = vec2(sin(flow_time * 0.71), cos(flow_time * 0.53)) * 0.076;
 		vec2 smoke_offset_b = vec2(cos(flow_time * 0.47 + 1.4), sin(flow_time * 0.61 - 0.8)) * 0.060;
 		vec2 smoke_offset_c = vec2(sin(flow_time * 0.39 - 0.9), cos(flow_time * 0.44 + 1.1)) * 0.050;
-		vec2 smoke_coord = (uv - vec2(0.5)) * smoke_flip + vec2(0.5) + smoke_anchor;
+		vec2 smoke_coord = (breath_uv - vec2(0.5)) * smoke_flip + vec2(0.5) + smoke_anchor;
 		vec2 smoke_base_a = (smoke_coord - vec2(0.5)) * smoke_scale + vec2(0.5) + variant_uv_offset_a;
 		vec2 smoke_base_b = (smoke_coord - vec2(0.5)) * (smoke_scale * 1.08) + vec2(0.5) + variant_uv_offset_b;
 		vec2 smoke_base_c = (smoke_coord - vec2(0.5)) * (smoke_scale * 0.92) + vec2(0.5) - variant_uv_offset_a * 0.6;
@@ -1412,6 +1424,7 @@ void fragment() {
 		density += (detail_noise - 0.5) * 0.075 * (1.0 - gust_field * 0.45);
 	}
 	density *= 0.94 + sin(flow_time * 0.66) * 0.060;
+	// Density and alpha remain governed by the original fog and cursor effects.
 	vec2 remapped_hover_clear_min = vec2(0.5) + (hover_clear_uv_min - vec2(0.5)) / max(layer_card_scale, vec2(0.001));
 	vec2 remapped_hover_clear_max = vec2(0.5) + (hover_clear_uv_max - vec2(0.5)) / max(layer_card_scale, vec2(0.001));
 	float hover_clear = soft_rect_mask(uv, remapped_hover_clear_min, remapped_hover_clear_max, 0.026);
@@ -1420,7 +1433,11 @@ void fragment() {
 	float edge_x = smoothstep(0.0, 0.075, uv.x) * smoothstep(0.0, 0.075, 1.0 - uv.x);
 	float edge_y = smoothstep(0.0, 0.085, uv.y) * smoothstep(0.0, 0.085, 1.0 - uv.y);
 	float feather = pow(edge_x * edge_y, 0.78);
-	ALBEDO = fog_color.rgb;
+	float ember = clamp(creature_breath.y, 0.0, 1.0);
+    vec2 heat_q = UV - (creature_muzzle + vec2(0.0, 0.065 * ember));
+    float warmth = exp(-dot(heat_q * vec2(4.0, 5.2), heat_q * vec2(4.0, 5.2))) * smoothstep(-0.15, 0.015, d.y);
+    vec3 fog_lit = mix(fog_color.rgb, vec3(0.94, 0.40, 0.39), warmth * ember * 0.26);
+    ALBEDO = fog_lit;
 	ALPHA = fog_alpha * density * feather;
 }
 """
@@ -1629,3 +1646,47 @@ func _should_boot_server_runtime(launch_args: Dictionary) -> bool:
 	if requested_mode == "lobby":
 		return true
 	return OS.has_feature("dedicated_server")
+
+func _sync_living_stealth_hover() -> void:
+	if _game_viewport == null:
+		return
+	for node in get_tree().get_nodes_in_group("living_stealth_faces"):
+		if not is_instance_valid(node) or node.get_viewport() != _game_viewport:
+			continue
+		if _is_flat_2d_mode:
+			node.call("use_local_cursor")
+		else:
+			node.call("set_external_cursor_global", _fog_cursor_actual_position)
+
+func _sync_living_stealth_fog_breath() -> void:
+	if not show_stealth_fog_3d or _is_flat_2d_mode or _game_viewport == null:
+		return
+	var faces := get_tree().get_nodes_in_group("living_stealth_faces")
+	for key in _stealth_fog_emitters.keys():
+		var cluster := _stealth_fog_emitters.get(key) as Node3D
+		if not is_instance_valid(cluster):
+			continue
+		var mist := cluster.get_node_or_null("SteadyMist")
+		if mist == null:
+			continue
+		var flow := Vector3.ZERO
+		var muzzle := Vector2(0.5, 0.63)
+		var host := instance_from_id(int(key)) as Control
+		var rect_value = _stealth_fog_control_rects.get(key)
+		if is_instance_valid(host) and rect_value is Rect2:
+			var rect: Rect2 = rect_value
+			if rect.has_area():
+				for face in faces:
+					if face.get_viewport() == _game_viewport and face.is_visible_in_tree() and (host == face or host.is_ancestor_of(face)):
+						flow = face.call("get_fog_breath")
+						var mouth: Vector2 = face.call("get_fog_muzzle_global")
+						muzzle = (mouth - rect.position) / rect.size
+						break
+		for i in range(mist.get_child_count()):
+			var layer := mist.get_child(i) as MeshInstance3D
+			if layer != null:
+				var mat := layer.get_active_material(0) as ShaderMaterial
+				if mat != null:
+					mat.set_shader_parameter("creature_breath", Vector3(flow.x * (1.0 + float(i) * 0.12), flow.y, flow.z))
+					mat.set_shader_parameter("creature_muzzle", muzzle)
+

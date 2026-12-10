@@ -260,7 +260,7 @@ func load_featured_card_test_scenario() -> void:
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new()]
+	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new()]
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
@@ -276,6 +276,8 @@ func load_featured_card_test_scenario() -> void:
 				load_banishment_chains_test_scenario()
 			elif chosen is RazorShield:
 				load_razor_shield_test_scenario()
+			elif chosen is BrownBear:
+				load_opposing_stealth_creature_test_scenario()
 			else:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		Callable(), "", "", true, false
@@ -2183,4 +2185,30 @@ func load_saving_grace_vs_baldr_active_test_scenario() -> void:
 		+ "Choose an upkeep option, then attack P2's followers with Baldr Active. "
 		+ "Saving Grace can flip in response (base cost only, no fast surcharge) and should prevent all follower conversion."
 	)
+	update_ui()
+func load_opposing_stealth_creature_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, AphroditeSkotia.new())
+	_place_test_board_card(player1, player1.frontline_zones[1], BrownBear.new())
+	var ancient_bear := BrownBear.new()
+	ancient_bear.sacrifice_cost = 1
+	var ambiguous_bear := BrownBear.new()
+	ambiguous_bear.mana_cost = 3
+	_place_test_hidden_creature(player2, player2.frontline_zones[1], ancient_bear)
+	_place_test_hidden_creature(player2, player2.reserve_zones[4], ambiguous_bear)
+
+	for player in [player1, player2]:
+		player.spend_mana(player.mana)
+		player.followers = 100
+		player.followers_lost = 0
+		player.followers_changed.emit(player.followers)
+		player.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = "Opposing stealth creatures: frontline = ancient (sacrifice) variant, reserve = ambiguous (mana) variant."
 	update_ui()

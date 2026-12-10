@@ -7,6 +7,8 @@ const LockedPowerCursorScript = preload("res://scripts/ui/LockedPowerCursor.gd")
 const DefenseShieldOverlayScript = preload("res://scripts/ui/DefenseShieldOverlay.gd")
 const AggressiveSwordOverlay = preload("res://scripts/ui/AggressiveSwordOverlay.gd")
 const StealthFogOverlayScript = preload("res://scripts/ui/StealthFogOverlay.gd")
+const LivingStealthCardScene = preload("res://scenes/ui/LivingStealthCard.tscn")
+const _MANA_ORB_TEXTURE := preload("res://images/ui/ManaOrb.png")
 const LevelSymbolRowScript = preload("res://scripts/ui/LevelSymbolRow.gd")
 const DebuffBadgeScript = preload("res://scripts/ui/DebuffBadge.gd")
 const UITextureCacheScript = preload("res://scripts/ui/UITextureCache.gd")
@@ -651,6 +653,7 @@ var _incorporeal_fade_base_alpha: float = 1.0
 var _badge_hover_popup: Control = null
 var _clickable_badges: Array[Control] = []
 var _stealth_fog_overlay: Control = null
+var _living_stealth_face: Control = null
 var _dromi_drain_visual_states: Dictionary = {}
 
 const BASE_ZONE_EXTENT := 165.0
@@ -3213,6 +3216,54 @@ func _add_stealth_fog_overlay(overlay: Control, card: Card, preserved_fog_overla
 	if fog_overlay.has_method("refresh_cursor_state"):
 		fog_overlay.call("refresh_cursor_state")
 
+func _add_stealth_summon_cost_overlay(overlay: Control, card: Card) -> void:
+	if overlay == null or card == null:
+		return
+	if card.mana_cost <= 0 and card.sacrifice_cost <= 0 and card.discard_cost <= 0 and card.banish_cost <= 0 and card.shelve_cost <= 0:
+		return
+	var cost_row := HBoxContainer.new()
+	cost_row.name = "StealthSummonCost"
+	cost_row.add_theme_constant_override("separation", 3)
+	cost_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cost_row.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	# Grow left from the anchored top-right corner so the icons sit flush
+	# against the card's upper-right edge instead of floating in a wide box.
+	cost_row.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	cost_row.offset_left = -8
+	cost_row.offset_top = 4
+	cost_row.offset_right = -8
+	cost_row.offset_bottom = 32
+	cost_row.alignment = BoxContainer.ALIGNMENT_END
+	if card.mana_cost > 0:
+		var mana_lbl := Label.new()
+		mana_lbl.text = str(card.mana_cost)
+		mana_lbl.add_theme_font_size_override("font_size", 16)
+		mana_lbl.add_theme_color_override("font_color", Color(0.95, 0.9, 0.75))
+		mana_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cost_row.add_child(mana_lbl)
+		var mana_icon := TextureRect.new()
+		mana_icon.texture = _MANA_ORB_TEXTURE
+		mana_icon.custom_minimum_size = Vector2(20, 20)
+		mana_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		mana_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		mana_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cost_row.add_child(mana_icon)
+	if card.sacrifice_cost > 0:
+		var sac_lbl := Label.new()
+		sac_lbl.text = str(card.sacrifice_cost)
+		sac_lbl.add_theme_font_size_override("font_size", 16)
+		sac_lbl.add_theme_color_override("font_color", Color(0.95, 0.9, 0.75))
+		sac_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cost_row.add_child(sac_lbl)
+		var sac_icon := TextureRect.new()
+		sac_icon.texture = BaseCardScript.get_sacrifice_cost_icon_texture()
+		sac_icon.custom_minimum_size = Vector2(20, 20)
+		sac_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		sac_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		sac_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cost_row.add_child(sac_icon)
+	overlay.add_child(cost_row)
+
 func _get_stealth_fog_overlay_seed(card: Card) -> int:
 	var seed_parts: Array[String] = []
 	if zone != null:
@@ -5517,6 +5568,7 @@ func _refresh_display() -> void:
 	_prepared_magical_cover_art = null
 	_prepared_magical_cover_overlay = null
 	_stealth_fog_overlay = null
+	_living_stealth_face = null
 	for child in get_children().duplicate():
 		remove_child(child)
 		child.queue_free()
@@ -5589,6 +5641,7 @@ func _refresh_display() -> void:
 			var show_revealed_card_art := revealed_face_down_card and card.art_path != ""
 			var active_god_preview := _get_locked_take_the_field_preview(card)
 			var tex: Texture2D = null
+			var use_living_stealth_face := false
 			if active_god_preview != null:
 				tex = UITextureCacheScript.get_texture(active_god_preview.art_path)
 			elif use_prepared_magical_cover:
@@ -5600,7 +5653,9 @@ func _refresh_display() -> void:
 			elif show_revealed_card_art or (is_own_hidden_card and card.art_path != ""):
 				tex = UITextureCacheScript.get_texture(card.art_path)
 			elif card.is_stealth and card.card_type == Card.CardType.CREATURE and not is_own_hidden_card:
-				tex = UITextureCacheScript.get_texture("res://images/ui/stealth/opposing_stealth_creature.png")
+				# Use the living stealth creature face instead of the static opposing-stealth png.
+				tex = null
+				use_living_stealth_face = true
 			else:
 				tex = UITextureCacheScript.get_texture("res://images/ui/deck/card_back_painted.png")
 			if tex:
@@ -5620,6 +5675,22 @@ func _refresh_display() -> void:
 					_prepared_magical_cover_art = art
 					_prepared_magical_cover_overlay = fd_overlay
 					fd_overlay.pivot_offset = get_zone_size() * 0.5
+			if use_living_stealth_face:
+				var living_face := LivingStealthCardScene.instantiate() as Control
+				if living_face != null:
+					# 0 = original, 1 = ancient (sacrifice), 2 = ambiguous (mana).
+					var variant := 0
+					if card != null and card.sacrifice_cost > 0:
+						variant = 1
+					elif card != null and card.mana_cost > 0:
+						variant = 2
+					living_face.set("creature_variant", variant)
+					fd_overlay.add_child(living_face)
+					fd_overlay.move_child(living_face, 0)
+					living_face.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+					_living_stealth_face = living_face
+					if _hovered:
+						_add_stealth_summon_cost_overlay(fd_overlay, card)
 			if show_revealed_card_art:
 				var revealed_haze := ColorRect.new()
 				var is_own_revealed_card := card.get_controller() == face_down_viewer
@@ -5662,6 +5733,9 @@ func _refresh_display() -> void:
 				haze.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				fd_overlay.add_child(haze)
 			_add_stealth_fog_overlay(fd_overlay, card, preserved_stealth_fog_overlay)
+			if _living_stealth_face != null and is_instance_valid(_living_stealth_face) and _stealth_fog_overlay != null and is_instance_valid(_stealth_fog_overlay):
+				_living_stealth_face.call("set_fog_overlay", _stealth_fog_overlay)
+				_living_stealth_face.set("soften_existing_fog", false)
 			_add_power_lock_overlay(fd_overlay, card)
 			if active_god_preview != null:
 				_add_take_the_field_preview_badges(fd_overlay, active_god_preview)
@@ -5692,6 +5766,19 @@ func _refresh_display() -> void:
 				elif is_face_down_stack_target or is_face_down_pending_target:
 					_add_stack_target_indicator(fd_overlay)
 			_add_intercept_preview_badge(fd_overlay, card)
+			if card.get_revealed_combat_resilience() >= 0:
+				var res_badge := _add_overlay_stat_badge(
+					fd_overlay,
+					"RES:%d" % card.get_revealed_combat_resilience(),
+					Control.PRESET_BOTTOM_LEFT,
+					6,
+					-32,
+					66,
+					-6,
+					Color(0.92, 0.97, 1.0)
+				)
+				if res_badge != null:
+					res_badge.z_index = 100
 			var _fd_is_def := card.card_type == Card.CardType.CREATURE and (
 				card.creature_mode == Card.CreatureMode.DEFENSIVE
 				or card.is_stealth
@@ -6013,7 +6100,10 @@ func _refresh_display() -> void:
 			var eff_res := card.get_effective_resilience()
 			var eff_spd := card.get_effective_speed()
 			var is_def := card.creature_mode == Card.CreatureMode.DEFENSIVE
-			var side_badge_edge := 56.0 if _hovered else 66.0
+			# Keep the side stat badges anchored at the same edge whether or not
+			# the card is hovered, so they no longer slide inward when the
+			# secondary stat badge appears in the middle.
+			var side_badge_edge := 56.0
 
 			var left_base := card.resilience if is_def else card.strength
 			var left_eff  := eff_res if is_def else eff_str
@@ -6091,7 +6181,7 @@ func _refresh_display() -> void:
 				Control.PRESET_BOTTOM_LEFT,
 				6,
 				-32,
-				56 if _hovered else 66,
+				66,
 				-6,
 				Color(0.92, 0.97, 1.0)
 			)
@@ -6466,8 +6556,12 @@ func _notification(what: int) -> void:
 			_notify_hover_attack_preview_target_changed(_get_hover_attack_preview_target(_c))
 			if _c != null:
 				_notify_hover_card_options_changed(_c)
-				if not _set_prepared_magical_cover_hovered(true):
+				if _living_stealth_face == null and not _set_prepared_magical_cover_hovered(true):
 					_refresh_display()
+				if _living_stealth_face != null:
+					var art_slot := _living_stealth_face.get_parent() as Control
+					if art_slot != null and art_slot.get_node_or_null("StealthSummonCost") == null:
+						_add_stealth_summon_cost_overlay(art_slot, _c)
 			if _c != null:
 				z_index = HOVER_BOARD_Z_INDEX
 			elif zone != null and zone.cards.is_empty():
@@ -6482,6 +6576,13 @@ func _notification(what: int) -> void:
 				_schedule_hover_exit_refresh()
 				return
 			_hovered = false
+			if _living_stealth_face != null:
+				var art_slot := _living_stealth_face.get_parent() as Control
+				if art_slot != null:
+					var existing := art_slot.get_node_or_null("StealthSummonCost")
+					if existing != null:
+						art_slot.remove_child(existing)
+						existing.queue_free()
 			_badge_hovered = false
 			_set_locked_power_cursor_active(false)
 			_notify_hover_card_options_changed(null)
@@ -6685,7 +6786,7 @@ func _should_show_hover_popup_for_card(card: Card, viewer: Player) -> bool:
 		return true
 	if card.is_prepared and card.is_magical_card():
 		return true
-	return card.card_type == Card.CardType.CREATURE and card.is_stealth
+	return false
 
 func _is_card_hover_blocked() -> bool:
 	var hovered_control := get_viewport().gui_get_hovered_control()

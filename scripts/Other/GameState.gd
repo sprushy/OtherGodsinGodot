@@ -246,6 +246,11 @@ static func _serialize_card(card: Card, hidden_mode: int = HIDDEN_MODE_NONE) -> 
 			is_god = card.is_god,
 			is_power = card.is_power,
 			is_token = card.is_token,
+			mana_cost = card.mana_cost,
+			sacrifice_cost = card.sacrifice_cost,
+			discard_cost = card.discard_cost,
+			banish_cost = card.banish_cost,
+			shelve_cost = card.shelve_cost,
 		}
 		var revealed_res := card.get_revealed_combat_resilience()
 		if revealed_res >= 0:
@@ -823,6 +828,11 @@ static func _deserialize_card(cdata: Dictionary) -> Card:
 		placeholder.is_god = cdata.get("is_god", false)
 		placeholder.is_power = cdata.get("is_power", false)
 		placeholder.is_token = cdata.get("is_token", false)
+		placeholder.mana_cost = cdata.get("mana_cost", 0)
+		placeholder.sacrifice_cost = cdata.get("sacrifice_cost", 0)
+		placeholder.discard_cost = cdata.get("discard_cost", 0)
+		placeholder.banish_cost = cdata.get("banish_cost", 0)
+		placeholder.shelve_cost = cdata.get("shelve_cost", 0)
 		if cdata.has("combat_resilience"):
 			placeholder.resilience = int(cdata["combat_resilience"])
 			placeholder.set_meta("combat_resilience_inferable", true)

@@ -321,6 +321,9 @@ uniform vec2 smoke_flip = vec2(1.0, 1.0);
 uniform vec2 smoke_anchor = vec2(0.0, 0.0);
 uniform float density_bias = 0.0;
 uniform float texture_mix = 0.46;
+// x = outward displacement envelope; y/z reserved for compatibility.
+uniform vec3 creature_breath = vec3(0.0);
+uniform vec2 creature_muzzle = vec2(0.5, 0.63);
 
 float hash(vec2 p) {
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -430,7 +433,14 @@ void fragment() {
 	healing_clear = max(healing_clear, cursor_trail_field(uv, cursor_trail_5));
 	healing_clear = max(healing_clear, cursor_trail_field(uv, cursor_trail_6));
 	vec2 radial_push = normalize(to_cursor + vec2(0.0001, 0.0001)) * gust_field * 0.18;
-	vec2 stirred_uv = uv + radial_push;
+	// Same sustained displacement as the approved browser preview.
+	// Inverse sampling moves the existing mist outward; no density is added.
+	vec2 d = UV - creature_muzzle;
+	vec2 q = d * vec2(3.2, 2.8);
+	float region = exp(-dot(q, q)) * smoothstep(-0.09, 0.045, d.y);
+	vec2 push = vec2(d.x * 0.15, 0.025 + max(d.y, 0.0) * 0.08) * region * clamp(creature_breath.x, 0.0, 4.5) / max(layer_card_scale, vec2(0.001));
+	vec2 breath_uv = uv - push;
+	vec2 stirred_uv = breath_uv + radial_push;
 	vec2 drift = variant_drift * TIME * drift_speed + vec2(phase * 0.017, phase * 0.013);
 	float flow_time = TIME * (0.42 + drift_speed * 1.8) + phase;
 	float broad = fbm(stirred_uv * cloud_scale + drift);
@@ -442,7 +452,7 @@ void fragment() {
 		vec2 smoke_offset_a = vec2(sin(flow_time * 0.71), cos(flow_time * 0.53)) * 0.076;
 		vec2 smoke_offset_b = vec2(cos(flow_time * 0.47 + 1.4), sin(flow_time * 0.61 - 0.8)) * 0.060;
 		vec2 smoke_offset_c = vec2(sin(flow_time * 0.39 - 0.9), cos(flow_time * 0.44 + 1.1)) * 0.050;
-		vec2 smoke_coord = (uv - vec2(0.5)) * smoke_flip + vec2(0.5) + smoke_anchor;
+		vec2 smoke_coord = (breath_uv - vec2(0.5)) * smoke_flip + vec2(0.5) + smoke_anchor;
 		vec2 smoke_base_a = (smoke_coord - vec2(0.5)) * smoke_scale + vec2(0.5) + variant_uv_offset_a;
 		vec2 smoke_base_b = (smoke_coord - vec2(0.5)) * (smoke_scale * 1.08) + vec2(0.5) + variant_uv_offset_b;
 		vec2 smoke_base_c = (smoke_coord - vec2(0.5)) * (smoke_scale * 0.92) + vec2(0.5) - variant_uv_offset_a * 0.6;
@@ -478,6 +488,7 @@ void fragment() {
 		density += (detail_noise - 0.5) * 0.075 * (1.0 - gust_field * 0.45);
 	}
 	density *= 0.94 + sin(flow_time * 0.66) * 0.060;
+	// Density and alpha remain governed by the original fog and cursor effects.
 	vec2 remapped_hover_clear_min = vec2(0.5) + (hover_clear_uv_min - vec2(0.5)) / max(layer_card_scale, vec2(0.001));
 	vec2 remapped_hover_clear_max = vec2(0.5) + (hover_clear_uv_max - vec2(0.5)) / max(layer_card_scale, vec2(0.001));
 	float hover_clear = soft_rect_mask(uv, remapped_hover_clear_min, remapped_hover_clear_max, 0.026);
@@ -486,7 +497,11 @@ void fragment() {
 	float edge_x = smoothstep(0.0, 0.075, UV.x) * smoothstep(0.0, 0.075, 1.0 - UV.x);
 	float edge_y = smoothstep(0.0, 0.085, UV.y) * smoothstep(0.0, 0.085, 1.0 - UV.y);
 	float feather = pow(edge_x * edge_y, 0.78);
-	COLOR = vec4(fog_color.rgb, fog_alpha * density * feather);
+	float ember = clamp(creature_breath.y, 0.0, 1.0);
+    vec2 heat_q = UV - (creature_muzzle + vec2(0.0, 0.065 * ember));
+    float warmth = exp(-dot(heat_q * vec2(4.0, 5.2), heat_q * vec2(4.0, 5.2))) * smoothstep(-0.15, 0.015, d.y);
+    vec3 fog_lit = mix(fog_color.rgb, vec3(0.94, 0.40, 0.39), warmth * ember * 0.26);
+    COLOR = vec4(fog_lit, fog_alpha * density * feather);
 }
 """
 	_shader_cache = shader
@@ -525,3 +540,11 @@ func _seeded_unit(seed_value: int, salt: int) -> float:
 
 func _seeded_range(seed_value: int, salt: int, min_value: float, max_value: float) -> float:
 	return lerpf(min_value, max_value, _seeded_unit(seed_value, salt))
+
+# Called by LivingStealthCard; zero restores the original fog behavior.
+func set_creature_breath(flow: Vector3, muzzle: Vector2 = Vector2(0.5, 0.64)) -> void:
+	for i in range(_layer_materials.size()):
+		var layer_material := _layer_materials[i]
+		if layer_material != null:
+			layer_material.set_shader_parameter("creature_breath", Vector3(flow.x * (1.0 + float(i) * 0.12), flow.y, flow.z))
+			layer_material.set_shader_parameter("creature_muzzle", muzzle)
