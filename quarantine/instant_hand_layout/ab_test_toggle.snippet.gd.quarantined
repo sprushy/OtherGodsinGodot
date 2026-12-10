@@ -1,0 +1,72 @@
+# A/B test harness for hand card motion, retired 2026-12-10 after the user
+# chose the spring system. Fragments only — not a runnable script. Godot
+# ignores the .quarantined extension. Re-apply these to resurrect the
+# side-by-side "Instant vs Spring" comparison.
+
+# --- scripts/ui/VisualCard.gd ----------------------------------------------
+# Static gate. Instant mode applied targets directly; spring mode ran the
+# damped oscillator.
+
+static var hand_spring_motion_enabled := false
+
+static func set_hand_spring_motion_enabled(value: bool) -> void:
+	hand_spring_motion_enabled = value
+
+# In set_motion_target(), the branch condition was:
+#	if not hand_spring_motion_enabled or _dragging or (not had_target and start_position == Vector2.INF):
+#		_apply_motion_target()
+#		return
+
+# In set_motion_hover_lift(), before applying the lift:
+#	if not hand_spring_motion_enabled:
+#		# Classic behaviour: a hand hover shows the big preview popup only,
+#		# with no lift and no z-order change.
+#		return
+
+# --- scripts/Other/CombatMockGame.gd ---------------------------------------
+# Consts:
+#	const CARD_MOTION_TOGGLE_BUTTON_WIDTH := 156.0
+#	const HAND_SPRING_MOTION_KEY := "hand_spring_motion"
+# Member var:
+#	var _motion_toggle_button: Button = null
+
+# _ready(), after the observer series label block (bottom-left corner row,
+# next to the Forfeit buttons; practice-style matches only):
+
+	_motion_toggle_button = Button.new()
+	_motion_toggle_button.name = "CardMotionToggle"
+	_motion_toggle_button.text = "Card Motion: Instant"
+	_motion_toggle_button.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_motion_toggle_button.offset_left = forfeit_match_button.offset_right + CORNER_ACTION_GAP
+	_motion_toggle_button.offset_top = forfeit_button.offset_top
+	_motion_toggle_button.offset_right = _motion_toggle_button.offset_left + CARD_MOTION_TOGGLE_BUTTON_WIDTH
+	_motion_toggle_button.offset_bottom = forfeit_button.offset_bottom
+	_motion_toggle_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_motion_toggle_button.visible = self is PracticeThorGame or self is CardTestGame
+	_refresh_motion_toggle_button_label()
+	add_child(_motion_toggle_button)
+	_promote_transient_ui(_motion_toggle_button, TRANSIENT_UI_Z_INDEX + 100)
+
+# _ready(), with the other button connections:
+
+	_motion_toggle_button.pressed.connect(_on_card_motion_toggle_pressed)
+
+# _load_user_settings(), to persist the choice across restarts:
+
+	VisualCard.set_hand_spring_motion_enabled(
+		_read_config_bool(config, COMBAT_SETTINGS_SECTION, HAND_SPRING_MOTION_KEY, false)
+	)
+
+# Handlers:
+
+func _on_card_motion_toggle_pressed() -> void:
+	var enabled := not VisualCard.hand_spring_motion_enabled
+	VisualCard.set_hand_spring_motion_enabled(enabled)
+	_save_bool_setting(COMBAT_SETTINGS_SECTION, HAND_SPRING_MOTION_KEY, enabled)
+	_refresh_motion_toggle_button_label()
+	_layout_fan()
+
+func _refresh_motion_toggle_button_label() -> void:
+	if _motion_toggle_button == null or not is_instance_valid(_motion_toggle_button):
+		return
+	_motion_toggle_button.text = "Card Motion: Spring" if VisualCard.hand_spring_motion_enabled else "Card Motion: Instant"

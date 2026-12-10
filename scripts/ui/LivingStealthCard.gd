@@ -37,6 +37,7 @@ var _was_inside := false
 var _fog: Control
 var _fog_baseline := 0.42
 var _fog_written := false
+var _preserve_fog_state := false
 
 func _ready() -> void:
 	add_to_group("living_stealth_faces")
@@ -85,10 +86,20 @@ func use_local_cursor() -> void:
 	_external_position = Vector2.INF
 
 func set_fog_overlay(overlay: Control) -> void:
+	if _fog == overlay and is_instance_valid(_fog):
+		# Same overlay (zone refreshed but this face was preserved); do not
+		# zero the breath or the fog visibly snaps.
+		return
 	_restore_fog()
 	_fog = overlay
 	if is_instance_valid(_fog):
 		_fog_baseline = float(_fog.get("fog_alpha"))
+
+func begin_reparent_preserving_fog() -> void:
+	_preserve_fog_state = true
+
+func end_reparent_preserving_fog() -> void:
+	_preserve_fog_state = false
 
 func get_fog_breath() -> Vector3:
 	return _fog_breath if is_visible_in_tree() else Vector3.ZERO
@@ -104,9 +115,13 @@ func _restore_fog() -> void:
 	_fog_written = false
 
 func _exit_tree() -> void:
+	if _preserve_fog_state:
+		return
 	_restore_fog()
 
 func _on_visibility_changed() -> void:
+	if _preserve_fog_state:
+		return
 	if not is_visible_in_tree():
 		_hover = 0.0
 		_fog_breath = Vector3.ZERO

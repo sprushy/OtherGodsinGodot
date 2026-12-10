@@ -162,6 +162,18 @@ func remove_card(card: Card) -> void:
 	if card.current_zone == self:
 		card.current_zone = null
 
+## Moves [card] within this zone so it renders immediately before [before_card].
+## A null [before_card] moves it to the end. Hand reordering only: no card
+## enters or leaves the zone, so deck placement knowledge stays untouched.
+func reorder_card_before(card: Card, before_card: Card) -> void:
+	if not cards.has(card) or card == before_card:
+		return
+	cards.erase(card)
+	if before_card != null and cards.has(before_card):
+		cards.insert(cards.find(before_card), card)
+	else:
+		cards.append(card)
+
 func get_card_count() -> int:
 	return cards.size()
 

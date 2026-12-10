@@ -3264,6 +3264,15 @@ func _add_stealth_summon_cost_overlay(overlay: Control, card: Card) -> void:
 		cost_row.add_child(sac_icon)
 	overlay.add_child(cost_row)
 
+func _hide_stealth_summon_cost_overlay() -> void:
+	var art_slot := _living_stealth_face.get_parent() as Control if is_instance_valid(_living_stealth_face) else null
+	if art_slot == null:
+		return
+	var existing := art_slot.get_node_or_null("StealthSummonCost")
+	if existing != null:
+		art_slot.remove_child(existing)
+		existing.queue_free()
+
 func _get_stealth_fog_overlay_seed(card: Card) -> int:
 	var seed_parts: Array[String] = []
 	if zone != null:
@@ -5551,6 +5560,21 @@ func setup(p_zone: Zone, p_gm: GameManager, p_player: Player, idx: int,
 func _get_resting_z_index() -> int:
 	return RAISED_BOARD_Z_INDEX if (_raised_overlay and is_instance_valid(_raised_overlay)) else BASE_BOARD_Z_INDEX
 
+func refresh_display_preserving_living_stealth() -> void:
+	_refresh_display()
+
+func _should_preserve_living_stealth_face() -> bool:
+	if not is_instance_valid(_living_stealth_face):
+		return false
+	var card: Card = _preview_card if _preview_card != null else (zone.cards[0] if zone != null and zone.cards.size() > 0 else null)
+	if card == null or card.card_type != Card.CardType.CREATURE \
+			or not card.is_stealth or not card.is_face_down:
+		return false
+	var viewer := _get_viewer_player()
+	if card.get_controller() == viewer or card.is_revealed_to_all() or _viewer_reveals_hidden_cards(viewer):
+		return false
+	return true
+
 func _refresh_display() -> void:
 	if not is_inside_tree() or is_queued_for_deletion():
 		return
@@ -5608,6 +5632,16 @@ func _refresh_display() -> void:
 			_add_guard_indicator(tiamat_overlay)
 			_add_followers_attack_result_label(tiamat_overlay)
 			return
+
+		# Preserve a living stealth face across refreshes so its breath shader
+		# and fog binding never restart (which reads as the fog snapping).
+		var preserved_living_face: Control = null
+		if _should_preserve_living_stealth_face():
+			preserved_living_face = _living_stealth_face
+			preserved_living_face.call("begin_reparent_preserving_fog")
+			var old_parent := preserved_living_face.get_parent()
+			if old_parent != null:
+				old_parent.remove_child(preserved_living_face)
 
 		var face_down_viewer := _get_viewer_player()
 		var can_render_stealth_creature_normally := card.card_type == Card.CardType.CREATURE \
@@ -5676,21 +5710,33 @@ func _refresh_display() -> void:
 					_prepared_magical_cover_overlay = fd_overlay
 					fd_overlay.pivot_offset = get_zone_size() * 0.5
 			if use_living_stealth_face:
-				var living_face := LivingStealthCardScene.instantiate() as Control
+				var living_face := preserved_living_face
+				if living_face == null:
+					living_face = LivingStealthCardScene.instantiate() as Control
+					if living_face != null and card != null:
+						# 0 = original, 1 = ancient (sacrifice), 2 = ambiguous (mana).
+						var variant := 0
+						if card.sacrifice_cost > 0:
+							variant = 1
+						elif card.mana_cost > 0:
+							variant = 2
+						living_face.set("creature_variant", variant)
 				if living_face != null:
-					# 0 = original, 1 = ancient (sacrifice), 2 = ambiguous (mana).
-					var variant := 0
-					if card != null and card.sacrifice_cost > 0:
-						variant = 1
-					elif card != null and card.mana_cost > 0:
-						variant = 2
-					living_face.set("creature_variant", variant)
+					if living_face.get_parent() != null:
+						living_face.get_parent().remove_child(living_face)
 					fd_overlay.add_child(living_face)
 					fd_overlay.move_child(living_face, 0)
 					living_face.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+					if living_face.has_method("end_reparent_preserving_fog"):
+						living_face.call("end_reparent_preserving_fog")
 					_living_stealth_face = living_face
 					if _hovered:
 						_add_stealth_summon_cost_overlay(fd_overlay, card)
+			if preserved_living_face != null and _living_stealth_face != preserved_living_face:
+				# Could not reuse it (state changed); drop the detached face.
+				preserved_living_face.call("end_reparent_preserving_fog")
+				preserved_living_face.queue_free()
+				preserved_living_face = null
 			if show_revealed_card_art:
 				var revealed_haze := ColorRect.new()
 				var is_own_revealed_card := card.get_controller() == face_down_viewer
@@ -6576,13 +6622,7 @@ func _notification(what: int) -> void:
 				_schedule_hover_exit_refresh()
 				return
 			_hovered = false
-			if _living_stealth_face != null:
-				var art_slot := _living_stealth_face.get_parent() as Control
-				if art_slot != null:
-					var existing := art_slot.get_node_or_null("StealthSummonCost")
-					if existing != null:
-						art_slot.remove_child(existing)
-						existing.queue_free()
+			_hide_stealth_summon_cost_overlay()
 			_badge_hovered = false
 			_set_locked_power_cursor_active(false)
 			_notify_hover_card_options_changed(null)
@@ -6591,7 +6631,9 @@ func _notification(what: int) -> void:
 			z_index = _get_resting_z_index()
 			if zone != null and zone.cards.is_empty():
 				_refresh_display()
-			elif zone != null and not zone.cards.is_empty() and _prepared_magical_cover_art == null:
+			elif zone != null and not zone.cards.is_empty() \
+					and _prepared_magical_cover_art == null \
+					and _living_stealth_face == null:
 				_schedule_hover_exit_refresh()
 			_schedule_hide()
 			_update_hover_polling()
@@ -6752,6 +6794,12 @@ func _schedule_hover_exit_refresh() -> void:
 		_schedule_hover_exit_refresh()
 		return
 	_set_locked_power_cursor_active(false)
+	# Living stealth faces keep their own breath/fog state; rebuilding the
+	# display here would recreate the shader and visibly restart the fog.
+	if _living_stealth_face != null:
+		_hide_stealth_summon_cost_overlay()
+		_update_hover_polling()
+		return
 	if not _set_prepared_magical_cover_hovered(false):
 		_refresh_display()
 	_update_hover_polling()
@@ -6834,7 +6882,10 @@ func _process(_delta: float) -> void:
 		_set_locked_power_cursor_active(false)
 		_notify_hover_card_options_changed(null)
 		z_index = _get_resting_z_index()
-		if not _set_prepared_magical_cover_hovered(false):
+		# Living stealth faces animate continuously; never rebuild them on hover
+		# exit or their shader phase/fog breath restarts (looks like a snap).
+		_hide_stealth_summon_cost_overlay()
+		if _living_stealth_face == null and not _set_prepared_magical_cover_hovered(false):
 			_refresh_display()
 		_update_hover_polling()
 		return

@@ -745,6 +745,9 @@ func _command_can_bypass_pending_ui_interaction(command_type: String) -> bool:
 			return true
 		"upkeep_choice", "tiamat_upkeep_choice", "skoll_upkeep_summon":
 			return true
+		"reorder_hand":
+			# Cosmetic hand sorting: never answers or consumes a prompt.
+			return true
 	return false
 
 func _validate_pending_ui_interaction_for_command(command: Dictionary) -> Dictionary:
@@ -5288,6 +5291,28 @@ func _process_command_impl(command: Dictionary) -> bool:
 				god_specific as Dictionary,
 				card_offer_priority as Dictionary
 			)
+			return true
+		"reorder_hand":
+			var reorder_player := acting_player
+			var reorder_player_idx := int(command.get("player_index", -1))
+			if reorder_player_idx >= 0 and reorder_player_idx < game_manager.players.size():
+				reorder_player = game_manager.players[reorder_player_idx]
+			if reorder_player == null:
+				move_failed.emit("reorder_hand: player not found")
+				return false
+			var reorder_card := game_manager.get_card_by_uid(str(command.get("card_uid", "")))
+			if reorder_card == null or not reorder_player.hand_zone.cards.has(reorder_card):
+				move_failed.emit("reorder_hand: card not in that player's hand")
+				return false
+			var before_uid := str(command.get("before_card_uid", "")).strip_edges()
+			var before_card: Card = null
+			if not before_uid.is_empty():
+				before_card = game_manager.get_card_by_uid(before_uid)
+				if before_card == null or not reorder_player.hand_zone.cards.has(before_card) or before_card == reorder_card:
+					move_failed.emit("reorder_hand: invalid neighbour card")
+					return false
+			reorder_player.hand_zone.reorder_card_before(reorder_card, before_card)
+			move_validated.emit(command)
 			return true
 		"select_attacker":
 			var uid = command.get("card_uid", "")

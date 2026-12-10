@@ -783,6 +783,13 @@ var _forfeit_match_confirm_pending: bool = false
 var _observer_perspective_button: Button = null
 var _observer_series_format_label: Label = null
 var _observer_perspective_player_index: int = 0
+var _previous_hand_card_poses: Dictionary = {}
+var _hand_reorder_preview_slot: int = -1
+var _hand_reorder_drop_poses: Dictionary = {}
+# Bounding box of the hand cards at their layout targets (fan-local). The drag
+# return buffer is measured from this so it does not wobble with spring motion
+# or hover lift.
+var _hand_fan_layout_rect := Rect2()
 var _all_sound_muted: bool = false
 var _action_log_view: RichTextLabel = null
 var _action_log_button: Button = null
@@ -1018,7 +1025,13 @@ const HAND_OVERLAY_Z_INDEX := HOVER_PREVIEW_Z_INDEX + 5
 const BOARD_DRAG_FOLLOWERS_TARGET_HIGHLIGHT_Z_INDEX := TRANSIENT_UI_Z_INDEX - 24
 const BOARD_DRAG_TARGET_OVERLAP_RATIO := 0.08
 const HAND_DRAG_TARGET_OVERLAP_RATIO := 0.18
-const HAND_DRAG_RETURN_MARGIN := 12.0
+# Drop buffer around the hand fan that counts as "return to hand" instead of a
+# board drop. The side margin is wide so a reorder release just past the outer
+# cards stays in the hand. The top margin is deliberately modest: the reserve
+# line sits directly behind the fan, and a summon there needs the pointer in
+# the strip just above the cards, so every pixel added here is taken from that.
+const HAND_DRAG_RETURN_MARGIN := 56.0
+const HAND_DRAG_RETURN_TOP_MARGIN := 24.0
 const FOLLOWER_CASUALTY_BASELINE := 100
 const FOLLOWER_CASUALTY_MAX_RECORDS := 99
 const FOLLOWER_CASUALTY_ENTER_SECONDS := 0.82
@@ -3234,18 +3247,21 @@ func _position_devour_cancel_prompt() -> void:
 	_devour_cancel_prompt.global_position = (viewport_size - prompt_size) * 0.5
 
 func _is_hand_drag_return_position(global_pos: Vector2) -> bool:
-	if not is_instance_valid(_fan_container):
+	if not is_instance_valid(_fan_container) or not _hand_fan_layout_rect.has_area():
 		return false
+	# Measured from the laid-out fan rather than the live cards, so the buffer
+	# does not wobble with spring motion or hover lift. The old per-card test
+	# missed the fan's outer edges: the end cards are tilted and sit lower on
+	# the arc, so a reorder release could land just past or just above them
+	# while the dragged card was still mostly over the hand, and the drop then
+	# fell through to the reserve line.
 	var fan_pos := _fan_container.get_global_transform().affine_inverse() * global_pos
-	for hand_vc in _hand_visual_cards:
-		var vc := _get_valid_visual_card(hand_vc)
-		if vc == null:
-			continue
-		# A dragged card can be temporarily reparented, but retains its fan-local transform.
-		var card_pos := vc.get_transform().affine_inverse() * fan_pos
-		if Rect2(Vector2.ZERO, vc.size).grow(HAND_DRAG_RETURN_MARGIN).has_point(card_pos):
-			return true
-	return false
+	return _hand_fan_layout_rect.grow_individual(
+		HAND_DRAG_RETURN_MARGIN,
+		HAND_DRAG_RETURN_TOP_MARGIN,
+		HAND_DRAG_RETURN_MARGIN,
+		HAND_DRAG_RETURN_MARGIN
+	).has_point(fan_pos)
 
 func _get_hand_drag_target_zone_ui(vc: VisualCard) -> BoardZoneUI:
 	if not vc.is_drag_targeting() or game_manager == null or _game_finished \
@@ -3278,6 +3294,202 @@ func _get_hand_drag_target_zone_ui(vc: VisualCard) -> BoardZoneUI:
 func _get_hand_drag_drop_position(vc: VisualCard) -> Vector2:
 	var target_ui := _get_hand_drag_target_zone_ui(vc)
 	return target_ui.get_global_rect().get_center() if target_ui != null else get_global_mouse_position()
+
+func _get_dragging_hand_card() -> VisualCard:
+	for hand_vc in _hand_visual_cards:
+		var vc := _get_valid_visual_card(hand_vc)
+		if vc != null and vc.is_hand_interacting():
+			return vc
+	return null
+
+func _on_hand_drag_motion(global_pos: Vector2) -> void:
+	if _game_finished or _is_match_replay_open():
+		return
+	var dragged_vc := _get_dragging_hand_card()
+	if dragged_vc == null:
+		if _hand_reorder_preview_slot != -1:
+			_hand_reorder_preview_slot = -1
+			_layout_fan()
+		return
+	_apply_hand_reorder_preview(dragged_vc, _get_hand_reorder_insertion_slot(global_pos, dragged_vc))
+
+func _get_hand_reorder_insertion_slot(global_pos: Vector2, dragged_vc: VisualCard) -> int:
+	# -1 means the pointer is outside the hand return region: no preview.
+	if _fan_container == null or not is_instance_valid(_fan_container):
+		return -1
+	if not _is_hand_drag_return_position(global_pos):
+		return -1
+	var cards := _hand_visual_cards
+	var n := cards.size()
+	if n < 2:
+		return -1
+	var fan_pos := _fan_container.get_global_transform().affine_inverse() * global_pos
+	# Mirror _layout_fan's spacing so slot centres match the live fan.
+	var overlay_rect: Rect2 = _get_hand_overlay_rect()
+	var container_w: float = max(overlay_rect.size.x, 180.0)
+	var spacing: float = max(36.0, min(float(FAN_CARD_SPACING), (container_w - 180.0) / float(max(n - 1, 1))))
+	var start_x: float = (container_w - spacing * float(n - 1)) * 0.5
+	# Insertion index among the other real cards: how many sit left of the
+	# pointer. Proxy cards occupy visual space but are always rendered last, so
+	# they are skipped when counting, matching the render order used on drop.
+	var slot := 0
+	for i in range(n):
+		var vc := _get_valid_visual_card(cards[i])
+		if vc == null or vc == dragged_vc or vc.is_hand_proxy_visual():
+			continue
+		if start_x + float(i) * spacing <= fan_pos.x:
+			slot += 1
+	return slot
+
+func _apply_hand_reorder_preview(dragged_vc: VisualCard, slot: int) -> void:
+	if slot == _hand_reorder_preview_slot:
+		return
+	_hand_reorder_preview_slot = slot
+	if slot < 0:
+		# Pointer left the hand: restore the normal fan targets.
+		_layout_fan()
+		return
+	var cards := _hand_visual_cards
+	var n := cards.size()
+	if n < 2 or _fan_container == null or not is_instance_valid(_fan_container):
+		return
+	# Mirror _layout_fan's geometry, then re-derive every card's slot as if the
+	# dragged card had been lifted out and dropped back at [slot].
+	var overlay_rect: Rect2 = _get_hand_overlay_rect()
+	var container_w: float = max(overlay_rect.size.x, 180.0)
+	var spacing: float = max(36.0, min(float(FAN_CARD_SPACING), (container_w - 180.0) / float(max(n - 1, 1))))
+	var start_x: float = (container_w - spacing * float(n - 1)) * 0.5
+	# Proxy cards always render last, and known cards always render before
+	# hidden ones: clamp the insertion into the dragged card's own group so
+	# the preview matches the post-reorder render exactly.
+	var real_other_count := 0
+	var revealed_other_count := 0
+	for hand_vc in cards:
+		var count_vc := _get_valid_visual_card(hand_vc)
+		if count_vc == null or count_vc == dragged_vc or count_vc.is_hand_proxy_visual():
+			continue
+		real_other_count += 1
+		if count_vc.card_data != null and count_vc.card_data.is_revealed_in_hand():
+			revealed_other_count += 1
+	var dragged_is_revealed := dragged_vc.card_data != null and dragged_vc.card_data.is_revealed_in_hand()
+	var group_start := 0 if dragged_is_revealed else revealed_other_count
+	var group_end := revealed_other_count if dragged_is_revealed else real_other_count
+	var insert_slot := clampi(slot, group_start, group_end)
+	var reordered: Array = []
+	for hand_vc in cards:
+		var vc := _get_valid_visual_card(hand_vc)
+		if vc == null:
+			continue
+		if vc != dragged_vc:
+			reordered.append(vc)
+	reordered.insert(insert_slot, dragged_vc)
+	for q in range(reordered.size()):
+		var vc: VisualCard = reordered[q]
+		if vc == dragged_vc and vc.get_parent() != _fan_container:
+			# A non-targeting drag reparents the source card to the floating
+			# layer, so its position is no longer fan-local: only the faded
+			# in-fan placeholder of a targeting drag should follow the preview.
+			continue
+		var sz := vc.get_combined_minimum_size()
+		var t := 0.0 if n == 1 else (float(q) / float(n - 1)) * 2.0 - 1.0
+		var rot := t * FAN_ROT_MAX
+		var arc_y := FAN_ARC_HEIGHT * t * t
+		vc.set_motion_target(
+			Vector2(start_x + float(q) * spacing - sz.x * 0.5, HAND_OVERLAY_TOP_BLEED + arc_y),
+			rot,
+			Vector2.INF,
+			0.0,
+			true
+		)
+
+func _on_hand_card_returned_to_fan(card: Card, drop_pos: Vector2) -> void:
+	# Derive the insertion slot from the actual release point so the card lands
+	# where the pointer is even if the last motion event was stale. The drag is
+	# still live here; VisualCard cancels it right after this handler returns.
+	var reorder_slot := -1
+	var dragged_vc := _get_dragging_hand_card()
+	if dragged_vc != null:
+		reorder_slot = _get_hand_reorder_insertion_slot(drop_pos, dragged_vc)
+	_hand_reorder_preview_slot = -1
+	if not _try_reorder_hand_from_drag(card, drop_pos, reorder_slot):
+		# Plain return (or rejected reorder): put the fan back to normal.
+		_layout_fan()
+
+func _try_reorder_hand_from_drag(card: Card, drop_pos: Vector2, reorder_slot: int) -> bool:
+	if game_manager == null or game_input == null or card == null or _game_finished:
+		return false
+	if _is_match_replay_open() or _is_observer_mode:
+		return false
+	if reorder_slot < 0:
+		# The pointer was not over the hand at the last drag motion.
+		return false
+	var hand_player := _get_visible_hand_player()
+	if hand_player == null or not hand_player.hand_zone.cards.has(card):
+		return false
+	# Map the drag slot in render order: known cards render before hidden
+	# ones, so the neighbour picked here is the card this one should render
+	# immediately before after the reorder.
+	var render_real: Array[Card] = []
+	for hand_vc in _hand_visual_cards:
+		var vc := _get_valid_visual_card(hand_vc)
+		if vc == null or vc.card_data == null or vc.is_hand_proxy_visual():
+			continue
+		if not hand_player.hand_zone.cards.has(vc.card_data):
+			continue
+		if render_real.has(vc.card_data):
+			continue
+		render_real.append(vc.card_data)
+	var from_index := render_real.find(card)
+	if from_index < 0 or render_real.size() < 2:
+		return false
+	# Clamp into the dragged card's render group exactly like the drag preview
+	# does, so the committed position matches the preview the player saw.
+	var revealed_other_count := 0
+	for other_card in render_real:
+		if other_card != card and other_card.is_revealed_in_hand():
+			revealed_other_count += 1
+	var dragged_is_revealed := card.is_revealed_in_hand()
+	var group_start := 0 if dragged_is_revealed else revealed_other_count
+	var group_end := revealed_other_count if dragged_is_revealed else render_real.size() - 1
+	var insertion := clampi(reorder_slot, group_start, group_end)
+	if insertion == from_index:
+		return false
+	var others: Array[Card] = render_real.duplicate()
+	others.erase(card)
+	var neighbour: Card = null
+	if insertion < others.size():
+		neighbour = others[insertion]
+	var player_index := game_manager.players.find(card.card_owner)
+	if player_index < 0:
+		return false
+	# Remember the release point so the rebuilt fan springs the card in from
+	# the cursor instead of popping back to its old slot.
+	if _fan_container != null and is_instance_valid(_fan_container):
+		var local_center: Vector2 = _fan_container.get_global_transform().affine_inverse() * drop_pos
+		_hand_reorder_drop_poses[card.uid] = {"center": local_center}
+	var command := {
+		"type": "reorder_hand",
+		"player_index": player_index,
+		"card_uid": card.uid,
+		"before_card_uid": neighbour.uid if neighbour != null else "",
+	}
+	if not game_input.submit_action(command):
+		_hand_reorder_drop_poses.erase(card.uid)
+		return false
+	# Park the released card at the cursor until the rebuilt fan takes over, so
+	# the hand never flashes it back into its old slot while the refresh is
+	# debounced (or while a network snapshot is in flight).
+	var dragged_vc := _get_dragging_hand_card()
+	if dragged_vc != null and _fan_container != null and is_instance_valid(_fan_container):
+		var park_center: Vector2 = _fan_container.get_global_transform().affine_inverse() * drop_pos
+		var park_pos := park_center - dragged_vc.get_combined_minimum_size() * 0.5
+		dragged_vc.set_motion_target(park_pos, 0.0, park_pos, 0.0, true)
+	if _is_networked_client:
+		# The authoritative snapshot rebuilds the fan when it arrives.
+		return true
+	# Local match, or the authoritative host UI: redraw from live state.
+	update_ui()
+	return true
 
 func _get_hand_drag_selection_cursor_mode() -> String:
 	var cursor_mode := ""
@@ -7714,7 +7926,9 @@ func _apply_attack_preview_interceptor_badge_visual_refresh() -> void:
 	for raw_zone_ui in zone_uis:
 		var zone_ui := raw_zone_ui as BoardZoneUI
 		if zone_ui != null and is_instance_valid(zone_ui):
-			zone_ui._refresh_display()
+			# Preserve continuously animated living stealth faces; rebuilding
+			# them restarts the breath/fog shader and looks like a snap.
+			zone_ui.refresh_display_preserving_living_stealth()
 
 func _get_action_point_feedback_cards() -> Array[Card]:
 	var cards: Array[Card] = []
@@ -11491,6 +11705,8 @@ func draw_hand() -> void:
 		_fan_container = null
 		_hand_visual_cards.clear()
 		_hand_render_signature = ""
+		_previous_hand_card_poses.clear()
+		_hand_fan_layout_rect = Rect2()
 		return
 	var blot_valid_choices: Array[Card] = []
 	if _is_blot_selection_active():
@@ -11507,6 +11723,9 @@ func draw_hand() -> void:
 
 	_hide_hand_hover_preview()
 	var previous_fan := _fan_container
+	# Carry the old cards' poses into the rebuilt fan so spring motion can
+	# animate cards from their previous slots instead of popping into place.
+	_previous_hand_card_poses = _capture_hand_card_poses()
 	var next_fan := Control.new()
 	next_fan.name = "HandOverlay"
 	next_fan.custom_minimum_size = Vector2(180.0, HAND_DOCK_HEIGHT + HAND_OVERLAY_TOP_BLEED)
@@ -11526,7 +11745,8 @@ func draw_hand() -> void:
 		vc.set_hand_drag_options(
 			(card.targets and (card is SpellCard or card is CharmCard)) or card is EquipmentCard,
 			_get_hand_drag_drop_position,
-			_is_hand_drag_return_position
+			_is_hand_drag_return_position,
+			_on_hand_drag_motion
 		)
 		var cost_lines := _get_hand_render_entry_cost_lines(entry)
 		vc.setup(
@@ -11556,6 +11776,7 @@ func draw_hand() -> void:
 		vc.card_clicked.connect(_on_hand_card_tapped)
 		vc.card_right_clicked.connect(_on_hand_card_right_clicked)
 		vc.card_drag_released.connect(_on_card_drag_released)
+		vc.hand_drag_returned_to_fan.connect(_on_hand_card_returned_to_fan)
 		next_fan.add_child(vc)
 		next_visual_cards.append(vc)
 
@@ -12110,6 +12331,8 @@ func _layout_fan() -> void:
 	var cards := _hand_visual_cards
 	var n := cards.size()
 	if n == 0:
+		_previous_hand_card_poses.clear()
+		_hand_fan_layout_rect = Rect2()
 		return
 	# Total span of card pivots; clamp so they fit in the container width
 	var container_w: float = max(overlay_rect.size.x, 180.0)
@@ -12118,6 +12341,7 @@ func _layout_fan() -> void:
 	var start_x: float = (container_w - total_span) * 0.5
 	var centers: Array[float] = []
 	centers.resize(n)
+	var layout_rect := Rect2()
 
 	for i in range(n):
 		var vc: VisualCard = cards[i]
@@ -12133,22 +12357,72 @@ func _layout_fan() -> void:
 		centers[i] = cx
 		vc.size = sz
 		vc.pivot_offset = sz / 2.0
+		vc.set_base_z_index(i)
 		# The fan overlay intentionally extends upward beyond the visible dock so
 		# the exposed top edge of tilted cards still captures hover before the
 		# board underneath can raise above them.
-		vc.position = Vector2(cx - sz.x * 0.5, HAND_OVERLAY_TOP_BLEED + arc_y)
-		vc.rotation_degrees = rot
-		vc.set_base_z_index(i)
+		var target_x := cx - sz.x * 0.5
+		# Cards carried over from the previous fan rebuild spring from their old
+		# pose; cards already living in this fan spring from where they are now;
+		# brand-new cards settle in place (the draw flight covers their entry).
+		var start_position := Vector2.INF
+		var start_rotation := 0.0
+		var layout_y := HAND_OVERLAY_TOP_BLEED + arc_y
+		var layout_card_rect := Rect2(Vector2(target_x, layout_y), sz)
+		layout_rect = layout_card_rect if i == 0 else layout_rect.merge(layout_card_rect)
+		var pose: Dictionary = _hand_reorder_drop_poses.get(_get_hand_card_pose_key(vc), {})
+		if not pose.is_empty():
+			# Released from a hand-reorder drag: spring in from the cursor.
+			var drop_center: Vector2 = pose.get("center", Vector2.INF)
+			if drop_center != Vector2.INF:
+				start_position = drop_center - sz * 0.5
+				start_rotation = 0.0
+		else:
+			pose = _previous_hand_card_poses.get(_get_hand_card_pose_key(vc), {})
+			if not pose.is_empty():
+				start_position = pose.get("position", Vector2.INF)
+				start_rotation = float(pose.get("rotation", 0.0))
+		vc.set_motion_target(
+			Vector2(target_x, layout_y),
+			rot,
+			start_position,
+			start_rotation
+		)
+	_hand_fan_layout_rect = layout_rect
 	for i in range(n):
 		var vc: VisualCard = cards[i]
 		var left_bound: float = 0.0 if i == 0 else (centers[i - 1] + centers[i]) * 0.5
 		var right_bound: float = container_w if i == (n - 1) else (centers[i] + centers[i + 1]) * 0.5
-		var local_left := clampf(left_bound - vc.position.x, 0.0, vc.size.x)
-		var local_right := clampf(right_bound - vc.position.x, 0.0, vc.size.x)
+		# Anchor the hit bands to the layout target rather than the live
+		# position so hover picking stays correct mid-spring.
+		var target_x := centers[i] - vc.size.x * 0.5
+		var local_left := clampf(left_bound - target_x, 0.0, vc.size.x)
+		var local_right := clampf(right_bound - target_x, 0.0, vc.size.x)
 		var hit_width := maxf(1.0, local_right - local_left)
 		vc.set_hand_hover_hit_rect(Rect2(Vector2(local_left, 0.0), Vector2(hit_width, vc.size.y)))
+	_previous_hand_card_poses.clear()
+	_hand_reorder_drop_poses.clear()
 	call_deferred("_layout_all_card_priority_toggles")
 	call_deferred("_sync_follower_casualty_overlay")
+
+func _capture_hand_card_poses() -> Dictionary:
+	var poses := {}
+	if _fan_container == null or not is_instance_valid(_fan_container):
+		return poses
+	for vc_entry in _hand_visual_cards:
+		var vc := _get_valid_visual_card(vc_entry)
+		if vc == null or vc.card_data == null or vc.card_data.uid.is_empty():
+			continue
+		poses[vc.card_data.uid] = {
+			"position": vc.position,
+			"rotation": vc.rotation_degrees,
+		}
+	return poses
+
+func _get_hand_card_pose_key(vc: VisualCard) -> String:
+	if vc == null or not is_instance_valid(vc) or vc.card_data == null:
+		return ""
+	return vc.card_data.uid
 
 func _on_hand_card_hover_started(vc: VisualCard) -> void:
 	if _is_match_replay_open():
@@ -35201,6 +35475,9 @@ func _should_prepare_magical_card_on_drop(card: Card, is_drag_prepare: bool = fa
 	return is_drag_prepare and (card.card_type == Card.CardType.SPELL or card is CharmCard)
 
 func _on_card_drag_released(card: Card, drop_pos: Vector2, card_rotated: bool, card_stealth: bool) -> void:
+	# A board drop ends any hand-reorder preview that was still live.
+	_hand_reorder_preview_slot = -1
+	_layout_fan()
 	if _game_finished:
 		update_ui()
 		return

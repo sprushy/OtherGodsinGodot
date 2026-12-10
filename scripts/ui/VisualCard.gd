@@ -21,6 +21,7 @@ signal card_right_clicked(card: Card)
 signal card_drag_released(card: Card, global_pos: Vector2, rotated: bool, stealth: bool)
 signal hand_hovered(vc: VisualCard)
 signal hand_unhovered(vc: VisualCard)
+signal hand_drag_returned_to_fan(card: Card, drop_pos: Vector2)
 
 var card_data: Card
 var _disabled: bool = false
@@ -41,6 +42,7 @@ var _last_creature_drag_stance_event_id: int = -1
 var _hand_drag_targeting_enabled: bool = false
 var _hand_drag_drop_position_resolver: Callable
 var _hand_drag_return_check: Callable
+var _hand_drag_motion_callback: Callable
 var _drag_hand_placeholder: bool = false
 var _drag_hand_modulate: Color = Color.WHITE
 const _DRAG_PREPARE_OVERLAY_NAME := "DragPrepareOverlay"
@@ -50,13 +52,31 @@ const _LEVEL_SYMBOL_ROW_NAME := "LevelSymbolRow"
 const _DRAG_LEVEL_OVERLAY_NAME := "DragLevelOverlay"
 const _STATS_LABEL_NAME := "StatsLabel"
 const _PUBLICLY_IDENTIFIED_BADGE_OVERLAY_NAME := "PubliclyIdentifiedBadgeOverlay"
-const _FLOATING_GHOST_Z_INDEX := 1300
+# Drag and rotation ghosts must draw above the hand fan, which the match UI
+# raises to HAND_OVERLAY_Z_INDEX (2255) and whose hovered cards lift another
+# 50. Stay below the hand hover preview (2355) and context menus (2375).
+const _FLOATING_GHOST_Z_INDEX := 2330
 const _DRAG_ROT_SPEED: float = 600.0  # degrees per second (90° in 0.15 s)
 var _base_z_index: int = 0
 const _HOVER_PANEL_Z_INDEX := 2000
 const _HOVER_PANEL_WIDTH := 320.0
 const _HOVER_PANEL_MAX_HEIGHT := 420.0
 const _HOVER_SCALE := Vector2(1.08, 1.08)
+# Damped-oscillator hand card motion. Hand layouts call set_motion_target()
+# instead of writing position/rotation directly; the card then springs toward
+# the target in _process(). This is the hand motion system; the previous
+# instant layout is preserved in quarantine/instant_hand_layout.
+const _MOTION_SPRING_STIFFNESS := 150.0
+const _MOTION_SPRING_DAMPING := 11.5
+const _MOTION_ROTATION_STIFFNESS := 100.0
+const _MOTION_ROTATION_DAMPING := 9.5
+const _MOTION_POSITION_EPSILON := 0.35
+const _MOTION_ROTATION_EPSILON := 0.2
+const _MOTION_VELOCITY_EPSILON := 2.5
+const _MOTION_MAX_DELTA := 1.0 / 30.0
+const _MOTION_HOVER_LIFT_PIXELS := 22.0
+const _MOTION_HOVER_ROTATION_FACTOR := 0.35
+const _MOTION_HOVER_Z_BUMP := 50
 var _hover_panel: Control = null
 var _hover_viewer: Player = null
 var _hover_use_board_popup: bool = false
@@ -77,10 +97,93 @@ var _show_rules_text: bool = true
 var _hand_hover_hit_rect: Rect2 = Rect2()
 var _mouse_hovered: bool = false
 var _locked_power_cursor_active: bool = false
+var _motion_layout_position := Vector2.ZERO
+var _motion_layout_rotation := 0.0
+var _motion_target_valid := false
+var _motion_active := false
+var _motion_hover_lifted := false
+var _motion_position_velocity := Vector2.ZERO
+var _motion_rotation_velocity := 0.0
 
 func set_base_z_index(idx: int) -> void:
 	_base_z_index = idx
 	z_index = idx
+
+func set_motion_target(
+	target_position: Vector2,
+	target_rotation_degrees: float,
+	start_position: Vector2 = Vector2.INF,
+	start_rotation_degrees: float = 0.0,
+	allow_during_drag: bool = false
+) -> void:
+	var had_target := _motion_target_valid
+	_motion_layout_position = target_position
+	_motion_layout_rotation = target_rotation_degrees
+	_motion_target_valid = true
+	if start_position != Vector2.INF:
+		position = start_position
+		rotation_degrees = start_rotation_degrees
+		_motion_position_velocity = Vector2.ZERO
+		_motion_rotation_velocity = 0.0
+	if (_dragging and not allow_during_drag) or (not had_target and start_position == Vector2.INF):
+		# An active drag, or a brand-new card with no carried pose: place
+		# directly. The drag ghost owns the pointer, and the draw flight
+		# covers a newly drawn card's entry. Hand-reorder previews pass
+		# allow_during_drag so the faded in-fan placeholder can slide.
+		_apply_motion_target()
+		return
+	_motion_active = true
+	if _motion_hover_lifted:
+		z_index = _base_z_index + _MOTION_HOVER_Z_BUMP
+	_update_process_state()
+
+func set_motion_hover_lift(lifted: bool) -> void:
+	if _motion_hover_lifted == lifted or not _motion_target_valid:
+		return
+	_motion_hover_lifted = lifted
+	z_index = _base_z_index + (_MOTION_HOVER_Z_BUMP if lifted else 0)
+	_motion_active = true
+	_update_process_state()
+
+func _apply_motion_target() -> void:
+	_motion_active = false
+	_motion_hover_lifted = false
+	_motion_position_velocity = Vector2.ZERO
+	_motion_rotation_velocity = 0.0
+	z_index = _base_z_index
+	position = _motion_layout_position
+	rotation_degrees = _motion_layout_rotation
+	_update_process_state()
+
+func _update_process_state() -> void:
+	set_process(_dragging or _motion_active)
+
+func _advance_motion(delta: float) -> void:
+	delta = minf(delta, _MOTION_MAX_DELTA)
+	var target_position := _motion_layout_position
+	var target_rotation := _motion_layout_rotation
+	if _motion_hover_lifted:
+		target_position -= Vector2(0.0, _MOTION_HOVER_LIFT_PIXELS)
+		target_rotation *= _MOTION_HOVER_ROTATION_FACTOR
+	var position_force := (target_position - position) * _MOTION_SPRING_STIFFNESS
+	_motion_position_velocity += (position_force - _motion_position_velocity * _MOTION_SPRING_DAMPING) * delta
+	position += _motion_position_velocity * delta
+	var rotation_force := (target_rotation - rotation_degrees) * _MOTION_ROTATION_STIFFNESS
+	_motion_rotation_velocity += (rotation_force - _motion_rotation_velocity * _MOTION_ROTATION_DAMPING) * delta
+	rotation_degrees += _motion_rotation_velocity * delta
+	if _is_motion_settled(target_position, target_rotation):
+		position = target_position
+		rotation_degrees = target_rotation
+		_motion_position_velocity = Vector2.ZERO
+		_motion_rotation_velocity = 0.0
+		_motion_active = false
+		_update_process_state()
+
+func _is_motion_settled(target_position: Vector2, target_rotation: float) -> bool:
+	return position.distance_squared_to(target_position) <= _MOTION_POSITION_EPSILON * _MOTION_POSITION_EPSILON \
+			and _motion_position_velocity.length_squared() <= _MOTION_VELOCITY_EPSILON * _MOTION_VELOCITY_EPSILON \
+			and absf(rotation_degrees - target_rotation) <= _MOTION_ROTATION_EPSILON \
+			and absf(_motion_rotation_velocity) <= _MOTION_ROTATION_EPSILON
 
 const CARD_WIDTH := 150
 const CARD_HEIGHT := 100
@@ -867,6 +970,9 @@ func set_hand_proxy_visual(enabled: bool, click_only: bool = true) -> void:
 	_click_only = click_only
 	_apply_card_style()
 
+func is_hand_proxy_visual() -> bool:
+	return _ghostly_hand_proxy
+
 func set_tap_to_play(enabled: bool) -> void:
 	_tap_to_play = enabled
 
@@ -945,10 +1051,16 @@ func proxy_mouse_button_press(button_index: MouseButton, global_mouse_pos: Vecto
 func is_hand_interacting() -> bool:
 	return _picked_up or _dragging
 
-func set_hand_drag_options(targeting_enabled: bool, drop_position_resolver: Callable, return_check: Callable) -> void:
+func set_hand_drag_options(
+	targeting_enabled: bool,
+	drop_position_resolver: Callable,
+	return_check: Callable,
+	motion_callback: Callable = Callable()
+) -> void:
 	_hand_drag_targeting_enabled = targeting_enabled
 	_hand_drag_drop_position_resolver = drop_position_resolver
 	_hand_drag_return_check = return_check
+	_hand_drag_motion_callback = motion_callback
 
 func is_drag_targeting() -> bool:
 	return _dragging and _hand_drag_targeting_enabled and not _drag_stealth
@@ -994,7 +1106,7 @@ func set_blot_summon_state(is_summonable: bool, is_selected: bool = false) -> vo
 func _cancel_drag() -> void:
 	if _dragging:
 		_dragging = false
-		set_process(false)
+		_update_process_state()
 		var restored := _restore_drag_hand_placeholder()
 		if _drag_parent and is_instance_valid(_drag_parent) and not _drag_parent.is_queued_for_deletion():
 			var current_parent := get_parent()
@@ -1018,7 +1130,7 @@ func _cancel_drag() -> void:
 		_drag_ghost = null
 	_drag_rot_tween = null
 	_drag_stealth = false
-	set_process(false)
+	_update_process_state()
 
 func _cancel_rot_ghost() -> void:
 	if _rot_tween and _rot_tween.is_valid():
@@ -1257,6 +1369,9 @@ func _update_ghost_position() -> void:
 	_drag_ghost.global_position = _clamp_drag_ghost_position(
 		get_viewport().get_mouse_position() - rotated_half
 	)
+	# Let the match UI track the drag for hand-reorder previews.
+	if _hand_drag_motion_callback.is_valid():
+		_hand_drag_motion_callback.call(get_global_mouse_position())
 
 func _clamp_drag_ghost_position(target_pos: Vector2) -> Vector2:
 	if _drag_ghost == null or not is_instance_valid(_drag_ghost):
@@ -1312,6 +1427,10 @@ func _get_floating_parent() -> Node:
 	return null
 
 func _process(delta: float) -> void:
+	# Motion advances even during a hand drag so the faded in-fan placeholder
+	# can slide to its reorder preview slot while the ghost owns the pointer.
+	if _motion_active:
+		_advance_motion(delta)
 	if not _dragging:
 		return
 	if not (_drag_ghost and is_instance_valid(_drag_ghost)):
@@ -1341,11 +1460,15 @@ func _start_drag() -> void:
 	if tree == null or floating_parent == null:
 		return
 	_dragging = true
+	if _motion_active or _motion_hover_lifted:
+		# While the drag ghost owns the pointer, the in-fan placeholder must
+		# sit flat at its layout slot instead of mid-spring or lifted.
+		_apply_motion_target()
 	_last_creature_drag_stance_event_id = -1
 	_drag_ghost = _build_drag_ghost()
 	if _drag_ghost == null or not is_instance_valid(_drag_ghost):
 		_dragging = false
-		set_process(false)
+		_update_process_state()
 		return
 	set_process(true)
 	_drag_target_rotation = _drag_ghost.rotation_degrees  # already at correct angle
@@ -1376,6 +1499,7 @@ func _build_drag_ghost() -> Control:
 	var ghost := duplicate(0) as Control
 	ghost.top_level = true
 	ghost.z_index = _FLOATING_GHOST_Z_INDEX
+	ghost.z_as_relative = false
 	ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ghost.modulate.a = 1.0
 	ghost.scale = Vector2(1.0, 1.0)
@@ -1466,12 +1590,15 @@ func _remove_drag_ghost_rules_text(node: Node) -> void:
 func _finish_drag() -> void:
 	var drop_pos := get_global_mouse_position()
 	if _hand_drag_return_check.is_valid() and _hand_drag_return_check.call(drop_pos):
+		# Dropped back onto the hand: let the match UI try a reorder before
+		# the drag is cancelled and the card is restored to the fan.
+		hand_drag_returned_to_fan.emit(card_data, drop_pos)
 		_cancel_drag()
 		return
 	if is_drag_targeting() and _hand_drag_drop_position_resolver.is_valid():
 		drop_pos = _hand_drag_drop_position_resolver.call(self)
 	_dragging = false
-	set_process(false)
+	_update_process_state()
 	var restored := _restore_drag_hand_placeholder()
 	if _drag_parent and is_instance_valid(_drag_parent) and not _drag_parent.is_queued_for_deletion():
 		var current_parent := get_parent()
@@ -1615,6 +1742,7 @@ func _notification(what: int) -> void:
 			_mouse_hovered = true
 			_set_locked_power_cursor_active(_is_mouse_actually_over_control() and _should_show_locked_power_cursor())
 			if _hand_mode:
+				set_motion_hover_lift(true)
 				if not _picked_up:
 					hand_hovered.emit(self)
 				return
@@ -1628,6 +1756,7 @@ func _notification(what: int) -> void:
 			_mouse_hovered = false
 			_set_locked_power_cursor_active(false)
 			if _hand_mode:
+				set_motion_hover_lift(false)
 				if not _picked_up:
 					hand_unhovered.emit(self)
 				return

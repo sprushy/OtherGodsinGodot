@@ -1,0 +1,57 @@
+# Pre-spring hand fan layout ("instant" mode), retired 2026-12-10.
+# Fragments only — not a runnable script. Godot ignores the .quarantined
+# extension. To restore the old behaviour, port these back over the spring
+# code in scripts/Other/CombatMockGame.gd and scripts/ui/VisualCard.gd.
+
+# --- scripts/Other/CombatMockGame.gd, _layout_fan() -------------------------
+# Cards were placed directly; relayouts and fan rebuilds popped into place.
+# Replace the vc.set_motion_target(...) call with:
+
+	vc.size = sz
+	vc.pivot_offset = sz / 2.0
+	vc.set_base_z_index(i)
+	# The fan overlay intentionally extends upward beyond the visible dock so
+	# the exposed top edge of tilted cards still captures hover before the
+	# board underneath can raise above them.
+	vc.position = Vector2(cx - sz.x * 0.5, HAND_OVERLAY_TOP_BLEED + arc_y)
+	vc.rotation_degrees = rot
+
+# Hit bands anchored to the live (already final) position:
+	var local_left := clampf(left_bound - vc.position.x, 0.0, vc.size.x)
+	var local_right := clampf(right_bound - vc.position.x, 0.0, vc.size.x)
+
+# The pose carry-over can also be dropped when restoring: it existed only to
+# give the springs a continuity start pose across the fan rebuild:
+#   _previous_hand_card_poses = _capture_hand_card_poses()   (in draw_hand())
+#   var pose: Dictionary = _previous_hand_card_poses.get(...)
+#   ... start_position / start_rotation passed into set_motion_target()
+# plus _capture_hand_card_poses() / _get_hand_card_pose_key() themselves.
+
+# --- scripts/ui/VisualCard.gd, _notification() ------------------------------
+# Hand hover had no lift and no z-order change; only the large preview popup
+# (built by CombatMockGame on hand_hovered) reacted:
+
+	NOTIFICATION_MOUSE_ENTER:
+		if _hand_mode:
+			if not _picked_up:
+				hand_hovered.emit(self)
+			return
+	NOTIFICATION_MOUSE_EXIT:
+		if _hand_mode:
+			if not _picked_up:
+				hand_unhovered.emit(self)
+			return
+
+# --- scripts/ui/VisualCard.gd, whole motion block ---------------------------
+# To fully revert, delete the motion constants/vars and set_motion_target(),
+# set_motion_hover_lift(), _apply_motion_target(), _update_process_state(),
+# _advance_motion(), _is_motion_settled(), plus the _process() motion branch:
+#
+#	func _process(delta: float) -> void:
+#		if not _dragging:
+#			return
+#		...
+# and the drag-start snap in _start_drag():
+#
+#	_dragging = true
+#	_last_creature_drag_stance_event_id = -1
