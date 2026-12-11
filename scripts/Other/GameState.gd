@@ -246,6 +246,7 @@ static func _serialize_card(card: Card, hidden_mode: int = HIDDEN_MODE_NONE) -> 
 			is_god = card.is_god,
 			is_power = card.is_power,
 			is_token = card.is_token,
+			culture = card.culture,
 			mana_cost = card.mana_cost,
 			sacrifice_cost = card.sacrifice_cost,
 			discard_cost = card.discard_cost,
@@ -828,6 +829,7 @@ static func _deserialize_card(cdata: Dictionary) -> Card:
 		placeholder.is_god = cdata.get("is_god", false)
 		placeholder.is_power = cdata.get("is_power", false)
 		placeholder.is_token = cdata.get("is_token", false)
+		placeholder.culture = str(cdata.get("culture", ""))
 		placeholder.mana_cost = cdata.get("mana_cost", 0)
 		placeholder.sacrifice_cost = cdata.get("sacrifice_cost", 0)
 		placeholder.discard_cost = cdata.get("discard_cost", 0)

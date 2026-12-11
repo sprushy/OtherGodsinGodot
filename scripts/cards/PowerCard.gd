@@ -7,7 +7,7 @@
 extends BaseCard
 class_name PowerCard
 
-const PowerUnlockSoundPlayerScript = preload("res://scripts/audio/PowerUnlockSoundPlayer.gd")
+
 
 var _is_publicly_revealed: bool = false
 var is_publicly_revealed: bool = false:
@@ -55,11 +55,6 @@ func unlock(game_manager: GameManager) -> void:
 	is_muted = false
 	mute_turns_remaining = 0
 	_mute_applied_owner_turn_number = -1
-	if game_manager != null:
-		if game_manager.sfx_enabled:
-			PowerUnlockSoundPlayerScript.play_sequence()
-	else:
-		PowerUnlockSoundPlayerScript.play_sequence()
 	on_unlock(game_manager)
 
 # Called immediately when the power is flipped face-up.

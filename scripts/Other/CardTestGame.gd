@@ -260,7 +260,7 @@ func load_featured_card_test_scenario() -> void:
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new()]
+	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new()]
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
@@ -278,6 +278,8 @@ func load_featured_card_test_scenario() -> void:
 				load_razor_shield_test_scenario()
 			elif chosen is BrownBear:
 				load_opposing_stealth_creature_test_scenario()
+			elif chosen is OraclesSight:
+				load_power_gate_test_scenario()
 			else:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		Callable(), "", "", true, false
@@ -2211,4 +2213,40 @@ func load_opposing_stealth_creature_test_scenario() -> void:
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
 	action_label.text = "Opposing stealth creatures: frontline = ancient (sacrifice) variant, reserve = ambiguous (mana) variant."
+	update_ui()
+
+func load_power_gate_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+
+	# P1 powers: locked gates you can unlock now to watch each opening sequence.
+	_add_test_power(player1, 0, WalkOfTheSage.new(), false)      # Ancient -> Sumerian gate
+	_add_test_power(player1, 1, NorseBloodlust.new(), false)     # Norse
+	_add_test_power(player1, 2, AnankesBinding.new(), false)     # Olympic
+	# P2 powers: enemy locked gates (opaque, correct culture, no secrecy).
+	# Pass the turn to unlock these from the other side.
+	_add_test_power(player2, 0, FireAndGold.new(), false)        # Tian
+	_add_test_power(player2, 1, TonalExtraction.new(), false)    # Nahuatl
+	_add_test_power(player2, 2, SummonedSap.new(), false)        # Triskelion -> Celtic gate
+
+	# Give both sides plenty of mana so the unlock animations can be triggered.
+	for player in [player1, player2]:
+		player.spend_mana(player.mana)
+		player.gain_mana(20)
+		player.followers = 100
+		player.followers_lost = 0
+		player.followers_changed.emit(player.followers)
+		player.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = (
+		"Power Gate Test: your locked powers are Ancient (Sumerian gate), Norse and Olympic; the gates are see-through so your card stays visible, and clearer on hover. "
+		+ "The opponent holds Tian, Nahuatl and Triskelion (Celtic) gates - pass the turn to open those. "
+		+ "Unlock a power to play its gate's opening sequence. Both sides have 20 mana."
+	)
 	update_ui()

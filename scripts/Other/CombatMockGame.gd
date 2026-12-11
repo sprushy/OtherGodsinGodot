@@ -108,7 +108,7 @@ const DeckValidatorScript = preload("res://scripts/server/DeckValidator.gd")
 const LocalBotMatchGameInputScript = preload("res://scripts/bots/BotGameInput.gd")
 const LocalBotMatchPlayerBotScript = preload("res://scripts/bots/PracticeFuzzPlayerBot.gd")
 const BotSideboardPolicyScript = preload("res://scripts/bots/BotSideboardPolicy.gd")
-const PowerUnlockSoundPlayerScript = preload("res://scripts/audio/PowerUnlockSoundPlayer.gd")
+
 const LocustSwarmSoundPlayerScript = preload("res://scripts/audio/LocustSwarmSoundPlayer.gd")
 const StructureBuildSoundPlayerScript = preload("res://scripts/audio/StructureBuildSoundPlayer.gd")
 const ManaSoundPlayerScript = preload("res://scripts/audio/ManaSoundPlayer.gd")
@@ -33908,8 +33908,6 @@ func _play_network_ui_sound_cues(raw_cues: Variant) -> void:
 				ManaSoundPlayerScript.play_gain(int(amount_text))
 			continue
 		match cue:
-			"power_unlock":
-				PowerUnlockSoundPlayerScript.play_sequence()
 			"locust_swarm":
 				LocustSwarmSoundPlayerScript.play_sound()
 			"structure_build":

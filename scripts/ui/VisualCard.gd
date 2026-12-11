@@ -198,9 +198,6 @@ var _defense_shield_overlay: Control = null
 var _level_tag: PanelContainer = null
 var _level_label: Control = null
 var _stats_label: Label = null
-const _DEFAULT_POWER_LOCK_TEXTURE := preload("res://images/Default Power Lock.png")
-const _ANCIENT_POWER_LOCK_TEXTURE := preload("res://images/Ancient Power Lock.png")
-const _NORSE_POWER_LOCK_TEXTURE := preload("res://images/Norse Power Lock.png")
 const _COST_ICON_SIZE := 18.0
 const _LEVEL_SYMBOL_SIZE := 19.0
 
@@ -283,26 +280,47 @@ func _should_show_locked_power_cursor() -> bool:
 		return true
 	return card_data.get_controller() == viewer or viewer.reveals_all_hidden_cards
 
+func _get_power_gate_asset_dir() -> String:
+	var culture := ""
+	if card_data != null:
+		culture = str(card_data.culture).strip_edges()
+	var folder := "neutral"
+	match culture:
+		"Nahuatl":
+			folder = "nahuatl"
+		"Ancient":
+			folder = "sumerian"
+		"Norse":
+			folder = "norse"
+		"Olympic":
+			folder = "olympic"
+		"Tian":
+			folder = "tian"
+		"Triskelion", "Celtic":
+			folder = "celtic"
+	return "res://images/ui/power_gates/" + folder
+
 func _make_power_lock_overlay() -> TextureRect:
-	var power_lock_texture := _get_power_lock_texture()
-	if power_lock_texture == null:
+	var path := _get_power_gate_asset_dir() + "/gate_closed.webp"
+	if not ResourceLoader.exists(path):
+		return null
+	var tex := ResourceLoader.load(path) as Texture2D
+	if tex == null:
 		return null
 	var overlay := TextureRect.new()
-	overlay.texture = power_lock_texture
+	overlay.texture = tex
 	overlay.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	overlay.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	overlay.modulate = Color(1.0, 1.0, 1.0, 1.0)
+	var viewer := _hover_viewer
+	if viewer == null and _hover_game_manager != null and _hover_game_manager.has_method("get_feedback_viewer"):
+		viewer = _hover_game_manager.get_feedback_viewer()
+	if viewer != null and card_data.get_controller() == viewer:
+		# Own locked powers stay readable through the gate.
+		overlay.modulate = Color(1.0, 1.0, 1.0, 0.52)
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	return overlay
-
-func _get_power_lock_texture() -> Texture2D:
-	if card_data != null and card_data.card_type == Card.CardType.POWER:
-		if card_data.culture.strip_edges() == "Ancient":
-			return _ANCIENT_POWER_LOCK_TEXTURE
-		if str(card_data.culture).strip_edges() == "Norse":
-			return _NORSE_POWER_LOCK_TEXTURE
-	return _DEFAULT_POWER_LOCK_TEXTURE
 
 func _build_art_node() -> TextureRect:
 	if card_data.art_path == "":

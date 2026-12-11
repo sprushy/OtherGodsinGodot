@@ -654,6 +654,7 @@ var _badge_hover_popup: Control = null
 var _clickable_badges: Array[Control] = []
 var _stealth_fog_overlay: Control = null
 var _living_stealth_face: Control = null
+var _locked_power_gate: Control = null
 var _dromi_drain_visual_states: Dictionary = {}
 
 const BASE_ZONE_EXTENT := 165.0
@@ -695,9 +696,7 @@ const HOVER_CARD_OPTIONS_ALPHA := 0.56
 const ACTION_POINT_BURST_Z_INDEX := 2400
 const ACTION_POINT_BURST_DURATION := 0.46
 const ACTION_POINT_BURST_RADIUS := 42.0
-const POWER_LOCK_TEXTURE := preload("res://images/Default Power Lock.png")
-const ANCIENT_POWER_LOCK_TEXTURE := preload("res://images/Ancient Power Lock.png")
-const NORSE_POWER_LOCK_TEXTURE := preload("res://images/Norse Power Lock.png")
+const PowerGateOverlayScript = preload("res://scripts/ui/PowerGateOverlay.gd")
 const TIAMAT_GOD_SCRIPT := preload("res://scripts/cards/Gods/TiamatThePrimordial.gd")
 const KEYWORD_PANEL_GAP := 8.0
 const USER_SETTINGS_PATH := "user://settings.cfg"
@@ -1680,9 +1679,7 @@ func _add_power_lock_overlay(overlay: Control, card: Card) -> void:
 		return
 	if _is_public_power(card) or card.is_temporarily_revealed():
 		return
-	var viewer := _get_viewer_player()
-	var culture_is_known := viewer != null and (card.get_controller() == viewer or _viewer_reveals_hidden_cards(viewer))
-	_add_power_lock_texture_overlay(overlay, card, culture_is_known)
+	_add_power_gate_overlay(overlay, card)
 	_add_power_cost_badge(overlay, card)
 
 func _make_breidablik_priest_badge(priest: Card) -> Control:
@@ -4330,29 +4327,64 @@ func _is_tiamat_power_creature_zone() -> bool:
 			return false
 	return true
 
-func _get_power_lock_texture(card: Card, culture_is_known: bool = true) -> Texture2D:
+
+
+func _get_power_gate_asset_dir(card: Card) -> String:
+	# Culture of origin is public information: both players see the correct
+	# cultural gate, even for face-down powers.
+	var culture := ""
 	if card != null:
-		if not culture_is_known:
-			return POWER_LOCK_TEXTURE
-		if card.culture.strip_edges() == "Ancient":
-			return ANCIENT_POWER_LOCK_TEXTURE
-		if str(card.culture).strip_edges() == "Norse":
-			return NORSE_POWER_LOCK_TEXTURE
-	return POWER_LOCK_TEXTURE
+		culture = str(card.culture).strip_edges()
+	var folder := "neutral"
+	match culture:
+		"Nahuatl":
+			folder = "nahuatl"
+		"Ancient":
+			# Ancient is the Mesopotamian culture: its gate is the Sumerian pack.
+			folder = "sumerian"
+		"Norse":
+			folder = "norse"
+		"Olympic":
+			folder = "olympic"
+		"Tian":
+			folder = "tian"
+		"Triskelion", "Celtic":
+			folder = "celtic"
+	return "res://images/ui/power_gates/" + folder
 
-func _add_power_lock_texture_overlay(overlay: Control, card: Card = null, culture_is_known: bool = true) -> void:
-	var power_lock_texture := _get_power_lock_texture(card, culture_is_known)
-	if overlay == null or power_lock_texture == null:
+func _is_own_locked_power(card: Card) -> bool:
+	var viewer := _get_viewer_player()
+	return card != null and viewer != null and card.get_controller() == viewer
+
+func _sync_locked_power_gate_hover() -> void:
+	if is_instance_valid(_locked_power_gate):
+		_locked_power_gate.set("hovered", _hovered)
+
+func _add_power_gate_overlay(overlay: Control, card: Card = null) -> void:
+	if overlay == null:
 		return
-
-	var lock_overlay := TextureRect.new()
-	lock_overlay.texture = power_lock_texture
-	lock_overlay.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	lock_overlay.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	lock_overlay.modulate = Color(1.0, 1.0, 1.0, 1.0)
-	lock_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	lock_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	overlay.add_child(lock_overlay)
+	# Children queued for deletion by a refresh are freed at end of frame, so the
+	# previous gate can be moved onto the rebuilt overlay and keep its state.
+	var gate: Control = _locked_power_gate
+	if gate == null or not is_instance_valid(gate) or gate.is_queued_for_deletion():
+		gate = PowerGateOverlayScript.new()
+		_locked_power_gate = gate
+		gate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	else:
+		var old_parent := gate.get_parent()
+		if old_parent != null:
+			old_parent.remove_child(gate)
+	gate.set("asset_dir", _get_power_gate_asset_dir(card))
+	if _is_own_locked_power(card):
+		# Own locked powers stay readable through the gate, and clearer on hover.
+		gate.set("base_alpha", 0.5)
+		gate.set("hover_alpha", 0.16)
+	else:
+		gate.set("base_alpha", 1.0)
+		gate.set("hover_alpha", 1.0)
+	gate.set("hovered", _hovered)
+	overlay.add_child(gate)
+	gate.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 func _can_select_tiamat_brood_slot_for_upkeep() -> bool:
 	if game_manager == null or owning_player == null or zone == null:
@@ -4382,10 +4414,8 @@ func _add_tiamat_brood_slot_art(overlay: Control) -> void:
 	overlay.add_child(brood_art)
 
 	if not _is_tiamat_power_creature_stack_revealed():
-		var viewer := _get_viewer_player()
 		var slot_card := zone.cards[0]
-		var culture_is_known := viewer != null and slot_card != null and (slot_card.get_controller() == viewer or _viewer_reveals_hidden_cards(viewer))
-		_add_power_lock_texture_overlay(overlay, slot_card, culture_is_known)
+		_add_power_gate_overlay(overlay, slot_card)
 
 func _on_tiamat_brood_card_clicked(slot_card: Card) -> void:
 	card_clicked.emit(slot_card)
@@ -5579,6 +5609,14 @@ func _refresh_display() -> void:
 	if not is_inside_tree() or is_queued_for_deletion():
 		return
 	var card: Card = _preview_card if _preview_card != null else (zone.cards[0] if zone.cards.size() > 0 else null)
+	# Power unlock detection lives in static state (PowerGateOverlay), because
+	# unlocking spends mana, which invalidates the board layout and rebuilds
+	# every zone UI before the next draw.
+	var power_unlock_elapsed := -1.0
+	if card != null and card.card_type == Card.CardType.POWER:
+		PowerGateOverlayScript.track_power_state(card)
+		if not card.is_face_down:
+			power_unlock_elapsed = PowerGateOverlayScript.get_unlock_elapsed(str(card.uid))
 	# Keep the fade through redraws, but never transfer it to another card or an empty slot.
 	if _incorporeal_fade_tween != null and (card == null or str(card.uid) != _incorporeal_fade_card_uid):
 		_clear_incorporeal_attack_fade()
@@ -5774,7 +5812,9 @@ func _refresh_display() -> void:
 					fd_overlay.add_child(mute_badge)
 			elif is_own_hidden_card and not use_prepared_magical_cover and active_god_preview == null:
 				var haze := ColorRect.new()
-				haze.color = Color(0.05, 0.05, 0.2, 0.38)
+				# Own locked powers read more clearly while hovered.
+				var haze_alpha := 0.10 if (_hovered and card.card_type == Card.CardType.POWER) else 0.38
+				haze.color = Color(0.05, 0.05, 0.2, haze_alpha)
 				haze.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 				haze.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				fd_overlay.add_child(haze)
@@ -6302,6 +6342,17 @@ func _refresh_display() -> void:
 			_add_guard_indicator(god_overlay)
 			_add_followers_attack_result_label(god_overlay)
 
+	# Opening sequence for a power that just unlocked. The zone UI can be
+	# rebuilt mid-sequence, so the overlay is recreated at the shared elapsed
+	# time rather than depending on a node surviving the rebuild.
+	if power_unlock_elapsed >= 0.0:
+		var gate := PowerGateOverlayScript.new() as Control
+		if gate != null:
+			gate.set("asset_dir", _get_power_gate_asset_dir(card))
+			gate.z_index = 3000
+			add_child(gate)
+			gate.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			gate.call("play_unlock", power_unlock_elapsed)
 	_add_move_indicator_overlay()
 	_apply_banishment_chains_overlay()
 	_apply_gleipnir_binding_overlay()
@@ -6595,6 +6646,7 @@ func _notification(what: int) -> void:
 			_hide_ability_popup()
 		NOTIFICATION_MOUSE_ENTER:
 			_hovered = true
+			_sync_locked_power_gate_hover()
 			set_process(true)
 			_active_affordance_hover_owner_id = get_instance_id()
 			var _c := _preview_card if _preview_card != null else (zone.cards[0] if zone != null and zone.cards.size() > 0 else null)
@@ -6622,6 +6674,7 @@ func _notification(what: int) -> void:
 				_schedule_hover_exit_refresh()
 				return
 			_hovered = false
+			_sync_locked_power_gate_hover()
 			_hide_stealth_summon_cost_overlay()
 			_badge_hovered = false
 			_set_locked_power_cursor_active(false)
@@ -6879,6 +6932,7 @@ func _process(_delta: float) -> void:
 		and not _is_mouse_in_affordance_hover_area() \
 		and not zone_rect.has_point(mouse_pos):
 		_hovered = false
+		_sync_locked_power_gate_hover()
 		_set_locked_power_cursor_active(false)
 		_notify_hover_card_options_changed(null)
 		z_index = _get_resting_z_index()

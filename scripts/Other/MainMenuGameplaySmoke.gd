@@ -37,6 +37,8 @@ func run(role: String, smoke_config: Dictionary) -> void:
 			await _run_card_test_gala_tura_smoke()
 		"card_test_saving_grace_baldr":
 			await _run_card_test_saving_grace_baldr_smoke()
+		"card_test_power_gate":
+			await _run_card_test_power_gate_smoke()
 
 func _run_card_network_smoke(role: String) -> void:
 	var is_host := role.ends_with("_host")
@@ -1764,6 +1766,150 @@ func _run_card_test_saving_grace_baldr_smoke() -> void:
 		return
 
 	_menu._finish_smoke_if_enabled("PASS:card_test_saving_grace_baldr")
+
+func _find_power_gate_overlay(root: Node) -> PowerGateOverlay:
+	if root == null or not is_instance_valid(root):
+		return null
+	for child in root.get_children():
+		if child is PowerGateOverlay:
+			return child as PowerGateOverlay
+		var found := _find_power_gate_overlay(child)
+		if found != null:
+			return found
+	return null
+
+func _run_card_test_power_gate_smoke() -> void:
+	var card_test = _menu._show_embedded_game("CardTest")
+	if card_test == null:
+		_menu._fail_smoke_if_enabled("card_test_missing")
+		return
+	_menu.show_game()
+	await card_test.start_game()
+	card_test.load_power_gate_test_scenario()
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	if not card_test.game_input.submit_action({type = "upkeep_choice", choice = "mana"}):
+		_menu._fail_smoke_if_enabled("card_test_power_gate_upkeep_choice_failed")
+		return
+	if not await _wait_for_card_test_turn2_smoke_condition(
+		func() -> bool:
+			return card_test.game_manager.current_player == card_test.player1 \
+				and card_test.game_manager.has_resolved_turn_upkeep(),
+		180
+	):
+		_menu._fail_smoke_if_enabled("card_test_power_gate_upkeep_timeout")
+		return
+	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
+		_menu._fail_smoke_if_enabled("card_test_power_gate_priority_timeout")
+		return
+
+	var power_zone: Zone = card_test.player1.power_zones[0]
+	var power := power_zone.cards[0] as PowerCard if power_zone.cards.size() > 0 else null
+	if power == null or not power.is_face_down:
+		_menu._fail_smoke_if_enabled("card_test_power_gate_locked_power_missing")
+		return
+
+	# Locked state: the gate must already be on the power, use the power's real
+	# culture (Ancient -> Sumerian pack) and stay see-through for its owner.
+	var locked_gate := _find_power_gate_overlay(_find_zone_ui_for_zone(card_test, power_zone))
+	if locked_gate == null:
+		_menu._fail_smoke_if_enabled("card_test_power_gate_locked_overlay_missing")
+		return
+	var locked_dir := str(locked_gate.get("asset_dir"))
+	if not locked_dir.ends_with("/sumerian"):
+		_menu._fail_smoke_if_enabled("card_test_power_gate_locked_culture_wrong dir=%s" % locked_dir)
+		return
+	var base_alpha := float(locked_gate.get("base_alpha"))
+	var hover_alpha := float(locked_gate.get("hover_alpha"))
+	if base_alpha >= 1.0 or hover_alpha >= base_alpha:
+		_menu._fail_smoke_if_enabled(
+			"card_test_power_gate_own_gate_not_see_through base=%.2f hover=%.2f" % [base_alpha, hover_alpha]
+		)
+		return
+
+	# Enemy gates are opaque and culture-correct (culture is not secret).
+	var enemy_folders := {0: "/tian", 1: "/nahuatl", 2: "/celtic"}
+	for slot in enemy_folders:
+		var enemy_zone: Zone = card_test.player2.power_zones[slot]
+		var enemy_gate := _find_power_gate_overlay(_find_zone_ui_for_zone(card_test, enemy_zone))
+		if enemy_gate == null:
+			_menu._fail_smoke_if_enabled("card_test_power_gate_enemy_overlay_missing slot=%d" % slot)
+			return
+		var enemy_dir := str(enemy_gate.get("asset_dir"))
+		if not enemy_dir.ends_with(str(enemy_folders[slot])):
+			_menu._fail_smoke_if_enabled(
+				"card_test_power_gate_enemy_culture_wrong slot=%d dir=%s" % [slot, enemy_dir]
+			)
+			return
+		if float(enemy_gate.get("base_alpha")) < 1.0:
+			_menu._fail_smoke_if_enabled("card_test_power_gate_enemy_gate_translucent slot=%d" % slot)
+			return
+
+	if not card_test.game_input.submit_action({type = "unlock_power", power_uid = power.uid}):
+		_menu._fail_smoke_if_enabled("card_test_power_gate_unlock_rejected")
+		return
+
+	# The unlock must spawn a playing gate on the zone. Unlocking spends mana,
+	# which rebuilds the board's zone UIs, so re-resolve the zone each poll.
+	var playing_gate := await _await_playing_power_gate(card_test, power_zone, 240)
+	if playing_gate == null:
+		_menu._fail_smoke_if_enabled("card_test_power_gate_animation_not_spawned")
+		return
+	await get_tree().process_frame
+	var first_time: float = playing_gate.get_play_time()
+	if playing_gate.size.x <= 1.0 or playing_gate.size.y <= 1.0 or not playing_gate.is_visible_in_tree():
+		_menu._fail_smoke_if_enabled("card_test_power_gate_animation_unsized")
+		return
+	if playing_gate.get_loaded_layer_count() <= 0:
+		_menu._fail_smoke_if_enabled("card_test_power_gate_layers_missing dir=%s" % locked_dir)
+		return
+	var loaded_layers: int = playing_gate.get_loaded_layer_count()
+
+	# A zone refresh mid-sequence must keep the opening alive.
+	var refreshed_ui := _find_zone_ui_for_zone(card_test, power_zone)
+	if refreshed_ui != null:
+		refreshed_ui._refresh_display()
+	await get_tree().create_timer(0.5).timeout
+	var later_gate := _find_playing_power_gate(_find_zone_ui_for_zone(card_test, power_zone))
+	if later_gate == null:
+		_menu._fail_smoke_if_enabled("card_test_power_gate_animation_killed_by_refresh")
+		return
+	var later_time: float = later_gate.get_play_time()
+	if later_time <= first_time:
+		_menu._fail_smoke_if_enabled(
+			"card_test_power_gate_animation_not_advancing start=%.2f later=%.2f" % [first_time, later_time]
+		)
+		return
+
+	_menu._finish_smoke_if_enabled(
+		"PASS:card_test_power_gate dir=%s layers=%d t=%.2f" % [
+			locked_dir.get_file(), loaded_layers, later_time,
+		]
+	)
+
+func _find_zone_ui_for_zone(card_test, target_zone: Zone) -> BoardZoneUI:
+	for zone_list in [card_test._board_zone_uis, card_test._enemy_zone_uis]:
+		for candidate in zone_list:
+			if is_instance_valid(candidate) and candidate.zone == target_zone:
+				return candidate as BoardZoneUI
+	return null
+
+func _find_playing_power_gate(zone_ui: BoardZoneUI) -> PowerGateOverlay:
+	if zone_ui == null or not is_instance_valid(zone_ui):
+		return null
+	for child in zone_ui.get_children():
+		if child is PowerGateOverlay and (child as PowerGateOverlay).is_playing():
+			return child as PowerGateOverlay
+	return null
+
+func _await_playing_power_gate(card_test, target_zone: Zone, max_frames: int) -> PowerGateOverlay:
+	for _frame in range(max_frames):
+		var found := _find_playing_power_gate(_find_zone_ui_for_zone(card_test, target_zone))
+		if found != null:
+			return found
+		await get_tree().process_frame
+	return null
 
 func _wait_for_card_test_turn2_smoke_condition(predicate: Callable, max_frames: int) -> bool:
 	for _frame in range(max_frames):

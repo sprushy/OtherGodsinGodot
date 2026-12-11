@@ -620,11 +620,7 @@ func _consume_pending_ui_sound_cues(extra_cues: Array[String] = []) -> Array[Str
 	return cues
 
 func _ui_sound_cues_for_move(move: Dictionary) -> Array[String]:
-	var cues: Array[String] = []
-	match str(move.get("type", "")):
-		"unlock_power":
-			cues.append("power_unlock")
-	return cues
+	return []
 
 func _serialize_pending_attack_preview() -> Dictionary:
 	if match_manager == null or match_manager.selected_attacker == null or match_manager.pending_attack_target == null:
