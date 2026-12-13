@@ -391,19 +391,25 @@ func is_warded_from_combat_destruction(victim: Card, killer: Card) -> bool:
 		and has_turn_destruction_ward(victim.get_controller()) \
 		and (killer == null or not killer.can_destroy_combat_protected_creatures(victim))
 
-func get_creature_ability_activation_block_reason(card: Card) -> String:
+func get_creature_ability_activation_block_source(card: Card) -> Card:
 	if card == null or card.card_type != Card.CardType.CREATURE:
-		return ""
+		return null
 	var controller := card.get_controller()
 	if controller == null:
-		return ""
+		return null
 	var opponent := get_opponent(controller)
 	if opponent == null:
-		return ""
+		return null
 	for field_card in get_field_cards(opponent):
 		if field_card is TheChainedGhostOfAthens and field_card.is_activation_lock_active():
-			return field_card.card_name + " prevents you from activating creature abilities."
-	return ""
+			return field_card
+	return null
+
+func get_creature_ability_activation_block_reason(card: Card) -> String:
+	var source := get_creature_ability_activation_block_source(card)
+	if source == null:
+		return ""
+	return source.card_name + " prevents you from activating creature abilities."
 
 func get_turn_destruction_ward_activation_block_reason(source_card: Card, chosen_target = null) -> String:
 	if source_card == null:

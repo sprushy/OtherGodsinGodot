@@ -7,7 +7,7 @@ const DEBUFF_EFFECT_TYPE := "snowball_debuff"
 
 func _init() -> void:
 	super._init()
-	card_name = "Snowball\u200b"
+	card_name = "Snowball"
 	culture = "Neutral"
 	card_types = ["Targeting"]
 	level = 1

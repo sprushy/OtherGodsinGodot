@@ -89,6 +89,19 @@ const KEYWORD_HINTS = {
 
 static var _fractional_terms_regex: RegEx
 static var _relationship_terms_regex: RegEx
+static var _labeled_mana_costs_regex: RegEx
+static var _mana_shorthand_regex: RegEx
+static var _pay_mana_phrases_regex: RegEx
+static var _pay_variable_mana_phrases_regex: RegEx
+static var _numeric_mana_phrases_regex: RegEx
+static var _sacrifice_shorthand_regex: RegEx
+
+# Memoized rules-text decoration. The decorated result is a pure function of
+# the input text (plus icon size), so a cached entry can never contain
+# anything a caller did not already pass in. The cache is bounded so dynamic
+# texts cannot grow it without limit; clearing just re-computes entries.
+const DECORATED_TEXT_CACHE_LIMIT := 2048
+static var _decorated_text_cache: Dictionary = {}
 
 static func _escape_hint_text(text: String) -> String:
 	return text.replace("\"", "&quot;")
@@ -105,6 +118,9 @@ static func mark_relationship_keywords(text: String) -> String:
 
 # Wraps bold keywords in [hint=...] BBCode so RichTextLabel shows tooltips.
 static func apply_keyword_hints(text: String) -> String:
+	var cache_key := "k\u001f%s" % text
+	if _decorated_text_cache.has(cache_key):
+		return _decorated_text_cache[cache_key]
 	var result := mark_relationship_keywords(text)
 	for keyword in KEYWORD_HINTS:
 		var hint_text := _escape_hint_text(KEYWORD_HINTS[keyword])
@@ -114,6 +130,7 @@ static func apply_keyword_hints(text: String) -> String:
 			var lowercase: String = keyword.to_lower()
 			result = result.replace("[b]" + lowercase + "[/b]",
 				"[hint=\"" + hint_text + "\"][b]" + lowercase + "[/b][/hint]")
+	_store_decorated_text(cache_key, result)
 	return result
 
 # True when this card's printed abilities carry an Impact-style trigger marker
@@ -142,29 +159,50 @@ static func apply_action_cost_symbols(text: String, card = null) -> String:
 	return "\n".join(decorated)
 
 static func apply_cost_symbols(text: String, icon_size: int = 14) -> String:
+	var cache_key := "c%d\u001f%s" % [icon_size, text]
+	if _decorated_text_cache.has(cache_key):
+		return _decorated_text_cache[cache_key]
 	var decorated := apply_mana_cost_symbols(text, icon_size)
-	var sacrifice_shorthand := RegEx.create_from_string("\\b([1-9][0-9]*)S\\b")
+	if _sacrifice_shorthand_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("\\b([1-9][0-9]*)S\\b") != OK:
+			_store_decorated_text(cache_key, decorated)
+			return decorated
+		_sacrifice_shorthand_regex = regex
 	var sacrifice_icon := "[img=%dx%d]%s[/img]" % [icon_size, icon_size, SACRIFICE_COST_ICON_PATH]
-	return sacrifice_shorthand.sub(decorated, "$1 " + sacrifice_icon, true)
+	decorated = _sacrifice_shorthand_regex.sub(decorated, "$1 " + sacrifice_icon, true)
+	_store_decorated_text(cache_key, decorated)
+	return decorated
 
 static func apply_mana_cost_symbols(text: String, icon_size: int = 14) -> String:
 	if text.strip_edges() == "":
 		return text
+	var cache_key := "m%d\u001f%s" % [icon_size, text]
+	if _decorated_text_cache.has(cache_key):
+		return _decorated_text_cache[cache_key]
 	var decorated := _replace_labeled_mana_costs(text, icon_size)
 	decorated = _replace_mana_shorthand_symbols(decorated, icon_size)
 	decorated = _replace_pay_mana_phrases(decorated, icon_size)
 	decorated = _replace_pay_variable_mana_phrases(decorated, icon_size)
 	decorated = _replace_numeric_mana_phrases(decorated, icon_size)
+	_store_decorated_text(cache_key, decorated)
 	return decorated
+
+static func _store_decorated_text(cache_key: String, decorated: String) -> void:
+	if _decorated_text_cache.size() >= DECORATED_TEXT_CACHE_LIMIT:
+		_decorated_text_cache.clear()
+	_decorated_text_cache[cache_key] = decorated
 
 static func get_mana_symbol_bbcode(size: int = 14) -> String:
 	return "[img=%dx%d]res://images/ui/ManaOrb.png[/img]" % [size, size]
 
 static func _replace_mana_shorthand_symbols(text: String, icon_size: int) -> String:
-	var regex := RegEx.new()
-	if regex.compile("(^|[^A-Za-z0-9])([0-9]+)M\\b") != OK:
-		return text
-	var matches := regex.search_all(text)
+	if _mana_shorthand_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("(^|[^A-Za-z0-9])([0-9]+)M\\b") != OK:
+			return text
+		_mana_shorthand_regex = regex
+	var matches := _mana_shorthand_regex.search_all(text)
 	if matches.is_empty():
 		return text
 	var result := ""
@@ -181,10 +219,12 @@ static func _replace_mana_shorthand_symbols(text: String, icon_size: int) -> Str
 	return result
 
 static func _replace_pay_mana_phrases(text: String, icon_size: int) -> String:
-	var regex := RegEx.new()
-	if regex.compile("(?i)(\\bpay\\s+)([0-9]+|X)(\\s+(?:additional\\s+|graveyard\\s+)?)(mana\\b)") != OK:
-		return text
-	var matches := regex.search_all(text)
+	if _pay_mana_phrases_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("(?i)(\\bpay\\s+)([0-9]+|X)(\\s+(?:additional\\s+|graveyard\\s+)?)(mana\\b)") != OK:
+			return text
+		_pay_mana_phrases_regex = regex
+	var matches := _pay_mana_phrases_regex.search_all(text)
 	if matches.is_empty():
 		return text
 	var result := ""
@@ -200,10 +240,12 @@ static func _replace_pay_mana_phrases(text: String, icon_size: int) -> String:
 	return result
 
 static func _replace_pay_variable_mana_phrases(text: String, icon_size: int) -> String:
-	var regex := RegEx.new()
-	if regex.compile("(?i)(\\bpay\\s+)(mana\\b)") != OK:
-		return text
-	var matches := regex.search_all(text)
+	if _pay_variable_mana_phrases_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("(?i)(\\bpay\\s+)(mana\\b)") != OK:
+			return text
+		_pay_variable_mana_phrases_regex = regex
+	var matches := _pay_variable_mana_phrases_regex.search_all(text)
 	if matches.is_empty():
 		return text
 	var result := ""
@@ -216,10 +258,12 @@ static func _replace_pay_variable_mana_phrases(text: String, icon_size: int) -> 
 	return result
 
 static func _replace_labeled_mana_costs(text: String, icon_size: int) -> String:
-	var regex := RegEx.new()
-	if regex.compile("(?i)(\\b(?:mana|activation cost|unlock cost):\\s*)([0-9]+)(?:M\\b|\\b)") != OK:
-		return text
-	var matches := regex.search_all(text)
+	if _labeled_mana_costs_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("(?i)(\\b(?:mana|activation cost|unlock cost):\\s*)([0-9]+)(?:M\\b|\\b)") != OK:
+			return text
+		_labeled_mana_costs_regex = regex
+	var matches := _labeled_mana_costs_regex.search_all(text)
 	if matches.is_empty():
 		return text
 	var result := ""
@@ -236,10 +280,12 @@ static func _replace_labeled_mana_costs(text: String, icon_size: int) -> String:
 	return result
 
 static func _replace_numeric_mana_phrases(text: String, icon_size: int) -> String:
-	var regex := RegEx.new()
-	if regex.compile("(?i)(\\b[0-9]+|\\bX)(\\s+(?:additional\\s+|graveyard\\s+)?)(mana\\b)") != OK:
-		return text
-	var matches := regex.search_all(text)
+	if _numeric_mana_phrases_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("(?i)(\\b[0-9]+|\\bX)(\\s+(?:additional\\s+|graveyard\\s+)?)(mana\\b)") != OK:
+			return text
+		_numeric_mana_phrases_regex = regex
+	var matches := _numeric_mana_phrases_regex.search_all(text)
 	if matches.is_empty():
 		return text
 	var result := ""

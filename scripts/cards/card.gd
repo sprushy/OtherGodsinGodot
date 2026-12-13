@@ -47,6 +47,8 @@ signal visual_state_changed()
 
 var _art_path: String = ""
 var _exhausted_art_path: String = ""
+# Compiled once: BBCode stripping runs for every ability-text scan.
+static var _bbcode_color_tag_regex: RegEx
 
 func should_show_flavor_text_in_hover() -> bool:
 	return flavor_text != "" and ability_text == ""
@@ -134,9 +136,12 @@ func _strip_ability_bbcode(text: String) -> String:
 	var stripped := text
 	for tag in ["[b]", "[/b]", "[i]", "[/i]", "[u]", "[/u]", "[s]", "[/s]"]:
 		stripped = stripped.replace(tag, "")
-	var regex := RegEx.new()
-	if regex.compile("\\[(?:/?color(?:=[^\\]]+)?)\\]") == OK:
-		stripped = regex.sub(stripped, "", true)
+	if _bbcode_color_tag_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("\\[(?:/?color(?:=[^\\]]+)?)\\]") != OK:
+			return stripped
+		_bbcode_color_tag_regex = regex
+	stripped = _bbcode_color_tag_regex.sub(stripped, "", true)
 	return stripped
 
 const CARD_NAME_MOJIBAKE_FIXES := {

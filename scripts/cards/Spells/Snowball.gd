@@ -7,7 +7,7 @@ const DEBUFF_EFFECT_TYPE := "snowball_debuff"
 
 func _init() -> void:
 	super._init()
-	card_name = "Snowball"
+	card_name = "Celestial Snowball"
 	culture = "Neutral"
 	card_types = ["Targeting"]
 	level = 1
@@ -30,7 +30,7 @@ func resolve_from_command(game_manager: GameManager, command: Dictionary) -> voi
 func _resolve_hit(game_manager: GameManager, creature: Card, launch_from_hand: bool) -> void:
 	if not is_valid_target(game_manager, creature):
 		if game_manager != null:
-			game_manager.note_player_feedback("Snowball fizzles: choose a creature on the field.")
+			game_manager.note_player_feedback("Celestial Snowball fizzles: choose a creature on the field.")
 		return
 	creature.add_buff(
 		card_name,
@@ -45,7 +45,7 @@ func _resolve_hit(game_manager: GameManager, creature: Card, launch_from_hand: b
 	game_manager.request_card_effect("snowball_from_hand" if launch_from_hand else "snowball", creature, self)
 	var target_name := creature.get_target_log_display_name(game_manager.get_feedback_viewer())
 	game_manager.note_player_feedback(
-		"Snowball reduced %s's Str by %d until end of turn." % [target_name, STRENGTH_REDUCTION]
+		"Celestial Snowball reduced %s's Str by %d until end of turn." % [target_name, STRENGTH_REDUCTION]
 	)
 
 func can_be_played(game_manager: GameManager, player: Player) -> bool:
@@ -58,7 +58,7 @@ func get_play_failure_reason(game_manager: GameManager, player: Player) -> Strin
 	if not base_reason.is_empty():
 		return base_reason
 	if get_valid_targets(game_manager).is_empty():
-		return "Snowball has no valid targets."
+		return "Celestial Snowball has no valid targets."
 	return ""
 
 func get_valid_targets(game_manager: GameManager) -> Array[Card]:

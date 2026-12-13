@@ -28,7 +28,7 @@ func _get_gravesite_texture() -> Texture2D:
 	# Story's snow terrain is independent of the saved board style.
 	return SnowGravesiteTexture
 
-func _get_mana_well_board_style() -> String:
+func _get_turn_start_prop_board_style() -> String:
 	return BOARD_STYLE_SNOW
 
 func _ready() -> void:

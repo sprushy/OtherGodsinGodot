@@ -489,7 +489,7 @@ func _build_support_packages() -> void:
 	_add_support_package("Huginn", 1, _card_type_matcher([Card.CardType.HEX]))
 	_add_support_package("Muninn", 1, _card_type_matcher([Card.CardType.CHARM]))
 	_add_support_package("Wild Magic", 1, _card_type_matcher([Card.CardType.SPELL, Card.CardType.HEX, Card.CardType.CHARM]))
-	_add_support_package("Celestial Mischief", 3, _named_matcher(["Snowball"]))
+	_add_support_package("Celestial Mischief", 3, _named_matcher(["Celestial Snowball"]))
 
 func _add_support_package(card_name: String, required: int, matcher: Callable) -> void:
 	var card: Card = _cards_by_name.get(card_name, null) as Card
@@ -1430,7 +1430,7 @@ func _vision_of_tartarus_has_void_sources(cards: Dictionary) -> bool:
 # Celestial Mischief needs Snowballs in the deck to fetch, so only add it once
 # the deck has at least three.
 func _celestial_mischief_has_snowballs(cards: Dictionary) -> bool:
-	return _count_named(cards, ["Snowball"]) >= 3
+	return _count_named(cards, ["Celestial Snowball"]) >= 3
 
 # Mirrors SixthSageAnEnlilda's Ancient Dwelling target rule for deck templates.
 func _count_ancient_dwelling_targets(cards: Dictionary) -> int:

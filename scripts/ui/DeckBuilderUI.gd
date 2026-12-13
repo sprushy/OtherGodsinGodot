@@ -3297,12 +3297,12 @@ func _add_random_regular_cards(rng: RandomNumberGenerator, count: int, legendary
 		_deck[chosen.card_name] = int(_deck.get(chosen.card_name, 0)) + copies_to_add
 		added += copies_to_add
 		if chosen.card_name == "Celestial Mischief":
-			var snowball_template := _find_template("Snowball")
+			var snowball_template := _find_template("Celestial Snowball")
 			if snowball_template != null:
-				var current_snowballs := int(_deck.get("Snowball", 0)) + int(_reinforcements.get("Snowball", 0))
+				var current_snowballs := int(_deck.get("Celestial Snowball", 0)) + int(_reinforcements.get("Celestial Snowball", 0))
 				var snowballs_to_add := mini(3 - current_snowballs, 40 - added)
 				if snowballs_to_add > 0:
-					_deck["Snowball"] = int(_deck.get("Snowball", 0)) + snowballs_to_add
+					_deck["Celestial Snowball"] = int(_deck.get("Celestial Snowball", 0)) + snowballs_to_add
 					added += snowballs_to_add
 	return added
 
@@ -3322,9 +3322,9 @@ func _add_preferred_autofill_regular_cards(rng: RandomNumberGenerator, count: in
 		_deck[chosen.card_name] = int(_deck.get(chosen.card_name, 0)) + copies_to_add
 		added += copies_to_add
 		if chosen.card_name == "Celestial Mischief":
-			var snowballs_to_add := maxi(0, 3 - int(_deck.get("Snowball", 0)))
+			var snowballs_to_add := maxi(0, 3 - int(_deck.get("Celestial Snowball", 0)))
 			if snowballs_to_add > 0:
-				_deck["Snowball"] = int(_deck.get("Snowball", 0)) + snowballs_to_add
+				_deck["Celestial Snowball"] = int(_deck.get("Celestial Snowball", 0)) + snowballs_to_add
 				added += snowballs_to_add
 	return added
 

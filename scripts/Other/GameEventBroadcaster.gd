@@ -112,13 +112,17 @@ func _on_move_validated(move: Dictionary) -> void:
 	if game_manager != null and game_manager.is_game_over:
 		return
 	if bool(move.get("_suppress_full_state_broadcast", false)):
-		_log_broadcast_state("move_validated:suppressed type=%s" % str(move.get("type", "")))
+		if DEBUG_BROADCAST_LOGS:
+			_log_broadcast_state("move_validated:suppressed type=%s" % str(move.get("type", "")))
 		return
 	var move_type := str(move.get("type", ""))
-	_log_broadcast_state("move_validated:start type=%s keys=%s" % [
-		move_type,
-		str(move.keys()),
-	])
+	if DEBUG_BROADCAST_LOGS:
+		# The label is built here, before _log_broadcast_state's own flag
+		# check, so gate the call site to skip the formatting entirely.
+		_log_broadcast_state("move_validated:start type=%s keys=%s" % [
+			move_type,
+			str(move.keys()),
+		])
 	if move_type == "end_turn":
 		network_manager.broadcast_event_to_all("turn_bell_rung", {
 			"player_index": game_manager.players.find(game_manager.current_player),
@@ -163,20 +167,24 @@ func _on_action_resolved(action: CardAction) -> void:
 	if action != null \
 			and action.type == CardAction.Type.EVENT \
 			and action.event_name == "end_turn":
-		_log_broadcast_state("action_resolved:skip_end_turn action=%s" % _action_debug_summary(action))
+		if DEBUG_BROADCAST_LOGS:
+			_log_broadcast_state("action_resolved:skip_end_turn action=%s" % _action_debug_summary(action))
 		return
 	if action != null and bool(action.event_data.get("defer_resolved_state_broadcast_until_settled", false)):
-		_log_broadcast_state("action_resolved:defer_until_settled action=%s" % _action_debug_summary(action))
+		if DEBUG_BROADCAST_LOGS:
+			_log_broadcast_state("action_resolved:defer_until_settled action=%s" % _action_debug_summary(action))
 		call_deferred("_broadcast_settled_resolved_action_state", action)
 		return
-	_log_broadcast_state("action_resolved:broadcast_now action=%s" % _action_debug_summary(action))
+	if DEBUG_BROADCAST_LOGS:
+		_log_broadcast_state("action_resolved:broadcast_now action=%s" % _action_debug_summary(action))
 	_broadcast_full_state_for_action(action)
 	# Deferred prompt completion removes the answered prompt after action_resolved
 	# fires. Re-send only prompts that remain once command processing has settled.
 	call_deferred("_rebroadcast_pending_state_refresh_interactions")
 
 func _broadcast_settled_resolved_action_state(action: CardAction) -> void:
-	_log_broadcast_state("action_resolved:settled_broadcast action=%s" % _action_debug_summary(action))
+	if DEBUG_BROADCAST_LOGS:
+		_log_broadcast_state("action_resolved:settled_broadcast action=%s" % _action_debug_summary(action))
 	_broadcast_full_state_for_action(action)
 	call_deferred("_rebroadcast_pending_state_refresh_interactions")
 

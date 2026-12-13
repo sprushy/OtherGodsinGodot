@@ -78,7 +78,7 @@ heuristics, not a search over future game states.
 | Effect family | Cards with additional decision logic |
 | --- | --- |
 | Targeted removal | Divine Lightning, Bit Meseri, Runic Spellbreaker |
-| Combat modifiers | Snowball, Sap Strength, Vision of Tartarus, Fifa the Magical Arrow, Berserker Mead |
+| Combat modifiers | Celestial Snowball, Sap Strength, Vision of Tartarus, Fifa the Magical Arrow, Berserker Mead |
 | Persistent bindings | Dromi, Gleipnir, plus the existing Wheel of Fire strategy |
 | Automatic responses | Banishment, Spell Demolition, Sap, Sep Lemutti, Smite, Void Shield, Gungnir |
 | Mass effects | Earthquake, Fires of Judgment, Famine, Occult Singularity, Fall of the Mighty, Bane of the Svartalfar, The Inferno, The Deluge |

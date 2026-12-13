@@ -23,6 +23,13 @@ const _MANA_ORB_TEXTURE := preload("res://images/ui/ManaOrb.png")
 const _MINOR_ACTION_ICON_TEXTURE := preload("res://images/ui/MinorActionSymbol.png")
 const _MAJOR_ACTION_ICON_TEXTURE := preload("res://images/ui/MajorActionSymbol.png")
 const _HIDDEN_COST_ICON_SIZE := 16.0
+# Compiled once: keyword extraction runs for every rendered card detail.
+static var _keyword_tag_regex: RegEx
+
+static func _get_keyword_tag_regex() -> RegEx:
+	if _keyword_tag_regex == null:
+		_keyword_tag_regex = RegEx.create_from_string("\\[b\\](.*?)\\[/b\\]")
+	return _keyword_tag_regex
 
 static func build_visual_hover_body(card: Card, viewer: Player, config: Dictionary = {}) -> Control:
 	var content_width := float(config.get("content_width", 300.0))
@@ -814,8 +821,9 @@ static func extract_card_keywords(card: Card) -> Array[String]:
 		seen["Petrify"] = true
 	if card.ability_text.is_empty():
 		return found
-	var regex := RegEx.new()
-	regex.compile("\\[b\\](.*?)\\[/b\\]")
+	var regex := _get_keyword_tag_regex()
+	if regex == null:
+		return found
 	for match in regex.search_all(BaseCard.mark_relationship_keywords(card.ability_text)):
 		var keyword := match.get_string(1)
 		if keyword in ["allied", "friendly"]:

@@ -13,8 +13,10 @@ const PAINTED_PAPER_LAYERS := [
 const KEYHOLE_GLOW := preload("res://images/ui/deck/keyhole_glow.png")
 const PAINTED_STACK_MAX_BANDS := 9
 const KEYHOLE_GLOW_STRENGTH := 0.65
-const CARD_PROTECTOR := preload("res://images/ui/zones/snow_gargoyle_card_protector_cw45.png")
-const OPPONENT_CARD_PROTECTOR := preload("res://images/ui/zones/snow_gargoyle_card_protector_opponent_v7.png")
+const CARD_PROTECTOR := preload("res://images/ui/zones/gargoyle_card_protector_cw45.png")
+const OPPONENT_CARD_PROTECTOR := preload("res://images/ui/zones/gargoyle_card_protector_opponent.png")
+const SNOW_CARD_PROTECTOR := preload("res://images/ui/zones/snow_gargoyle_card_protector_cw45.png")
+const SNOW_OPPONENT_CARD_PROTECTOR := preload("res://images/ui/zones/snow_gargoyle_card_protector_opponent_v7.png")
 const UITextureCacheScript = preload("res://scripts/ui/UITextureCache.gd")
 const OPPONENT_PROTECTOR_SCALE := 0.94
 const CARD_PROTECTOR_SCALE := 1.25
@@ -40,6 +42,7 @@ var _top_card_art: Texture2D
 var _top_card_hidden: bool = false
 var _hover_amount: float = 0.0
 var _card_protector_enabled: bool = false
+var _snow_card_protector: bool = false
 var _draw_available: bool = false
 var _opponent_view: bool = false
 var _opponent_draw_available: bool = false
@@ -126,6 +129,12 @@ func show_deck_count_temporarily() -> void:
 func set_card_protector_enabled(enabled: bool) -> void:
 	_card_protector_enabled = enabled
 	_protector_side_amount = 1.0 if enabled and not disabled else 0.0
+	queue_redraw()
+
+func set_snow_card_protector(snowy: bool) -> void:
+	if _snow_card_protector == snowy:
+		return
+	_snow_card_protector = snowy
 	queue_redraw()
 
 func set_draw_available(available: bool) -> void:
@@ -271,6 +280,8 @@ func _draw_draw_caption(deck_center: Vector2, baseline: float) -> void:
 
 func _draw_card_protector(deck_center: Vector2) -> void:
 	var protector_texture := OPPONENT_CARD_PROTECTOR if _opponent_view else CARD_PROTECTOR
+	if _snow_card_protector:
+		protector_texture = SNOW_OPPONENT_CARD_PROTECTOR if _opponent_view else SNOW_CARD_PROTECTOR
 	var travel := smoothstep(0.0, 1.0, _protector_side_amount)
 	var protector_scale := CARD_PROTECTOR_SCALE * (OPPONENT_PROTECTOR_SCALE if _opponent_view else 1.0)
 	var statue_height := lerpf(82.0, 62.0, travel) * protector_scale

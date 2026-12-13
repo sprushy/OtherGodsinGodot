@@ -13,14 +13,14 @@ func _init() -> void:
 	speed = 1
 	artist = "User provided"
 	art_path = ART_PATH
-	ability_text = "Add all Snowballs from your deck to your hand."
+	ability_text = "Add all Celestial Snowballs from your deck to your hand."
 
 func resolve(game_manager: GameManager, _target = null) -> void:
 	if game_manager == null or card_owner == null:
 		return
 	var snowballs: Array[Card] = []
 	for card in card_owner.deck_zone.cards.duplicate():
-		if card != null and card.card_name == "Snowball" and card.current_zone == card_owner.deck_zone:
+		if card is Snowball and card.current_zone == card_owner.deck_zone:
 			snowballs.append(card)
 	var moved := 0
 	for snowball in snowballs:
@@ -29,6 +29,6 @@ func resolve(game_manager: GameManager, _target = null) -> void:
 		card_owner.move_card(snowball, card_owner.hand_zone)
 		moved += 1
 	if moved == 0:
-		game_manager.note_player_feedback("Celestial Mischief found no Snowballs in your deck.")
+		game_manager.note_player_feedback("Celestial Mischief found no Celestial Snowballs in your deck.")
 	else:
-		game_manager.note_player_feedback("Celestial Mischief added %d Snowball(s) to your hand." % moved)
+		game_manager.note_player_feedback("Celestial Mischief added %d Celestial Snowball(s) to your hand." % moved)

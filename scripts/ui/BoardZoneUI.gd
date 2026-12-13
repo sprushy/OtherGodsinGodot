@@ -714,6 +714,9 @@ static var _board_zone_slab_textures: Array[Texture2D] = []
 static var _snow_board_zone_slab_textures: Array[Texture2D] = []
 static var _board_zone_slot_texture_indices: Array[int] = []
 static var _last_loaded_board_style: String = ""
+# Compiled once: both ability-cost parses run per rendered card.
+static var _power_activation_cost_regex: RegEx
+static var _creature_badge_mana_cost_regex: RegEx
 
 static func get_base_zone_extent() -> float:
 	return BASE_ZONE_EXTENT
@@ -1595,10 +1598,12 @@ func _get_power_activation_mana_cost(power_card: PowerCard) -> int:
 	if power_card.ability_text.find("[b]Activate[/b]") == -1:
 		return 0
 
-	var regex := RegEx.new()
-	if regex.compile("(?i)pay\\s+(\\d+)\\s+mana") != OK:
-		return 0
-	var result := regex.search(power_card.get_display_ability_text(game_manager))
+	if _power_activation_cost_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("(?i)pay\\s+(\\d+)\\s+mana") != OK:
+			return 0
+		_power_activation_cost_regex = regex
+	var result := _power_activation_cost_regex.search(power_card.get_display_ability_text(game_manager))
 	if result == null:
 		return 0
 	var parsed_cost := int(result.get_string(1))
@@ -2286,10 +2291,12 @@ func _get_creature_ability_badge_mana_cost(card: Card) -> int:
 	var ability_text := str(card.ability_text)
 	if ability_text == "":
 		return 0
-	var regex := RegEx.new()
-	if regex.compile("(?i)(?:cost\\s*(\\d+)|(\\d+)\\s+mana|pay\\s+(\\d+)\\s+mana)") != OK:
-		return 0
-	var result := regex.search(ability_text)
+	if _creature_badge_mana_cost_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("(?i)(?:cost\\s*(\\d+)|(\\d+)\\s+mana|pay\\s+(\\d+)\\s+mana)") != OK:
+			return 0
+		_creature_badge_mana_cost_regex = regex
+	var result := _creature_badge_mana_cost_regex.search(ability_text)
 	if result == null:
 		return 0
 	for group_index in [1, 2, 3]:
@@ -5290,9 +5297,9 @@ func play_incorporeal_attack_fade(card: Card) -> void:
 		_incorporeal_fade_tween.kill()
 	_incorporeal_fade_card_uid = str(card.uid)
 	_incorporeal_fade_tween = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	_incorporeal_fade_tween.tween_property(self, "modulate:a", 0.0, 0.22)
-	_incorporeal_fade_tween.tween_interval(0.1)
-	_incorporeal_fade_tween.tween_property(self, "modulate:a", _incorporeal_fade_base_alpha, 0.35)
+	_incorporeal_fade_tween.tween_property(self, "modulate:a", 0.0, 0.25)
+	_incorporeal_fade_tween.tween_interval(0.25)
+	_incorporeal_fade_tween.tween_property(self, "modulate:a", _incorporeal_fade_base_alpha, 0.50)
 	_incorporeal_fade_tween.tween_callback(_clear_incorporeal_attack_fade)
 
 func _clear_incorporeal_attack_fade() -> void:

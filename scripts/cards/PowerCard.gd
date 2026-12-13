@@ -20,6 +20,8 @@ var is_publicly_revealed: bool = false:
 		return _is_publicly_revealed
 var _pending_activation_discards: Array[Card] = []
 var has_activated_ability: bool = false
+# Compiled once: unlock-cost text rewriting runs for every rendered power.
+static var _unlock_cost_regex: RegEx
 
 func _init() -> void:
 	super._init()
@@ -246,11 +248,13 @@ func _replace_display_ability_cost_text(
 	return updated_text
 
 func _replace_display_unlock_cost_text(text: String, replacement_amount: String) -> String:
-	var regex := RegEx.new()
-	if regex.compile("(\\[b\\]Unlock\\[/b\\]\\s*\\()\\d+(\\))") != OK:
-		return text
+	if _unlock_cost_regex == null:
+		var regex := RegEx.new()
+		if regex.compile("(\\[b\\]Unlock\\[/b\\]\\s*\\()\\d+(\\))") != OK:
+			return text
+		_unlock_cost_regex = regex
 	var updated_text := text
-	var matches := regex.search_all(text)
+	var matches := _unlock_cost_regex.search_all(text)
 	for match_index in range(matches.size() - 1, -1, -1):
 		var match_result: RegExMatch = matches[match_index]
 		var replacement := match_result.get_string(1) + replacement_amount + match_result.get_string(2)

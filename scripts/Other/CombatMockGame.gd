@@ -67,6 +67,7 @@ const CardDrawAnimationScript = preload("res://scripts/ui/CardDrawAnimation.gd")
 const CardShelveAnimationScript = preload("res://scripts/ui/CardShelveAnimation.gd")
 const CardGraveAnimationScript = preload("res://scripts/ui/CardGraveAnimation.gd")
 const CardVoidEffectScript = preload("res://scripts/ui/CardVoidEffect.gd")
+const NeutralLockFlashOverlayScript = preload("res://scripts/ui/NeutralLockFlashOverlay.gd")
 const SPELL_DEMOLITION_OVERLAY_TEXTURE = preload("res://images/ui/spell_demolition_overlay.png")
 const MeteorStormEffectScript = preload("res://scripts/ui/MeteorStormEffect.gd")
 const DivineLightningEffectScript = preload("res://scripts/ui/DivineLightningEffect.gd")
@@ -362,6 +363,7 @@ var _last_submitted_attack_attacker_uid: String = ""
 var _last_submitted_attack_target_uid: String = ""
 var _incorporeal_rejection_handled: bool = false
 var _fan_container: Control = null
+var _activation_lock_flash: Control = null
 var _follower_casualty_overlay: Control = null
 var _follower_count_hover: FollowerCountBadgeScript = null
 var _follower_casualty_sprites: Array = []
@@ -7476,10 +7478,14 @@ func _add_deck_rank_badge_name(node_name: String) -> Label:
 	return label
 
 func _sync_turn_start_props() -> void:
+	var board_style := _get_turn_start_prop_board_style()
 	if mana_button != null:
-		mana_button.set_board_style(_get_mana_well_board_style())
+		mana_button.set_board_style(board_style)
 	if _opponent_draw_deck == null:
 		return
+	var snowy := board_style == BOARD_STYLE_SNOW
+	draw_button.set_snow_card_protector(snowy)
+	_opponent_draw_deck.set_snow_card_protector(snowy)
 	var props_ready := _turn_start_props_are_ready()
 	draw_button.visible = props_ready
 	mana_button.visible = props_ready
@@ -7589,7 +7595,7 @@ func _sync_upkeep_choice_hint(available: bool) -> void:
 		_upkeep_hint_tween.tween_property(prop, "choice_highlight_amount", 0.9, 0.9).set_delay(0.35)
 	_upkeep_hint_tween.chain().tween_interval(1.45)
 
-func _get_mana_well_board_style() -> String:
+func _get_turn_start_prop_board_style() -> String:
 	return _board_style
 
 func _get_turn_start_prop_scale() -> float:
@@ -10459,6 +10465,11 @@ func _append_follower_control_avoid_rect(rects: Array[Rect2], control: Control) 
 	var local_position: Vector2 = get_global_transform().affine_inverse() * global_rect.position
 	rects.append(Rect2(local_position, global_rect.size).grow(FOLLOWER_CASUALTY_CONTROL_AVOID_PADDING))
 
+# Resolved once: this control lives outside the board subtree, and re-finding
+# it recursively from the scene root ran every frame during follower-casualty
+# animations (O(scene size) per frame).
+var _cached_audio_mute_buttons: Control = null
+
 func _get_follower_control_avoid_rects() -> Array[Rect2]:
 	var rects: Array[Rect2] = []
 	_append_follower_control_avoid_rect(rects, _action_log_button)
@@ -10469,7 +10480,11 @@ func _get_follower_control_avoid_rects() -> Array[Rect2]:
 	_append_follower_control_avoid_rect(rects, _priority_controls_panel)
 	var tree := get_tree()
 	if tree != null and tree.root != null:
-		_append_follower_control_avoid_rect(rects, tree.root.find_child("AudioMuteButtons", true, false) as Control)
+		if _cached_audio_mute_buttons == null \
+				or not is_instance_valid(_cached_audio_mute_buttons) \
+				or not _cached_audio_mute_buttons.is_inside_tree():
+			_cached_audio_mute_buttons = tree.root.find_child("AudioMuteButtons", true, false) as Control
+		_append_follower_control_avoid_rect(rects, _cached_audio_mute_buttons)
 	return rects
 
 func _avoid_follower_control_rects(point: Vector2, bounds: Rect2, side: float, avoid_rects: Array[Rect2]) -> Vector2:
@@ -12736,20 +12751,6 @@ func _update_hand_context_menu_dismissal() -> void:
 	# Tap menus stay open until an option or an outside tap is selected.
 	if not _uses_small_screen_play_controls() and not _is_hand_context_menu_keepalive_point(get_global_mouse_position()):
 		_close_context_menu()
-
-func _extract_card_keywords(card: Card) -> Array[String]:
-	var found: Array[String] = []
-	if card.ability_text == "":
-		return found
-	var regex := RegEx.new()
-	regex.compile("\\[b\\](.*?)\\[/b\\]")
-	for m in regex.search_all(card.ability_text):
-		var kw := m.get_string(1)
-		if kw in BaseCard.KEYWORD_HINTS and kw not in found:
-			found.append(kw)
-	if "Fractions" not in found and BaseCard.ability_text_uses_fractions(card.ability_text):
-		found.append("Fractions")
-	return found
 
 func _build_hand_info_sections(card: Card) -> Array[Dictionary]:
 	var sections: Array[Dictionary] = []
@@ -16214,9 +16215,37 @@ func _show_creature_ability_activation_block_reason(card: Card) -> bool:
 	var reason := game_manager.get_creature_ability_activation_block_reason(card)
 	if reason.is_empty():
 		return false
+	_play_clanking_chains_lock_flash(card)
 	_set_action_label_text(reason)
 	update_ui()
 	return true
+
+func _play_clanking_chains_lock_flash(blocked_card: Card) -> void:
+	if _game_finished or game_manager == null or blocked_card == null:
+		return
+	var blocking_card := game_manager.get_creature_ability_activation_block_source(blocked_card)
+	if blocking_card == null:
+		return
+	var entries: Array = []
+	for entry in [blocking_card, blocked_card]:
+		var target := entry as Card
+		if target == null or target.current_zone == null:
+			continue
+		var anchor := _get_card_void_source(target, target.current_zone)
+		if anchor.is_empty():
+			continue
+		entries.append(anchor)
+	if entries.is_empty():
+		return
+	if _activation_lock_flash != null and is_instance_valid(_activation_lock_flash):
+		_activation_lock_flash.queue_free()
+	var flash := NeutralLockFlashOverlayScript.new()
+	flash.name = "ActivationLockFlash"
+	add_child(flash)
+	flash.z_as_relative = false
+	flash.z_index = HAND_OVERLAY_Z_INDEX + 30
+	flash.play(entries)
+	_activation_lock_flash = flash
 
 func _get_activation_unavailable_text(card: Card, fallback: String) -> String:
 	if card != null and card.is_activation_locked(game_manager):

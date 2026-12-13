@@ -74,7 +74,7 @@ const CARD_HATE_TAGS := {
 	"The Inferno": [Tag.CREATURE],
 	"Sap": [Tag.CREATURE],
 	"Void Shield": [Tag.CREATURE],
-	"Snowball": [Tag.CREATURE],
+	"Celestial Snowball": [Tag.CREATURE],
 	"Fairy Blast": [Tag.CREATURE],
 	"Sap Strength": [Tag.CREATURE],
 	"Shroud of the Ancients": [Tag.CREATURE],

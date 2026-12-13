@@ -3168,6 +3168,13 @@ func mark_priority_window_offered(action: CardAction, player: Player) -> void:
 func player_requires_priority_window(action: CardAction, player: Player) -> bool:
 	if action == null or player == null or game_manager == null:
 		return false
+	# The ending player should not be forced into an end-turn priority window
+	# (full control or end stops). The opponent still gets the forced window,
+	# and the ending player can still respond if they have legal responses.
+	if action.type == CardAction.Type.EVENT \
+			and action.event_name == "end_turn" \
+			and player == action.source_player:
+		return false
 	if bool(action.event_data.get("force_priority_window", false)) \
 			and not bool(action.event_data.get("priority_window_offered", false)):
 		return true
@@ -8249,6 +8256,7 @@ func _continue_pending_end_turn() -> bool:
 			return true
 	if _offer_habrok_breakout(end_turn_player) or _check_for_next_resurrection():
 		return true
+	var end_turn_opponent := game_manager.get_opponent(end_turn_player)
 	_pending_end_turn_player = null
 	_queue_authoritative_priority_event(
 		"end_turn",
@@ -8256,7 +8264,7 @@ func _continue_pending_end_turn() -> bool:
 			game_manager.end_turn()
 			if not game_manager.is_game_over and game_manager.has_resolved_turn_upkeep():
 				_begin_or_continue_authoritative_turn_start_sequence(),
-		end_turn_player,
+		end_turn_opponent,
 		end_turn_player,
 		"End-turn window closed."
 	)
