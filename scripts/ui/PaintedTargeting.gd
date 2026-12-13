@@ -72,7 +72,7 @@ static func draw_arrow(layer: CanvasItem, start: Vector2, control: Vector2, end:
 	if total < 4.0:
 		return
 	var head_length := minf(64.0 * width_scale, total * 0.52)
-	var half_width := minf(25.0 * width_scale, total * 0.28)
+	var half_width := 25.0 * width_scale
 	var variants: Array[Texture2D] = GREEN if choice.g > choice.r else RED
 	var glows: Array[Texture2D] = GREEN_GLOW if choice.g > choice.r else RED_GLOW
 	var index := posmod(variant, 3)
@@ -170,7 +170,7 @@ static func draw_swords(layer: CanvasItem, midpoint: Vector2, sword_scale: float
 
 ## Painted halo around a highlighted card. Intensity above 1 brightens the glow;
 ## drive it each frame for the subtle breathing pulse.
-static func draw_card_outline(layer: CanvasItem, rect: Rect2, choice: Color, corner_radius: float = 7.0, intensity: float = 1.0) -> void:
+static func draw_card_outline(layer: CanvasItem, rect: Rect2, choice: Color, corner_radius: float = 7.0, intensity: float = 1.0, front_edges_only: bool = false) -> void:
 	if not rect.has_area():
 		return
 	var radius := minf(maxf(corner_radius, 2.0), minf(rect.size.x, rect.size.y) * 0.5)
@@ -188,6 +188,9 @@ static func draw_card_outline(layer: CanvasItem, rect: Rect2, choice: Color, cor
 	var origins := PackedVector2Array()
 	for c in range(4):
 		for k in range(9):
+			# The deck stack is displaced down and right from its top card.
+			if front_edges_only and (c == 0 or (c == 1 and k < 8) or (c == 3 and k > 0)):
+				continue
 			var angle := PI + float(c) * PI * 0.5 + float(k) * PI / 16.0
 			normals.append(Vector2(cos(angle), sin(angle)))
 			origins.append(centers[c])
@@ -198,7 +201,7 @@ static func draw_card_outline(layer: CanvasItem, rect: Rect2, choice: Color, cor
 		var next := (i + 1) % normals.size()
 		ns.append(normals[i])
 		os.append(origins[i])
-		if origins[i] != origins[next]:
+		if origins[i] != origins[next] and (not front_edges_only or next != 0):
 			var length := origins[i].distance_to(origins[next])
 			var count := maxi(1, int(ceil(length / 11.0)))
 			for k in range(1, count):
@@ -216,9 +219,13 @@ static func draw_card_outline(layer: CanvasItem, rect: Rect2, choice: Color, cor
 			vertices.append(os[i] + ns[i] * (radius + float(offsets[band])))
 			var col := bright if band == 2 else hue
 			col.a = clampf(float(opacity[band]) * intensity * variation * choice.a, 0.0, 1.0)
+			if front_edges_only:
+				var from_far_corner := p - rect.position - Vector2.ONE * radius
+				col.a *= clampf(minf(from_far_corner.x, from_far_corner.y) / 18.0, 0.0, 1.0)
 			colors.append(col)
+	var segment_count := n - 1 if front_edges_only else n
 	for band in range(offsets.size()-1):
-		for i in range(n):
+		for i in range(segment_count):
 			var j := (i+1) % n
 			var a := band*n+i
 			var b := band*n+j

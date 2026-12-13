@@ -6,6 +6,7 @@ const SharurTheFlyingMaceScript := preload("res://scripts/cards/Equipment/Sharur
 var _test_turn_owner: Player = null
 var _test_turn_opponent: Player = null
 var _test_discard_bot: ThorPracticeBot = null
+var _retreat_arrow_toggle: Button = null
 
 func _ready() -> void:
 	super._ready()
@@ -43,6 +44,7 @@ func update_ui() -> void:
 	super.update_ui()
 	if turn_label != null and player1 != null and player2 != null:
 		turn_label.text += " | P1 Mana %d | P2 Mana %d" % [player1.mana, player2.mana]
+	_sync_retreat_arrow_style_toggle()
 
 func _on_forfeit_button_pressed() -> void:
 	if _game_finished:
@@ -73,6 +75,47 @@ func _sync_test_priority_control() -> void:
 	var turn_owner := game_manager.turn_player if game_manager.turn_player != null else game_manager.current_player
 	player1.is_turn_player = turn_owner == player1
 	player2.is_turn_player = turn_owner == player2
+
+## Tactical Retreat test control: flips the preview between the revised targeting
+## art and the older vibrant arrows so both can be compared on the same board.
+func _show_retreat_arrow_style_toggle() -> void:
+	if _retreat_arrow_toggle != null and is_instance_valid(_retreat_arrow_toggle):
+		_sync_retreat_arrow_style_toggle()
+		return
+	var button := Button.new()
+	button.name = "RetreatArrowStyleToggle"
+	button.focus_mode = Control.FOCUS_NONE
+	button.add_to_group(BoardZoneUI.BLOCK_CARD_HOVER_GROUP)
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.add_theme_font_size_override("font_size", 13)
+	button.tooltip_text = "Switch the Tactical Retreat preview between the revised targeting art and the older vibrant arrows."
+	button.pressed.connect(_on_retreat_arrow_style_toggle_pressed)
+	add_child(button)
+	button.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	button.offset_left = 16.0
+	button.offset_top = -70.0
+	button.offset_right = 326.0
+	button.offset_bottom = -34.0
+	# Above decision prompts so it stays clickable while the retreat choice is open.
+	_promote_transient_ui(button, DECISION_PROMPT_Z_INDEX + 2)
+	_retreat_arrow_toggle = button
+	_sync_retreat_arrow_style_toggle()
+
+func _sync_retreat_arrow_style_toggle() -> void:
+	if _retreat_arrow_toggle == null or not is_instance_valid(_retreat_arrow_toggle):
+		return
+	var label := (
+		"Retreat arrows: REVISED (click for classic)"
+		if uses_retreat_preview_illustrated_arrows()
+		else "Retreat arrows: CLASSIC (click for revised)"
+	)
+	if _retreat_arrow_toggle.text != label:
+		_retreat_arrow_toggle.text = label
+	_retreat_arrow_toggle.visible = not _game_finished
+
+func _on_retreat_arrow_style_toggle_pressed() -> void:
+	set_retreat_preview_illustrated_arrows(not uses_retreat_preview_illustrated_arrows())
+	_sync_retreat_arrow_style_toggle()
 
 func _add_test_hand_card(player: Player, card: Card) -> void:
 	card.card_owner = player
@@ -861,10 +904,13 @@ func load_card_selection_test_scenario(test_askelladen: bool = false) -> void:
 		+ "Open the graveyard to compare the pile viewer, including the two ineligible cards."
 	)
 	if test_askelladen:
+		_show_retreat_arrow_style_toggle()
 		action_label.text = (
 			"Choose Mana, then activate Call of the Valkyrie to see the light-blue glow "
 			+ "around the graveyard choices before you pick one. "
-			+ "Attack the opposing Harii Warrior with Askelladen to test Tactical Retreat."
+			+ "Attack the opposing Harii Warrior with Askelladen to test Tactical Retreat. "
+			+ "Hover Retreat or Fight to preview the arrows; use the button in the lower-left "
+			+ "corner to switch between the revised targeting art and the older arrows."
 		)
 	update_ui()
 

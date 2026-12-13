@@ -414,6 +414,8 @@ signal request_ui_interaction(player_index: int, type: String, data: Dictionary)
 signal ui_refresh_requested()
 
 const AUTHORITATIVE_STACK_ACTION_LINGER_SECONDS := 1.2
+const RETREAT_ATTACK_LINGER_SECONDS := 0.16
+const COMBAT_REVEAL_PENDING_CHECK_SECONDS := 0.05
 
 var last_resolution_text: String = ""
 var last_move_failed_reason: String = ""
@@ -2656,36 +2658,30 @@ func _begin_combat_reveal_linger(action: CardAction, target: Card, before_retrea
 	_request_ui_refresh()
 
 	_combat_reveal_wait_generation += 1
-	if tree == null:
+	var linger := _should_pause_for_action_presentation(action.source_player)
+	if tree == null or not linger:
 		call_deferred("_wait_for_combat_reveal_interactions_then_resume", action, target, _combat_reveal_wait_generation)
 	else:
-		_wait_for_combat_reveal_interactions_then_resume(action, target, _combat_reveal_wait_generation)
+		_wait_for_combat_reveal_interactions_then_resume(action, target, _combat_reveal_wait_generation, true)
 
 	return true
 
-func _wait_for_combat_reveal_interactions_then_resume(action: CardAction, target: Card, wait_generation: int) -> void:
+func _wait_for_combat_reveal_interactions_then_resume(action: CardAction, target: Card, wait_generation: int, linger: bool = false) -> void:
 	var tree = _get_authoritative_resolution_tree()
 
 	if pending_combat_reveal_linger_action != action or wait_generation != _combat_reveal_wait_generation:
 		return
 
+	var has_pending_interaction := _has_pending_combat_reveal_interaction(action)
+	if not linger and not has_pending_interaction:
+		_resume_pending_combat_reveal(action, target)
+		return
 	if tree == null:
-		if not _has_pending_combat_reveal_interaction(action):
-			_resume_pending_combat_reveal(action, target)
 		return
 
-	tree.create_timer(AUTHORITATIVE_STACK_ACTION_LINGER_SECONDS).timeout.connect(
-		func() -> void:
-			if pending_combat_reveal_linger_action != action or wait_generation != _combat_reveal_wait_generation:
-				return
-
-			if _has_pending_combat_reveal_interaction(action):
-				_wait_for_combat_reveal_interactions_then_resume(action, target, wait_generation)
-				return
-
-			_resume_pending_combat_reveal(action, target),
-		CONNECT_ONE_SHOT
-	)
+	var wait_seconds := AUTHORITATIVE_STACK_ACTION_LINGER_SECONDS if linger else COMBAT_REVEAL_PENDING_CHECK_SECONDS
+	tree.create_timer(wait_seconds).timeout.connect(
+		_wait_for_combat_reveal_interactions_then_resume.bind(action, target, wait_generation), CONNECT_ONE_SHOT)
 
 func _has_pending_combat_reveal_interaction(action: CardAction) -> bool:
 	if action == null or game_manager == null:
@@ -2967,7 +2963,7 @@ func _schedule_pending_humbaba_auto_resume() -> void:
 	var action := pending_humbaba_action
 	var target = pending_humbaba_target
 	var tree = _get_authoritative_resolution_tree()
-	if tree == null:
+	if tree == null or not _should_pause_for_action_presentation(action.source_player):
 		call_deferred("_resume_pending_humbaba_after_auto_resolution", action, target)
 		return
 	tree.create_timer(AUTHORITATIVE_STACK_ACTION_LINGER_SECONDS).timeout.connect(
@@ -3242,8 +3238,50 @@ func _stack_action_should_linger_for_visibility(action: CardAction) -> bool:
 		return true
 	return action.card != null and action.card.has_method("is_magical_card") and action.card.is_magical_card()
 
+func _stack_action_has_resolution_animation(action: CardAction) -> bool:
+	if action == null:
+		return false
+	if action.type in [CardAction.Type.SPELL, CardAction.Type.CHARM]:
+		return action.card is Snowball or action.card is StorySnowball or action.card is DivineLightning \
+			or action.card is OccultSingularity or action.card is FiresOfJudgment
+	return action.type == CardAction.Type.ABILITY and action.card is Ragnarok
+
+func _should_pause_for_action_presentation(source_player: Player) -> bool:
+	# A shared rules engine cannot pause for just one seat. Remote viewers
+	# use a cosmetic cue while the authoritative state continues.
+	if _has_remote_authoritative_recipients():
+		return false
+	return game_manager != null and source_player != game_manager.get_feedback_viewer()
+
+func get_resolved_action_presentation(action: CardAction, viewer: Player) -> Dictionary:
+	if not _stack_action_should_linger_for_visibility(action) or _stack_action_has_resolution_animation(action):
+		return {}
+	var source := action.attacker if action.type == CardAction.Type.ATTACK else action.card
+	return _get_opponent_board_presentation(source, action.source_player, viewer, action.display_zone)
+
+func get_move_presentation(move: Dictionary, viewer: Player) -> Dictionary:
+	if str(move.get("type", "")) not in ["creature_move", "change_mode", "play_creature", "play_card", "prepare_card"]:
+		return {}
+	var card := game_manager.get_card_by_uid(str(move.get("card_uid", "")))
+	if card == null or card.current_zone == null or not card.current_zone.is_board_zone():
+		return {}
+	return _get_opponent_board_presentation(card, card.get_controller(), viewer)
+
+func _get_opponent_board_presentation(source: Card, actor: Player, viewer: Player, display_zone: Zone = null) -> Dictionary:
+	if source == null or actor == null or viewer == null or actor == viewer or source.current_zone == null:
+		return {}
+	var zone := source.current_zone
+	if zone.is_board_zone():
+		return {"zone": CardAction._zone_to_dict(zone, game_manager)}
+	if zone.zone_type not in [Zone.ZoneType.GRAVEYARD, Zone.ZoneType.ABYSS] or source.is_hidden_from_viewer(viewer):
+		return {}
+	# Only carry art for a source in a public pile. Hidden board cards only
+	# highlight their slot, which is already visible to both players.
+	return {"zone": CardAction._zone_to_dict(display_zone, game_manager), "art_path": source.art_path}
+
 func _should_linger_authoritative_stack_resolution(action: CardAction = null) -> bool:
-	if action != null and action.type == CardAction.Type.SPELL and action.card is Snowball:
+	if action != null and (_stack_action_has_resolution_animation(action) \
+			or not _should_pause_for_action_presentation(action.source_player)):
 		return false
 	# Pile choices already showed the chosen card in the selection UI. Once
 	# priority is settled, resolve immediately so its move animation can begin.
@@ -3294,7 +3332,14 @@ func _linger_then_finish(action: CardAction, force_resolve: bool, generation: in
 	var tree: SceneTree = _get_authoritative_resolution_tree() as SceneTree
 	if tree == null:
 		return
-	var deadline := Time.get_ticks_msec() + int(AUTHORITATIVE_STACK_ACTION_LINGER_SECONDS * 1000.0)
+	var linger_seconds := AUTHORITATIVE_STACK_ACTION_LINGER_SECONDS
+	if action.type == CardAction.Type.ATTACK:
+		var target := action.interceptor if action.interceptor != null else action.target as Card
+		if target != null and target.current_zone != null and target.current_zone.is_board_zone() \
+				and not _get_retreat_candidates(action.attacker, target, action.source_player).is_empty():
+			# The choice itself keeps the combat visible once it opens.
+			linger_seconds = RETREAT_ATTACK_LINGER_SECONDS
+	var deadline := Time.get_ticks_msec() + int(linger_seconds * 1000.0)
 	while Time.get_ticks_msec() < deadline:
 		await tree.process_frame
 		if generation != _authoritative_linger_generation:
@@ -4134,6 +4179,7 @@ func _defer_board_leaving_activation(
 	if source_card == null \
 			or source_card.current_zone == null \
 			or not source_card.current_zone.is_board_zone() \
+			or not _should_pause_for_action_presentation(source_card.get_controller()) \
 			or not resolve_callback.is_valid():
 		return false
 	var tree = _get_authoritative_resolution_tree()

@@ -18,6 +18,7 @@ const OPPONENT_CARD_PROTECTOR := preload("res://images/ui/zones/gargoyle_card_pr
 const SNOW_CARD_PROTECTOR := preload("res://images/ui/zones/snow_gargoyle_card_protector_cw45.png")
 const SNOW_OPPONENT_CARD_PROTECTOR := preload("res://images/ui/zones/snow_gargoyle_card_protector_opponent_v7.png")
 const UITextureCacheScript = preload("res://scripts/ui/UITextureCache.gd")
+const PaintedTargetingScript = preload("res://scripts/ui/PaintedTargeting.gd")
 const OPPONENT_PROTECTOR_SCALE := 0.94
 const CARD_PROTECTOR_SCALE := 1.25
 const GOLD := Color(0.91, 0.74, 0.40)
@@ -29,7 +30,6 @@ const PAPER_EDGE := Color(0.58, 0.45, 0.31)
 const PAPER_SEAM := Color(0.51, 0.48, 0.41)
 const PAPER_SIDE_SEAM := Color(0.60, 0.56, 0.48)
 const COUNT_CHANGE_DISPLAY_MSEC := 2500
-const SHELVE_INSERT_OFFSET := Vector2(28.0, 38.0)
 const MINIMUM_HEIGHT := 216.0
 const PEEL_SEGMENTS := 32
 const PEEL_SLIDE := 56.0
@@ -49,6 +49,12 @@ var _opponent_draw_available: bool = false
 var _protector_side_amount: float = 0.0
 var _stack_card_style: StyleBoxFlat
 var _stack_shadow_style: StyleBoxFlat
+var slot_highlighted := false:
+	set(value):
+		if slot_highlighted == value:
+			return
+		slot_highlighted = value
+		queue_redraw()
 # Canvas drawing is deferred, so the textured mesh must outlive _draw().
 var _peeled_card_mesh := ArrayMesh.new()
 var _count_visible_until_msec: int = 0
@@ -159,13 +165,8 @@ func get_top_card_rect() -> Rect2:
 ## Middle of the bottom card's long side: the exposed right edge of the deck
 ## stack, where the retreat preview arrow points.
 func get_bottom_card_long_side_center() -> Vector2:
-	var top := get_top_card_rect()
-	return top.position + _get_stack_offset() + Vector2(CARD_SIZE.x, CARD_SIZE.y * 0.5)
-
-## Bounding rect of the visible card stack, used by the retreat destination glow.
-func get_stack_rect() -> Rect2:
-	var top := get_top_card_rect()
-	return Rect2(top.position, top.size + _get_stack_offset())
+	var slot := get_bottom_card_rect()
+	return Vector2(slot.end.x, slot.get_center().y)
 
 func _get_stack_offset() -> Vector2:
 	return CARD_LAYER_OFFSET * float(_get_visible_stack_layers())
@@ -173,39 +174,9 @@ func _get_stack_offset() -> Vector2:
 func _get_visible_stack_layers() -> int:
 	return mini(MAX_VISIBLE_STACK_LAYERS, maxi(0, _deck_count - 1))
 
-func get_shelve_insert_rect() -> Rect2:
+func get_bottom_card_rect() -> Rect2:
 	var top := get_top_card_rect()
-	return Rect2(top.position + _get_stack_offset() + SHELVE_INSERT_OFFSET, CARD_SIZE)
-
-func get_bottom_card_rotation() -> float:
-	return 0.0
-
-func insert_shelved_card() -> void:
-	# State may already have updated the count before the flight arrived.
-	# Reveal it here too, then give it a full display window after insertion.
-	show_deck_count_temporarily()
-	var back := TextureRect.new()
-	back.texture = CARD_BACK
-	back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	back.stretch_mode = TextureRect.STRETCH_SCALE
-	back.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	back.show_behind_parent = true
-	back.set_meta("shelve_insertion", true)
-	back.size = CARD_SIZE
-	back.pivot_offset = CARD_SIZE * 0.5
-	back.rotation = get_bottom_card_rotation()
-	back.position = get_shelve_insert_rect().position
-	add_child(back)
-	# The deck and protector draw over this card as it slides under the stack.
-	var tween := back.create_tween()
-	tween.tween_property(back, "position", back.position - SHELVE_INSERT_OFFSET, 0.34).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-	tween.tween_callback(show_deck_count_temporarily)
-	tween.tween_callback(back.queue_free)
-
-func clear_shelve_insertions() -> void:
-	for child in get_children():
-		if child.has_meta("shelve_insertion"):
-			child.queue_free()
+	return Rect2(top.position + _get_stack_offset(), CARD_SIZE)
 
 func get_top_card_rotation() -> float:
 	return PI if _opponent_view else 0.0
@@ -223,9 +194,14 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	var top := get_top_card_rect()
 	var center := top.get_center()
+	var slot := get_bottom_card_rect()
+	if slot_highlighted:
+		# A stack occludes the far rim of its slot.
+		var pulse := 0.92 + 0.08 * sin(float(Time.get_ticks_msec()) * 0.0012)
+		PaintedTargetingScript.draw_card_outline(self, slot, Color(0.27, 0.92, 0.43), 7.0, pulse, _deck_count > 0)
 	if _deck_count > 0:
 		# Ground the whole stack; a shadow on the top card hides the paper seams.
-		draw_style_box(_stack_shadow_style, Rect2(top.position + _get_stack_offset(), CARD_SIZE))
+		draw_style_box(_stack_shadow_style, slot)
 		# Keep the original count-dependent stack offset, but group hairline seams
 		# into broad painted bands. The bottom band always follows the true count.
 		var visible_layers := _get_visible_stack_layers()

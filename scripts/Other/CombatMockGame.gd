@@ -30,10 +30,11 @@ const ASKELLADEN_RETREAT_BADGE := preload("res://images/ability_badges/Askellade
 const RETREAT_CHOICE_COLOR := Color(0.27, 0.92, 0.43)
 const FIGHT_CHOICE_COLOR := Color(0.98, 0.22, 0.24)
 const RETREAT_BADGE_IDLE_GLOW := Color(0.32, 0.68, 1.0, 0.34)
-const RETREAT_BADGE_PLATE_COLOR := Color(0.06, 0.065, 0.085, 1.0)
-const RETREAT_BADGE_IDLE_GLOW_SIZE := 11
+const RETREAT_BADGE_GLOW_SIZE := 140.0
 const RETREAT_BADGE_GLOW_SECONDS := 0.18
 const RETREAT_PROMPT_CARD_GAP := 4.0
+const RETREAT_ARROW_CARD_OVERLAP := 4.0
+const RETREAT_BADGE_CAPTION_CLEARANCE := 35.0
 const RETREAT_PROMPT_SCREEN_MARGIN := 8.0
 const AncientPyreCursorSource = preload("res://images/ui/cursors/PyreCursor.png")
 const TezTitlacauanCursorSource = preload("res://images/ui/cursors/SlaveCollar Cursor.png")
@@ -74,6 +75,7 @@ const DivineLightningEffectScript = preload("res://scripts/ui/DivineLightningEff
 const SnowballThrowEffectScript = preload("res://scripts/ui/SnowballThrowEffect.gd")
 const SnowballPileEffectScript = preload("res://scripts/ui/SnowballPileEffect.gd")
 const PaintedTargetingScript = preload("res://scripts/ui/PaintedTargeting.gd")
+const IllustratedTargetingScript = preload("res://scripts/ui/IllustratedTargeting.gd")
 const OccultSingularityEffectScript = preload("res://scripts/ui/OccultSingularityEffect.gd")
 const RagnarokSerpentEffectScript = preload("res://scripts/ui/RagnarokSerpentEffect.gd")
 const BoardScorchMarksScript = preload("res://scripts/ui/BoardScorchMarks.gd")
@@ -409,6 +411,7 @@ const FAN_ROT_MAX     := 12.0   # degrees at the outermost card
 const FAN_ARC_HEIGHT  := 22.0   # px the arc dips at centre
 const FAN_CARD_SPACING := 130   # px between card pivot centres
 const STACK_ACTION_LINGER_SECONDS := 1.2
+const OPPONENT_ACTION_FADE_SECONDS := 0.24
 const POST_GAME_RETURN_DELAY_SECONDS := 1.6
 const INITIAL_MATCH_STATE_TIMEOUT_SECONDS := 45.0
 const CARD_PLAY_TIME_BONUS_MSEC := 2000
@@ -525,6 +528,10 @@ var _retreat_prompt_panel: Control = null
 var _retreat_prompt_choices: HBoxContainer = null
 var _retreat_preview_layer: Node2D = null
 var _retreat_preview_returns_to_decks: bool = false
+## Which painted targeting art the Tactical Retreat preview draws with. The
+## revised pack is the default; card test scenarios can flip back to the older
+## vibrant arrows for comparison.
+var _retreat_preview_illustrated_arrows: bool = true
 var _draw_offer_prompt_panel: Control = null
 var _pending_draw_offer_from_index: int = -1
 var _awaiting_creature_sacrifice: bool = false
@@ -832,6 +839,7 @@ var _center_action_panel: VBoxContainer = null
 var _board_separator_line: ColorRect = null
 var _visual_stack_layer: Control = null
 var _visual_stack_cards: Array[Control] = []
+var _opponent_action_preview: Node2D
 var _visual_stack_beams: Array[Dictionary] = []
 var _priority_controls_panel: PanelContainer = null
 var _priority_controls_row: HBoxContainer = null
@@ -4875,6 +4883,7 @@ func _process(delta: float) -> void:
 	_layout_turn_start_props()
 	if is_instance_valid(_retreat_prompt_panel):
 		_layout_retreat_prompt()
+		_sync_retreat_deck_highlights()
 	if is_instance_valid(_retreat_preview_layer) and _retreat_preview_layer.is_visible_in_tree():
 		_retreat_preview_layer.queue_redraw()
 	_sync_observer_series_format_label()
@@ -5620,6 +5629,9 @@ func _append_action_log_message(message: String, capture_replay: bool = true) ->
 		_refresh_action_log()
 
 func _clear_game_log() -> void:
+	if is_instance_valid(_opponent_action_preview):
+		_opponent_action_preview.queue_free()
+	_opponent_action_preview = null
 	_action_log_messages.clear()
 	_last_logged_action_text = ""
 	_last_network_action_log_event_id = -1
@@ -5965,9 +5977,8 @@ func _capture_match_replay_snapshot_deferred(snapshot_id: int) -> void:
 	await RenderingServer.frame_post_draw
 	if capture_generation != _match_replay_capture_generation or not is_inside_tree():
 		return
-	# GPU screenshot readback also blocks the game thread. Capture the settled
-	# board after card travel, including the final slide beneath the deck.
-	while _has_active_replay_capture_card_animation():
+	# Capture the settled board after the queued repaint and card travel.
+	while _ui_update_pending or _ui_refresh_queued or _has_active_replay_capture_card_animation():
 		await RenderingServer.frame_post_draw
 		if capture_generation != _match_replay_capture_generation or not is_inside_tree():
 			return
@@ -5977,31 +5988,55 @@ func _capture_match_replay_snapshot_deferred(snapshot_id: int) -> void:
 	if capture_generation != _match_replay_capture_generation or not is_inside_tree():
 		_restore_match_replay_capture_overlays(hidden_overlays)
 		return
-	var entry_indices: Array[int] = []
-	for pending_id in _match_replay_capture_ids:
-		var entry_index := _find_match_replay_entry_index(pending_id)
-		if entry_index >= 0:
-			entry_indices.append(entry_index)
+	var snapshot_ids := _match_replay_capture_ids.duplicate()
 	_match_replay_capture_ids.clear()
 	_match_replay_capture_pending = false
 	# Messages logged before the same rendered frame see the same board.
 	# Share one screenshot instead of repeating GPU readback and image resizing.
-	if not entry_indices.is_empty():
+	var viewport_texture := get_viewport().get_texture()
+	if viewport_texture != null and RenderingServer.get_rendering_device() != null:
+		RenderingServer.call_on_render_thread(_read_match_replay_frame.bind(viewport_texture.get_rid(), snapshot_ids, capture_generation))
+		_restore_match_replay_capture_overlays(hidden_overlays)
+	else:
 		var snapshot := _capture_match_replay_snapshot_now()
-		for entry_index in entry_indices:
+		_restore_match_replay_capture_overlays(hidden_overlays)
+		_store_match_replay_snapshot(snapshot, snapshot_ids)
+
+func _read_match_replay_frame(texture_rid: RID, snapshot_ids: Array[int], generation: int) -> void:
+	var device := RenderingServer.get_rendering_device()
+	var rd_texture := RenderingServer.texture_get_rd_texture(texture_rid)
+	if device != null and rd_texture.is_valid() and device.texture_is_valid(rd_texture):
+		var format := device.texture_get_format(rd_texture)
+		var rgba8 := format.format in [RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, RenderingDevice.DATA_FORMAT_R8G8B8A8_SRGB]
+		if rgba8 and format.mipmaps == 1 and (format.usage_bits & RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT) != 0:
+			var callback := _on_match_replay_frame_data.bind(format.width, format.height, snapshot_ids, generation)
+			if device.texture_get_data_async(rd_texture, 0, callback) == OK:
+				return
+	# Let the renderer handle unsupported pixel formats.
+	_finish_match_replay_frame.call_deferred(RenderingServer.texture_2d_get(texture_rid), snapshot_ids, generation)
+
+func _on_match_replay_frame_data(data: PackedByteArray, width: int, height: int, snapshot_ids: Array[int], generation: int) -> void:
+	if data.size() == width * height * 4:
+		var image := Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, data)
+		_finish_match_replay_frame.call_deferred(image, snapshot_ids, generation)
+
+func _finish_match_replay_frame(image: Image, snapshot_ids: Array[int], generation: int) -> void:
+	if generation != _match_replay_capture_generation or not is_inside_tree():
+		return
+	_store_match_replay_snapshot(_make_match_replay_texture(image), snapshot_ids)
+
+func _store_match_replay_snapshot(snapshot: Texture2D, snapshot_ids: Array[int]) -> void:
+	var refresh_current_step := false
+	for snapshot_id in snapshot_ids:
+		var entry_index := _find_match_replay_entry_index(snapshot_id)
+		if entry_index >= 0:
 			_match_replay_entries[entry_index]["snapshot"] = snapshot
-	_restore_match_replay_capture_overlays(hidden_overlays)
-	if _is_match_replay_open() and _match_replay_step_index in entry_indices:
+			refresh_current_step = refresh_current_step or entry_index == _match_replay_step_index
+	if refresh_current_step and _is_match_replay_open():
 		_refresh_match_replay_overlay_step()
 
 func _has_active_replay_capture_card_animation() -> bool:
-	if not _card_draw_animations.is_empty() or not _card_shelve_animations.is_empty() or not _card_grave_animations.is_empty():
-		return true
-	if draw_button != null and is_instance_valid(draw_button):
-		for child in draw_button.get_children():
-			if child.has_meta("shelve_insertion") and not child.is_queued_for_deletion():
-				return true
-	return false
+	return not _card_draw_animations.is_empty() or not _card_shelve_animations.is_empty() or not _card_grave_animations.is_empty()
 
 func _find_match_replay_entry_index(snapshot_id: int) -> int:
 	for i in range(_match_replay_entries.size()):
@@ -6016,7 +6051,9 @@ func _capture_match_replay_snapshot_now() -> Texture2D:
 	var viewport_texture := viewport.get_texture()
 	if viewport_texture == null:
 		return null
-	var image := viewport_texture.get_image()
+	return _make_match_replay_texture(viewport_texture.get_image())
+
+func _make_match_replay_texture(image: Image) -> Texture2D:
 	if image == null or image.is_empty():
 		return null
 	if image.get_width() > MATCH_REPLAY_MAX_SNAPSHOT_WIDTH:
@@ -7519,9 +7556,9 @@ func _sync_turn_start_props() -> void:
 	_local_deck_badge_name.visible = show_badge_names
 	_opponent_deck_badge_name.visible = show_badge_names
 	if display_player.deck_zone != null:
-		draw_button.set_deck_count(display_player.deck_zone.get_card_count())
+		draw_button.set_deck_count(_get_visible_deck_count(display_player.deck_zone))
 	if opponent.deck_zone != null:
-		_opponent_draw_deck.set_deck_count(opponent.deck_zone.get_card_count())
+		_opponent_draw_deck.set_deck_count(_get_visible_deck_count(opponent.deck_zone))
 	var local_top: Card = null
 	if display_player.deck_zone != null:
 		local_top = display_player.deck_zone.get_primed_top_card()
@@ -7917,7 +7954,7 @@ func _refresh_attack_preview_interceptor_badge_visuals() -> void:
 
 func _apply_attack_preview_interceptor_badge_visual_refresh() -> void:
 	_attack_preview_interceptor_badge_refresh_queued = false
-	if game_manager == null:
+	if game_manager == null or _ui_update_pending:
 		return
 	if _container_detach_depth > 0:
 		_refresh_attack_preview_interceptor_badge_visuals()
@@ -11966,10 +12003,17 @@ func _clear_card_draw_animation() -> void:
 	for uid in _draw_arrival_uids.keys():
 		_restore_draw_arrival_slot(uid)
 
-func _get_deck_button_for_shelve_owner(owner: Player) -> Control:
+func _get_deck_button_for_shelve_owner(owner: Player) -> DrawDeckButtonScript:
 	if owner == null or owner == _get_display_player():
 		return draw_button
 	return _opponent_draw_deck
+
+func _get_visible_deck_count(deck: Zone) -> int:
+	if not deck.cards.is_empty():
+		var animation := _card_shelve_animations.get(deck.cards[0].uid) as CardShelveAnimationScript
+		if is_instance_valid(animation) and animation.lands_on_empty_deck:
+			return 0
+	return deck.get_card_count()
 
 func _get_shelve_source(card: Card, from_zone: Zone) -> Dictionary:
 	var deck_button := _get_deck_button_for_shelve_owner(card.card_owner if card != null else null)
@@ -12003,28 +12047,33 @@ func _get_shelve_source(card: Card, from_zone: Zone) -> Dictionary:
 		"rotation": to_local.get_rotation(),
 	}
 
-func _get_shelve_insert_geometry(card_uid: String, on_top: bool = false) -> Dictionary:
+func _get_shelve_insert_geometry(card_uid: String, animation_deck: DrawDeckButtonScript, on_top: bool) -> Dictionary:
 	var card := game_manager.get_card_by_uid(card_uid)
 	var deck_button := _get_deck_button_for_shelve_owner(card.card_owner if card != null else null)
 	if card == null or deck_button == null or not deck_button.is_visible_in_tree() \
 			or card.current_zone != card.card_owner.deck_zone:
 		return {}
-	var rect: Rect2 = deck_button.get_top_card_rect() if on_top else deck_button.get_shelve_insert_rect()
+	if not on_top:
+		if deck_button != animation_deck:
+			return {}
+		var slot := deck_button.get_bottom_card_rect()
+		return {"center": slot.get_center(), "size": slot.size, "rotation": 0.0}
+	var rect := deck_button.get_top_card_rect()
 	var to_local: Transform2D = get_global_transform().affine_inverse() * deck_button.get_global_transform()
 	return {
 		"center": to_local * rect.get_center(),
 		"size": rect.size * to_local.get_scale().abs(),
-		"rotation": (deck_button.get_top_card_rotation() if on_top else deck_button.get_bottom_card_rotation()) + to_local.get_rotation(),
+		"rotation": deck_button.get_top_card_rotation() + to_local.get_rotation(),
 	}
 
-func _start_card_shelve_animation(card: Card, source: Dictionary) -> void:
+func _start_card_shelve_animation(card: Card, source: Dictionary, deck_was_empty: bool) -> void:
 	var deck_button := _get_deck_button_for_shelve_owner(card.card_owner if card != null else null)
 	if card == null or source.is_empty() or _card_shelve_animations.has(card.uid) \
 			or _game_finished or deck_button == null or not deck_button.is_visible_in_tree() \
 			or card.card_owner == null or card.card_owner.deck_zone == null \
 			or card.current_zone != card.card_owner.deck_zone:
 		return
-	deck_button.set_deck_count(card.card_owner.deck_zone.get_card_count())
+	var deck := card.card_owner.deck_zone
 	var visual := source.get("visual", null) as Control
 	# Field zones are reused for the slab and future cards; the refresh removes
 	# the shelved card without hiding the entire slot.
@@ -12032,13 +12081,27 @@ func _start_card_shelve_animation(card: Card, source: Dictionary) -> void:
 		visual.modulate.a = 0.0
 	var animation := CardShelveAnimationScript.new()
 	animation.name = "CardShelveAnimation"
-	add_child(animation)
-	_promote_transient_ui(animation, HAND_OVERLAY_Z_INDEX + 10)
+	var primed := deck.get_primed_top_card() == card
+	animation.lands_on_empty_deck = deck_was_empty and not primed
+	var on_top := primed or animation.lands_on_empty_deck
+	var flight_source := source
+	if on_top:
+		add_child(animation)
+		_promote_transient_ui(animation, HAND_OVERLAY_Z_INDEX + 10)
+	else:
+		# The deck draws over this card throughout the approach and insertion.
+		var to_deck := deck_button.get_global_transform().affine_inverse() * get_global_transform()
+		flight_source = {
+			"center": to_deck * (source["center"] as Vector2),
+			"size": (source["size"] as Vector2) * to_deck.get_scale().abs(),
+			"rotation": float(source["rotation"]) + to_deck.get_rotation(),
+		}
+		animation.show_behind_parent = true
+		deck_button.add_child(animation)
 	_card_shelve_animations[card.uid] = animation
+	deck_button.set_deck_count(_get_visible_deck_count(deck))
 	animation.tree_exited.connect(_release_card_shelve_animation.bind(card.uid, animation), CONNECT_ONE_SHOT)
-	var on_top := card.card_owner.deck_zone.get_primed_top_card() == card
-	var on_insert: Callable = deck_button.show_deck_count_temporarily if on_top else deck_button.insert_shelved_card
-	animation.play_shelve(card, source, _get_shelve_insert_geometry.bind(card.uid, on_top), on_insert, on_top)
+	animation.play_shelve(card, flight_source, _get_shelve_insert_geometry.bind(card.uid, deck_button, on_top), deck_button.show_deck_count_temporarily, on_top)
 	update_ui()
 
 func _release_card_shelve_animation(card_uid: String, animation: Control) -> void:
@@ -12051,10 +12114,6 @@ func _clear_card_shelve_animations() -> void:
 		if is_instance_valid(animation):
 			animation.cancel()
 	_card_shelve_animations.clear()
-	if draw_button != null and is_instance_valid(draw_button):
-		draw_button.clear_shelve_insertions()
-	if _opponent_draw_deck != null and is_instance_valid(_opponent_draw_deck):
-		_opponent_draw_deck.clear_shelve_insertions()
 
 func _capture_visible_shelve_sources() -> Array[Dictionary]:
 	var sources: Array[Dictionary] = []
@@ -18016,10 +18075,9 @@ func _on_local_player_card_moved(card: Card, from_zone: Zone, to_zone: Zone) -> 
 	if not _is_networked_client and to_zone != null \
 			and to_zone.zone_type == Zone.ZoneType.DECK and from_zone != to_zone:
 		# Wait for the full effect in case the card is moved or shuffled again.
-		_start_card_shelve_animation.call_deferred(card, _get_shelve_source(card, from_zone))
+		_start_card_shelve_animation.call_deferred(card, _get_shelve_source(card, from_zone), to_zone.get_card_count() == 1)
 	if not _is_networked_client and from_zone != to_zone:
 		_selection_card_move_sources.erase(card.uid)
-	_invalidate_cached_board_layouts()
 	var cleared_interaction_refs := _clear_interaction_refs_for_moved_card(card, from_zone, to_zone)
 	if from_zone.is_board_zone() or (to_zone != null and to_zone.is_board_zone()) or cleared_interaction_refs:
 		_schedule_local_ui_refresh()
@@ -25301,8 +25359,13 @@ func _bdrag_cancel() -> void:
 	_bdrag_cleanup()
 
 func _bdrag_cleanup() -> void:
-	_set_bdrag_attack_target_preview(null)
-	_set_bdrag_followers_target_preview(false)
+	if _ui_update_pending:
+		_bdrag_attack_target_preview_target = null
+		_bdrag_followers_target_preview_active = false
+		_sync_board_drag_followers_highlight()
+	else:
+		_set_bdrag_attack_target_preview(null)
+		_set_bdrag_followers_target_preview(false)
 	_bdrag_active = false
 	_bdrag_waiting_for_summon_resolution = false
 	_bdrag_finishing = false
@@ -26791,9 +26854,11 @@ func _show_retreat_prompt() -> void:
 
 	var hbox := HBoxContainer.new()
 	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hbox.z_index = _retreat_preview_layer.z_index + 1
 	hbox.add_theme_constant_override("separation", 12)
-	hbox.add_child(_make_retreat_choice("Retreat", ASKELLADEN_RETREAT_BADGE, true))
-	hbox.add_child(_make_retreat_choice("Fight", ASKELLADEN_FIGHT_BADGE, false))
+	var glow_texture := _make_retreat_badge_glow_texture()
+	hbox.add_child(_make_retreat_choice("Retreat", ASKELLADEN_RETREAT_BADGE, glow_texture, true))
+	hbox.add_child(_make_retreat_choice("Fight", ASKELLADEN_FIGHT_BADGE, glow_texture, false))
 	_retreat_prompt_choices = hbox
 
 	center.add_child(hbox)
@@ -26814,17 +26879,13 @@ func _layout_retreat_prompt() -> void:
 	var pair_size := choices.size
 	if pair_size.x <= 0.0 or pair_size.y <= 0.0:
 		return
-	# The pair hangs directly below the creature Askelladen is engaged with.
-	# It is allowed to spill into neighboring lanes, so keep it clamped on
-	# screen rather than resizing the medallions.
-	var anchor_global := _get_retreat_prompt_anchor_global()
-	var local_anchor := _retreat_prompt_panel.get_global_transform().affine_inverse() * anchor_global
-	var prompt_size := _retreat_prompt_panel.size
-	var margin := RETREAT_PROMPT_SCREEN_MARGIN
+	var to_prompt := _retreat_prompt_panel.get_global_transform().affine_inverse()
+	var local_anchor := to_prompt * _get_retreat_prompt_anchor_global()
+	var footprint := pair_size + Vector2(0.0, RETREAT_BADGE_CAPTION_CLEARANCE)
+	var margin := Vector2.ONE * RETREAT_PROMPT_SCREEN_MARGIN
+	var max_position := (_retreat_prompt_panel.size - footprint - margin).max(margin)
 	var target_position := Vector2(local_anchor.x - pair_size.x * 0.5, local_anchor.y)
-	target_position.x = clampf(target_position.x, margin, maxf(margin, prompt_size.x - pair_size.x - margin))
-	target_position.y = clampf(target_position.y, margin, maxf(margin, prompt_size.y - pair_size.y - margin))
-	choices.position = target_position
+	choices.position = target_position.clamp(margin, max_position)
 
 func _get_retreat_prompt_anchor_global() -> Vector2:
 	var opposing_card: Card = null
@@ -26833,14 +26894,27 @@ func _get_retreat_prompt_anchor_global() -> Vector2:
 	if opposing_card != null:
 		var zone_ui := _get_zone_ui_for_zone(opposing_card.current_zone)
 		if zone_ui != null and is_instance_valid(zone_ui) and zone_ui.is_visible_in_tree():
-			var zone_rect := zone_ui.get_global_rect()
+			var zone_rect := zone_ui.get_card_visual_global_rect()
 			if zone_rect.size.x > 0.0 and zone_rect.size.y > 0.0:
 				return Vector2(zone_rect.get_center().x, zone_rect.end.y + RETREAT_PROMPT_CARD_GAP)
 	if board_separator != null and is_instance_valid(board_separator):
 		return board_separator.get_global_rect().get_center()
 	return get_viewport_rect().get_center()
 
-func _make_retreat_choice(caption: String, badge: Texture2D, retreat: bool) -> Button:
+func _make_retreat_badge_glow_texture() -> GradientTexture2D:
+	var gradient := Gradient.new()
+	gradient.offsets = PackedFloat32Array([0.0, 0.68, 0.82, 1.0])
+	gradient.colors = PackedColorArray([Color.WHITE, Color.WHITE, Color(1.0, 1.0, 1.0, 0.6), Color(1.0, 1.0, 1.0, 0.0)])
+	var texture := GradientTexture2D.new()
+	texture.gradient = gradient
+	texture.width = 128
+	texture.height = 128
+	texture.fill = GradientTexture2D.FILL_RADIAL
+	texture.fill_from = Vector2(0.5, 0.5)
+	texture.fill_to = Vector2(1.0, 0.5)
+	return texture
+
+func _make_retreat_choice(caption: String, badge: Texture2D, glow_texture: Texture2D, retreat: bool) -> Button:
 	var button := Button.new()
 	button.add_to_group(BoardZoneUI.BLOCK_CARD_HOVER_GROUP)
 	button.accessibility_name = caption
@@ -26852,15 +26926,24 @@ func _make_retreat_choice(caption: String, badge: Texture2D, retreat: bool) -> B
 	button.custom_minimum_size = Vector2(119, 119)
 	button.add_theme_constant_override("icon_max_width", 110)
 
-	var glow_style := StyleBoxFlat.new()
-	# Opaque plate behind the badge art so the card underneath never shows
-	# through the transparent corners; the glow stays on the outer shadow.
-	glow_style.bg_color = RETREAT_BADGE_PLATE_COLOR
-	glow_style.set_corner_radius_all(60)
-	glow_style.shadow_color = RETREAT_BADGE_IDLE_GLOW
-	glow_style.shadow_size = RETREAT_BADGE_IDLE_GLOW_SIZE
+	var empty_style := StyleBoxEmpty.new()
 	for style_name in [&"normal", &"hover", &"pressed", &"hover_pressed"]:
-		button.add_theme_stylebox_override(style_name, glow_style)
+		button.add_theme_stylebox_override(style_name, empty_style)
+
+	var glow := TextureRect.new()
+	glow.texture = glow_texture
+	glow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	glow.show_behind_parent = true
+	glow.self_modulate = RETREAT_BADGE_IDLE_GLOW
+	button.add_child(glow)
+	glow.set_anchors_preset(Control.PRESET_CENTER)
+	var glow_radius := RETREAT_BADGE_GLOW_SIZE * 0.5
+	glow.offset_left = -glow_radius
+	glow.offset_top = -glow_radius
+	glow.offset_right = glow_radius
+	glow.offset_bottom = glow_radius
+	glow.pivot_offset = Vector2.ONE * glow_radius
 
 	var label := Label.new()
 	label.text = caption
@@ -26876,13 +26959,13 @@ func _make_retreat_choice(caption: String, badge: Texture2D, retreat: bool) -> B
 	button.add_child(label)
 	label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	label.offset_top = 3
-	label.offset_bottom = 35
-	button.mouse_entered.connect(_set_retreat_badge_hovered.bind(button, label, glow_style, retreat, true))
-	button.mouse_exited.connect(_set_retreat_badge_hovered.bind(button, label, glow_style, retreat, false))
+	label.offset_bottom = RETREAT_BADGE_CAPTION_CLEARANCE
+	button.mouse_entered.connect(_set_retreat_badge_hovered.bind(button, label, glow, retreat, true))
+	button.mouse_exited.connect(_set_retreat_badge_hovered.bind(button, label, glow, retreat, false))
 	button.pressed.connect(_submit_retreat_choice.bind(retreat))
 	return button
 
-func _set_retreat_badge_hovered(button: Button, label: Label, glow_style: StyleBoxFlat, retreat: bool, hovered: bool) -> void:
+func _set_retreat_badge_hovered(button: Button, label: Label, glow: TextureRect, retreat: bool, hovered: bool) -> void:
 	if not button.is_visible_in_tree():
 		return
 	label.visible = hovered
@@ -26897,13 +26980,10 @@ func _set_retreat_badge_hovered(button: Button, label: Label, glow_style: StyleB
 		previous_tween.kill()
 	var choice_color := RETREAT_CHOICE_COLOR if retreat else FIGHT_CHOICE_COLOR
 	var glow_color := Color(choice_color.lerp(Color.WHITE, 0.12), 0.54) if hovered else RETREAT_BADGE_IDLE_GLOW
-	var plate_color := choice_color.darkened(0.55) if hovered else RETREAT_BADGE_PLATE_COLOR
-	plate_color.a = 1.0
-	var spread := 16 if hovered else RETREAT_BADGE_IDLE_GLOW_SIZE
+	var glow_scale := 1.08 if hovered else 1.0
 	var tween := button.create_tween().set_parallel().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	tween.tween_property(glow_style, "bg_color", plate_color, RETREAT_BADGE_GLOW_SECONDS)
-	tween.tween_property(glow_style, "shadow_color", glow_color, RETREAT_BADGE_GLOW_SECONDS)
-	tween.tween_property(glow_style, "shadow_size", spread, RETREAT_BADGE_GLOW_SECONDS)
+	tween.tween_property(glow, "self_modulate", glow_color, RETREAT_BADGE_GLOW_SECONDS)
+	tween.tween_property(glow, "scale", Vector2.ONE * glow_scale, RETREAT_BADGE_GLOW_SECONDS)
 	button.set_meta(&"retreat_glow_tween", tween)
 
 func _draw_retreat_preview() -> void:
@@ -26932,22 +27012,21 @@ func _draw_retreat_preview() -> void:
 	var second := second_rect.get_center()
 	if _retreat_preview_returns_to_decks:
 		var first_bend := -1.0 if first.y < second.y else 1.0
-		_draw_retreat_deck_glow(asker, to_preview)
-		_draw_retreat_deck_glow(opposing_card, to_preview)
 		_draw_retreat_deck_arrow(asker, first_rect, to_preview, first_bend)
 		_draw_retreat_deck_arrow(opposing_card, second_rect, to_preview, -first_bend)
 		return
 
 	var midpoint := first.lerp(second, 0.5)
 	var sword_scale := clampf(first.distance_to(second) / 140.0, 0.60, 1.0)
-	var fight_variant := 0
+	# Both fight arrows use the same painted variant so the pair meets the swords
+	# with matching weight; the revised art's other variants differ in silhouette.
 	for card_rect: Rect2 in [first_rect, second_rect]:
 		var direction := card_rect.get_center().direction_to(midpoint)
 		var start := _get_retreat_arrow_edge(card_rect, midpoint)
 		var end := midpoint - direction * (24.0 * sword_scale)
 		if (end - start).dot(direction) >= 16.0:
-			_draw_retreat_preview_arrow(start, start.lerp(end, 0.5), end, FIGHT_CHOICE_COLOR, 1.0, fight_variant)
-		fight_variant += 1
+			start -= direction * RETREAT_ARROW_CARD_OVERLAP
+			_draw_retreat_preview_arrow(start, start.lerp(end, 0.5), end, FIGHT_CHOICE_COLOR, 1.0, 0)
 	_draw_retreat_preview_swords(midpoint, sword_scale)
 
 func _get_retreat_arrow_edge(card_rect: Rect2, target: Vector2) -> Vector2:
@@ -26958,6 +27037,8 @@ func _get_retreat_arrow_edge(card_rect: Rect2, target: Vector2) -> Vector2:
 	return center + offset / edge_ratio if edge_ratio > 0.0 else center
 
 func _get_retreat_deck_for_card(card: Card) -> DrawDeckButtonScript:
+	if card == null:
+		return null
 	var deck_owner := card.card_owner
 	var owner_index := int(_pending_retreat_deck_owner_indices.get(str(card.uid), -1))
 	if owner_index >= 0 and owner_index < game_manager.players.size():
@@ -26969,14 +27050,15 @@ func _get_retreat_deck_for_card(card: Card) -> DrawDeckButtonScript:
 		return null
 	return deck
 
-func _draw_retreat_deck_glow(card: Card, to_preview: Transform2D) -> void:
-	var deck := _get_retreat_deck_for_card(card)
-	if deck == null:
-		return
-	var stack_rect := to_preview * (deck.get_global_transform() * deck.get_stack_rect())
-	if not stack_rect.has_area():
-		return
-	PaintedTargetingScript.draw_card_outline(_retreat_preview_layer, stack_rect, RETREAT_CHOICE_COLOR, 8.0, _get_retreat_preview_pulse())
+func _sync_retreat_deck_highlights() -> void:
+	var first_deck: DrawDeckButtonScript = null
+	var second_deck: DrawDeckButtonScript = null
+	if is_instance_valid(_retreat_preview_layer) and _retreat_preview_layer.visible and _retreat_preview_returns_to_decks:
+		first_deck = _get_retreat_deck_for_card(game_manager.get_card_by_uid(_pending_retreat_uid))
+		second_deck = _get_retreat_deck_for_card(game_manager.get_card_by_uid(_pending_retreat_opposing_uid))
+	for deck_button: DrawDeckButtonScript in [draw_button, _opponent_draw_deck]:
+		if is_instance_valid(deck_button):
+			deck_button.slot_highlighted = deck_button == first_deck or deck_button == second_deck
 
 func _draw_retreat_deck_arrow(card: Card, card_rect: Rect2, to_preview: Transform2D, bend_side: float) -> void:
 	var deck := _get_retreat_deck_for_card(card)
@@ -26986,23 +27068,44 @@ func _draw_retreat_deck_arrow(card: Card, card_rect: Rect2, to_preview: Transfor
 	if card_rect.has_point(end):
 		return
 	var start := _get_retreat_arrow_edge(card_rect, end)
-	var bend := clampf(start.distance_to(end) * 0.28, 22.0, 96.0)
+	var bend := minf(start.distance_to(end) * 0.28, 96.0)
 	var control := start.lerp(end, 0.5) + Vector2(0.0, bend * bend_side)
 	# Keep the curve outside the card when it leaves through the top or bottom.
 	if is_equal_approx(start.y, card_rect.position.y):
 		control.y = minf(control.y, start.y)
 	elif is_equal_approx(start.y, card_rect.end.y):
 		control.y = maxf(control.y, start.y)
-	_draw_retreat_preview_arrow(start, control, end, RETREAT_CHOICE_COLOR, 1.25, posmod(hash(str(card.uid)), 3))
+	start = start.move_toward(card_rect.get_center(), RETREAT_ARROW_CARD_OVERLAP)
+	# One shared variant for both deck arrows: the revised art's variants have very
+	# different silhouettes, so mixing them would make the pair read unevenly.
+	_draw_retreat_preview_arrow(start, control, end, RETREAT_CHOICE_COLOR, 1.25, 0)
 
 func _get_retreat_preview_pulse() -> float:
 	return 0.92 + 0.08 * sin(float(Time.get_ticks_msec()) * 0.0012)
 
 func _draw_retreat_preview_arrow(start: Vector2, control: Vector2, end: Vector2, color: Color, width_scale: float = 1.0, variant: int = 0) -> void:
-	PaintedTargetingScript.draw_arrow(_retreat_preview_layer, start, control, end, color, width_scale, variant, _get_retreat_preview_pulse())
+	var pulse := _get_retreat_preview_pulse()
+	if _retreat_preview_illustrated_arrows:
+		IllustratedTargetingScript.draw_arrow(_retreat_preview_layer, start, control, end, color, width_scale, variant, pulse)
+	else:
+		PaintedTargetingScript.draw_arrow(_retreat_preview_layer, start, control, end, color, width_scale, variant, pulse)
 
 func _draw_retreat_preview_swords(center: Vector2, sword_scale: float) -> void:
-	PaintedTargetingScript.draw_swords(_retreat_preview_layer, center, sword_scale, _get_retreat_preview_pulse())
+	var pulse := _get_retreat_preview_pulse()
+	if _retreat_preview_illustrated_arrows:
+		IllustratedTargetingScript.draw_swords(_retreat_preview_layer, center, sword_scale, pulse)
+	else:
+		PaintedTargetingScript.draw_swords(_retreat_preview_layer, center, sword_scale, pulse)
+
+## Card test scenarios use this to compare the revised targeting art against the
+## older vibrant arrows. The preview redraws every frame while visible.
+func set_retreat_preview_illustrated_arrows(enabled: bool) -> void:
+	_retreat_preview_illustrated_arrows = enabled
+	if is_instance_valid(_retreat_preview_layer):
+		_retreat_preview_layer.queue_redraw()
+
+func uses_retreat_preview_illustrated_arrows() -> bool:
+	return _retreat_preview_illustrated_arrows
 
 func _hide_retreat_prompt() -> void:
 	var was_open := is_instance_valid(_retreat_prompt_panel)
@@ -27015,6 +27118,7 @@ func _hide_retreat_prompt() -> void:
 	_retreat_prompt_choices = null
 	_retreat_preview_layer = null
 	if was_open:
+		_sync_retreat_deck_highlights()
 		_refresh_retreat_card_highlights(_pending_retreat_uid)
 		_refresh_retreat_card_highlights(_pending_retreat_opposing_uid)
 
@@ -30546,6 +30650,8 @@ func _ring_opponent_turn_bell(player_index: int) -> void:
 
 func _on_match_move_validated(move: Dictionary) -> void:
 	var move_type := str(move.get("type", ""))
+	if not _is_networked_client and game_event_broadcaster == null:
+		_show_opponent_action_presentation(match_manager.get_move_presentation(move, game_manager.get_feedback_viewer()))
 	if MatchCommandRegistry.is_priority_response(move_type):
 		_clear_deferred_turn_action_after_opponent_priority()
 	if move_type == "end_turn" and not _is_networked_client:
@@ -33737,6 +33843,43 @@ func _debug_log_full_state(context: String, data: Dictionary, state: Dictionary)
 		_debug_serialized_stack_summary(state),
 	])
 
+func _show_opponent_action_presentation(data: Dictionary) -> void:
+	if data.is_empty() or _game_finished or _is_match_replay_open():
+		return
+	var zone := CardAction._dict_to_zone(data.get("zone", {}), game_manager)
+	var zone_ui := _get_zone_ui_for_zone(zone)
+	var has_slot := is_instance_valid(zone_ui) and zone_ui.is_visible_in_tree()
+	var art: Texture2D = null
+	if not has_slot or zone.cards.is_empty():
+		art = UITextureCache.get_texture(str(data.get("art_path", "")))
+	if not has_slot and art == null:
+		return
+	var anchor_rect := zone_ui.get_card_visual_global_rect() if has_slot else Rect2(
+		board_separator.get_global_rect().get_center() - Vector2(48.0, 68.0), Vector2(96.0, 136.0))
+	if not anchor_rect.has_area():
+		return
+	if is_instance_valid(_opponent_action_preview):
+		_opponent_action_preview.hide()
+		_opponent_action_preview.queue_free()
+	var preview := Node2D.new()
+	preview.z_index = DECISION_PROMPT_Z_INDEX - 1
+	preview.z_as_relative = false
+	add_child(preview)
+	_opponent_action_preview = preview
+	var rect := preview.get_global_transform().affine_inverse() * anchor_rect
+	preview.draw.connect(func() -> void:
+		if art != null:
+			var source_size := art.get_size()
+			var fit := maxf(rect.size.x / source_size.x, rect.size.y / source_size.y)
+			var crop_size := rect.size / fit
+			preview.draw_texture_rect_region(art, rect, Rect2((source_size - crop_size) * 0.5, crop_size))
+		PaintedTargetingScript.draw_card_outline(preview, rect, FIGHT_CHOICE_COLOR)
+	)
+	var fade := preview.create_tween()
+	fade.tween_interval(STACK_ACTION_LINGER_SECONDS - OPPONENT_ACTION_FADE_SECONDS)
+	fade.tween_property(preview, "modulate:a", 0.0, OPPONENT_ACTION_FADE_SECONDS)
+	fade.tween_callback(preview.queue_free)
+
 func _apply_full_state(data: Dictionary) -> void:
 	if bool(data.get("priority_response", false)):
 		_clear_deferred_turn_action_after_opponent_priority()
@@ -33765,7 +33908,10 @@ func _apply_full_state(data: Dictionary) -> void:
 		var shelve_sources := _capture_visible_shelve_sources()
 		var void_sources := _capture_card_void_sources()
 		var previous_abyss_uids: Dictionary = {}
+		var previously_empty_decks: Array[int] = []
 		for player in game_manager.players:
+			if player.deck_zone.cards.is_empty():
+				previously_empty_decks.append(game_manager.players.find(player))
 			for card in player.abyss_zone.cards:
 				if card != null:
 					previous_abyss_uids[card.uid] = true
@@ -33806,8 +33952,11 @@ func _apply_full_state(data: Dictionary) -> void:
 					_pending_hand_arrivals[card.uid] = hand_sources.get(card.uid, _get_hand_arrival_source(null))
 		for source in shelve_sources:
 			var shelved_card := game_manager.get_card_by_uid(str(source["card_uid"]))
-			if shelved_card != null:
-				_start_card_shelve_animation(shelved_card, source)
+			if shelved_card != null and shelved_card.card_owner != null:
+				var owner := shelved_card.card_owner
+				var deck_was_empty := game_manager.players.find(owner) in previously_empty_decks \
+					and not owner.deck_zone.cards.is_empty() and owner.deck_zone.cards[0] == shelved_card
+				_start_card_shelve_animation(shelved_card, source, deck_was_empty)
 		for uid in _selection_card_move_sources.keys():
 			var moved_card := game_manager.get_card_by_uid(str(uid))
 			if moved_card == null or moved_card.current_zone != _selection_card_move_sources[uid].get("from_zone"):
@@ -33925,6 +34074,7 @@ func _apply_full_state(data: Dictionary) -> void:
 			_restore_priority_prompt_from_authoritative_state()
 	_update_waiting_overlay()
 	_sync_deferred_turn_action_after_opponent_priority()
+	_show_opponent_action_presentation(data.get("opponent_action_presentation", {}))
 
 func _play_network_ui_sound_cues(raw_cues: Variant) -> void:
 	if not is_visible_in_tree() or not (raw_cues is Array):
@@ -34846,7 +34996,6 @@ func _on_allow_ai_attack() -> void:
 	pass
 
 func _on_player_mana_changed(_new_mana: int) -> void:
-	_invalidate_cached_board_layouts()
 	_refresh_visible_mana_globes()
 	_request_ui_refresh()
 
@@ -34874,7 +35023,6 @@ func _on_player_followers_changed(_new_followers: int) -> void:
 	_sync_follower_casualties_for_player(player1, _new_followers, true)
 	_sync_follower_casualty_overlay()
 	_show_followers_attack_result_on_god(player1, _new_followers)
-	_invalidate_cached_board_layouts()
 	_refresh_visible_mana_globes()
 	_request_ui_refresh()
 
@@ -34882,17 +35030,14 @@ func _on_enemy_followers_changed(_new_followers: int) -> void:
 	_sync_follower_casualties_for_player(player2, _new_followers, true)
 	_sync_follower_casualty_overlay()
 	_show_followers_attack_result_on_god(player2, _new_followers)
-	_invalidate_cached_board_layouts()
 	_refresh_visible_mana_globes()
 	_request_ui_refresh()
 
 func _on_player_guard_changed(_new_guard: int) -> void:
-	_invalidate_cached_board_layouts()
 	_refresh_visible_mana_globes()
 	_request_ui_refresh()
 
 func _on_enemy_guard_changed(_new_guard: int) -> void:
-	_invalidate_cached_board_layouts()
 	_refresh_visible_mana_globes()
 	_request_ui_refresh()
 
@@ -35503,8 +35648,9 @@ func _should_prepare_magical_card_on_drop(card: Card, is_drag_prepare: bool = fa
 
 func _on_card_drag_released(card: Card, drop_pos: Vector2, card_rotated: bool, card_stealth: bool) -> void:
 	# A board drop ends any hand-reorder preview that was still live.
-	_hand_reorder_preview_slot = -1
-	_layout_fan()
+	if _hand_reorder_preview_slot != -1:
+		_hand_reorder_preview_slot = -1
+		_layout_fan()
 	if _game_finished:
 		update_ui()
 		return

@@ -413,7 +413,8 @@ func _broadcast_full_state_for_move(move: Dictionary) -> void:
 	_broadcast_action_state(
 		func(viewer: Player) -> String: return _label_for_move(move, viewer),
 		_consume_pending_ui_sound_cues(_ui_sound_cues_for_move(move)),
-		MatchCommandRegistryScript.is_priority_response(str(move.get("type", "")))
+		MatchCommandRegistryScript.is_priority_response(str(move.get("type", ""))),
+		func(viewer: Player) -> Dictionary: return match_manager.get_move_presentation(move, viewer) if match_manager != null else {}
 	)
 
 func _broadcast_full_state_for_action(action: CardAction) -> void:
@@ -421,21 +422,28 @@ func _broadcast_full_state_for_action(action: CardAction) -> void:
 		return
 	_broadcast_action_state(
 		func(viewer: Player) -> String: return _label_for_resolved_action(action, viewer),
-		_consume_pending_ui_sound_cues()
+		_consume_pending_ui_sound_cues(),
+		false,
+		func(viewer: Player) -> Dictionary: return match_manager.get_resolved_action_presentation(action, viewer) if match_manager != null else {}
 	)
 
-func _broadcast_action_state(label_for_viewer: Callable, ui_sound_cues: Array[String], priority_response: bool = false) -> void:
+func _broadcast_action_state(label_for_viewer: Callable, ui_sound_cues: Array[String], priority_response: bool = false, presentation_for_viewer: Callable = Callable()) -> void:
 	_action_log_event_id += 1
 	# Format at the time of the event, including for viewers who are absent.
 	# A later reveal cannot change what an earlier event disclosed.
 	for player_index in range(game_manager.players.size()):
-		var message: String = label_for_viewer.call(_viewer_for_player_index(player_index))
+		var viewer := _viewer_for_player_index(player_index)
+		var message: String = label_for_viewer.call(viewer)
 		_record_action_log_entry(player_index, message)
 		var peer_id: int = network_manager.player_peer_ids.get(player_index, -1)
 		if peer_id <= 0:
 			continue
 		var event_data := _build_full_state_event_data(player_index, message, [], ui_sound_cues)
 		event_data["log_action"] = true
+		if presentation_for_viewer.is_valid():
+			var presentation: Dictionary = presentation_for_viewer.call(viewer)
+			if not presentation.is_empty():
+				event_data["opponent_action_presentation"] = presentation
 		if priority_response:
 			event_data["priority_response"] = true
 		if peer_id == 1:
@@ -444,7 +452,7 @@ func _broadcast_action_state(label_for_viewer: Callable, ui_sound_cues: Array[St
 			network_manager.broadcast_event_to_peer(peer_id, "full_state", event_data)
 	var spectator_message: String = label_for_viewer.call(_viewer_for_player_index(GameState.SPECTATOR_VIEWER_INDEX))
 	_record_action_log_entry(GameState.SPECTATOR_VIEWER_INDEX, spectator_message)
-	_send_full_state_to_spectators(spectator_message, ui_sound_cues, true)
+	_send_full_state_to_spectators(spectator_message, ui_sound_cues, true, presentation_for_viewer)
 
 func _record_action_log_entry(viewer_index: int, message: String) -> void:
 	var entry := message.strip_edges()
@@ -461,7 +469,7 @@ func _record_action_log_entry(viewer_index: int, message: String) -> void:
 ## once per visibility class and reuse it for each spectator peer in that
 ## class, so spectator count no longer multiplies the host's serialization
 ## work per broadcast.
-func _send_full_state_to_spectators(action_message: String, ui_sound_cues: Array[String] = [], log_action: bool = false) -> void:
+func _send_full_state_to_spectators(action_message: String, ui_sound_cues: Array[String] = [], log_action: bool = false, presentation_for_viewer: Callable = Callable()) -> void:
 	if network_manager == null or network_manager.spectator_peer_ids.is_empty():
 		return
 	var event_data_by_visibility: Dictionary = {}
@@ -477,6 +485,10 @@ func _send_full_state_to_spectators(action_message: String, ui_sound_cues: Array
 			)
 			if log_action:
 				data["log_action"] = true
+			if presentation_for_viewer.is_valid():
+				var presentation: Dictionary = presentation_for_viewer.call(_viewer_for_player_index(GameState.SPECTATOR_VIEWER_INDEX))
+				if not presentation.is_empty():
+					data["opponent_action_presentation"] = presentation
 			event_data_by_visibility[visibility_key] = data
 		var event_data: Dictionary = event_data_by_visibility[visibility_key]
 		network_manager.broadcast_event_to_peer(int(peer_id), "full_state", event_data)
