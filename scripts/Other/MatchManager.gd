@@ -3270,14 +3270,15 @@ func get_move_presentation(move: Dictionary, viewer: Player) -> Dictionary:
 func _get_opponent_board_presentation(source: Card, actor: Player, viewer: Player, display_zone: Zone = null) -> Dictionary:
 	if source == null or actor == null or viewer == null or actor == viewer or source.current_zone == null:
 		return {}
+	var actor_index := game_manager.players.find(actor)
 	var zone := source.current_zone
 	if zone.is_board_zone():
-		return {"zone": CardAction._zone_to_dict(zone, game_manager)}
+		return {"zone": CardAction._zone_to_dict(zone, game_manager), "actor_index": actor_index}
 	if zone.zone_type not in [Zone.ZoneType.GRAVEYARD, Zone.ZoneType.ABYSS] or source.is_hidden_from_viewer(viewer):
 		return {}
 	# Only carry art for a source in a public pile. Hidden board cards only
 	# highlight their slot, which is already visible to both players.
-	return {"zone": CardAction._zone_to_dict(display_zone, game_manager), "art_path": source.art_path}
+	return {"zone": CardAction._zone_to_dict(display_zone, game_manager), "actor_index": actor_index, "art_path": source.art_path}
 
 func _should_linger_authoritative_stack_resolution(action: CardAction = null) -> bool:
 	if action != null and (_stack_action_has_resolution_animation(action) \

@@ -5629,9 +5629,7 @@ func _append_action_log_message(message: String, capture_replay: bool = true) ->
 		_refresh_action_log()
 
 func _clear_game_log() -> void:
-	if is_instance_valid(_opponent_action_preview):
-		_opponent_action_preview.queue_free()
-	_opponent_action_preview = null
+	_clear_opponent_action_presentation()
 	_action_log_messages.clear()
 	_last_logged_action_text = ""
 	_last_network_action_log_event_id = -1
@@ -31740,6 +31738,7 @@ func _on_observer_perspective_button_pressed() -> void:
 	if not _is_observer_mode or game_manager == null or game_manager.players.size() < 2:
 		return
 	_observer_perspective_player_index = 1 if _observer_perspective_player_index == 0 else 0
+	_clear_opponent_action_presentation()
 	_hide_hand_hover_preview()
 	_close_context_menu()
 	_invalidate_cached_board_layouts()
@@ -33843,9 +33842,19 @@ func _debug_log_full_state(context: String, data: Dictionary, state: Dictionary)
 		_debug_serialized_stack_summary(state),
 	])
 
+func _clear_opponent_action_presentation() -> void:
+	if is_instance_valid(_opponent_action_preview):
+		_opponent_action_preview.hide()
+		_opponent_action_preview.queue_free()
+	_opponent_action_preview = null
+
 func _show_opponent_action_presentation(data: Dictionary) -> void:
 	if data.is_empty() or _game_finished or _is_match_replay_open():
 		return
+	if _is_observer_mode:
+		var viewed_player_index := game_manager.players.find(_get_display_player())
+		if viewed_player_index >= 0 and int(data.get("actor_index", -1)) == viewed_player_index:
+			return
 	var zone := CardAction._dict_to_zone(data.get("zone", {}), game_manager)
 	var zone_ui := _get_zone_ui_for_zone(zone)
 	var has_slot := is_instance_valid(zone_ui) and zone_ui.is_visible_in_tree()
@@ -33858,9 +33867,7 @@ func _show_opponent_action_presentation(data: Dictionary) -> void:
 		board_separator.get_global_rect().get_center() - Vector2(48.0, 68.0), Vector2(96.0, 136.0))
 	if not anchor_rect.has_area():
 		return
-	if is_instance_valid(_opponent_action_preview):
-		_opponent_action_preview.hide()
-		_opponent_action_preview.queue_free()
+	_clear_opponent_action_presentation()
 	var preview := Node2D.new()
 	preview.z_index = DECISION_PROMPT_Z_INDEX - 1
 	preview.z_as_relative = false
