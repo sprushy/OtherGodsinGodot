@@ -303,7 +303,7 @@ func load_featured_card_test_scenario() -> void:
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new(), Smite.new()]
+	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new(), Smite.new(), TheChainedGhostOfAthens.new()]
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
@@ -325,6 +325,8 @@ func load_featured_card_test_scenario() -> void:
 				load_power_gate_test_scenario()
 			elif chosen is Smite:
 				load_auto_pass_opposing_target_test_scenario()
+			elif chosen is TheChainedGhostOfAthens:
+				load_the_chained_ghost_of_athens_test_scenario()
 			else:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		Callable(), "", "", true, false
@@ -2330,5 +2332,59 @@ func load_power_gate_test_scenario() -> void:
 		"Power Gate Test: your locked powers are Ancient (Sumerian gate), Norse and Olympic; the gates are see-through so your card stays visible, and clearer on hover. "
 		+ "The opponent holds Tian, Nahuatl and Triskelion (Celtic) gates - pass the turn to open those. "
 		+ "Unlock a power to play its gate's opening sequence. Both sides have 20 mana."
+	)
+	update_ui()
+
+func load_the_chained_ghost_of_athens_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+
+	# P1's face-up Ghost locks P2's creature activations while on the field.
+	var ghost := TheChainedGhostOfAthens.new()
+	_place_test_board_card(player1, player1.frontline_zones[2], ghost)
+	# Friendly creature on P1's side to show the lock only affects the opponent.
+	_place_test_board_card(player1, player1.reserve_zones[2], BrownBear.new(), Card.CreatureMode.DEFENSIVE)
+
+	# P2's Mage can Engage the Incorporeal Ghost; the Animal cannot.
+	_place_test_board_card(player2, player2.frontline_zones[2], Nimue.new(), Card.CreatureMode.AGGRESSIVE)
+	# A creature with an activated ability so the Clanking Chains lock can be tested.
+	_place_test_board_card(player2, player2.frontline_zones[1], ClayEaters.new(), Card.CreatureMode.AGGRESSIVE)
+	# A non-Spirit/Mage so Incorporeal blocks engagement.
+	_place_test_board_card(player2, player2.frontline_zones[0], BrownBear.new(), Card.CreatureMode.AGGRESSIVE)
+
+	_add_test_hand_card(player1, BrownBear.new())
+	_add_test_hand_card(player2, DivineLightning.new())
+
+	player1.spend_mana(player1.mana)
+	player1.gain_mana(12)
+	player2.spend_mana(player2.mana)
+	player2.gain_mana(12)
+	player1.followers = 100
+	player2.followers = 100
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+	player1.has_summoned_this_turn = false
+	player2.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	player1.is_turn_player = true
+	player2.is_turn_player = false
+	selected_card = null
+	selected_attacker = null
+	selected_interceptor = null
+	_test_turn_owner = player1
+	_test_turn_opponent = player2
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = (
+		"Chained Ghost of Athens Test. Choose Mana for upkeep. "
+		+ "The face-up Ghost locks P2's creature activations (try activating Clay-Eaters' Geophagia; the neutral chained lock should flash). "
+		+ "Incorporeal: only P2's Nimue (Mage) can Engage the Ghost; the Brown Bear cannot. "
+		+ "Sleep and Poison immunity on the Ghost. "
+		+ "Turn the Ghost face-down (Stealth) to disable Clanking Chains."
 	)
 	update_ui()

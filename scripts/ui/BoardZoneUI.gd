@@ -3915,6 +3915,9 @@ func _add_binding_badge(overlay: Control, card: Card, target: Card, viewer: Play
 	badge.mouse_filter = Control.MOUSE_FILTER_PASS
 	_connect_badge_hover(badge, tooltip, target)
 	var badge_top := 32.0 if _is_card_targeted_on_stack(card) else _get_badge_row_top()
+	var ability_badge := overlay.get_node_or_null("BoardCardCustomAbilityBadge") as Control
+	if ability_badge != null:
+		badge_top = maxf(badge_top, ability_badge.offset_bottom + BADGE_ROW_GAP)
 	var badge_right := -6.0 - float(index) * (DEBUFF_BADGE_SIZE + DEBUFF_AFFORDANCE_GAP)
 	if index == 0 and _is_card_publicly_identified(card) and viewer != null and card.card_owner == viewer:
 		badge_right -= DEBUFF_BADGE_SIZE + DEBUFF_AFFORDANCE_GAP
@@ -3967,6 +3970,41 @@ func _add_debuff_affordances(overlay: Control, card: Card) -> void:
 		_flash_dromi_drain_badge(badge, entry)
 
 		badge_position += position_step
+
+func _add_power_mute_badge(overlay: Control, card: Card) -> void:
+	if not card.is_power or not card.is_muted:
+		return
+	var preview := _make_debuff_source_preview({"preview_texture": SILENCE_DEBUFF_TEXTURE})
+	var badge_content := preview
+	var tooltip := "Silenced"
+	if card.mute_turns_remaining > 0:
+		var row := HBoxContainer.new()
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_theme_constant_override("separation", 0)
+		preview.custom_minimum_size.x = DEBUFF_BADGE_SIZE - 2.0
+		row.add_child(preview)
+		var turn_count := Label.new()
+		turn_count.text = str(card.mute_turns_remaining)
+		turn_count.custom_minimum_size.x = 24.0
+		turn_count.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		turn_count.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		turn_count.add_theme_font_size_override("font_size", 18)
+		turn_count.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(turn_count)
+		badge_content = row
+		tooltip = "Muted for %d more owner turn%s" % [
+			card.mute_turns_remaining,
+			"" if card.mute_turns_remaining == 1 else "s",
+		]
+	var badge := DebuffBadgeScript.create(badge_content)
+	badge.mouse_filter = Control.MOUSE_FILTER_PASS
+	_connect_badge_hover(badge, tooltip)
+	badge.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	badge.offset_left = 6.0
+	badge.offset_right = 6.0 + maxf(DEBUFF_BADGE_SIZE, badge.get_combined_minimum_size().x)
+	badge.offset_top = _get_badge_row_top()
+	badge.offset_bottom = badge.offset_top + DEBUFF_BADGE_SIZE
+	overlay.add_child(badge)
 
 func _flash_dromi_drain_badge(badge: Control, entry: Dictionary) -> void:
 	var now := Time.get_ticks_msec()
@@ -5844,34 +5882,6 @@ func _refresh_display() -> void:
 				revealed_haze.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 				revealed_haze.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				fd_overlay.add_child(revealed_haze)
-				var public_power := card as PowerCard
-				if public_power != null and public_power.is_muted and public_power.mute_turns_remaining > 0:
-					var mute_badge := PanelContainer.new()
-					mute_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-					mute_badge.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-					mute_badge.offset_left = 6
-					mute_badge.offset_right = -6
-					mute_badge.offset_top = -26
-					mute_badge.offset_bottom = -6
-					var badge_style := StyleBoxFlat.new()
-					badge_style.bg_color = Color(0.56, 0.18, 0.28, 0.9)
-					badge_style.border_color = Color(1.0, 0.76, 0.84, 0.95)
-					badge_style.corner_radius_top_left = 6
-					badge_style.corner_radius_top_right = 6
-					badge_style.corner_radius_bottom_left = 6
-					badge_style.corner_radius_bottom_right = 6
-					for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-						badge_style.set_border_width(side, 1)
-					mute_badge.add_theme_stylebox_override("panel", badge_style)
-					var mute_lbl := Label.new()
-					mute_lbl.text = "Muted %d" % public_power.mute_turns_remaining
-					mute_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-					mute_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-					mute_lbl.add_theme_font_size_override("font_size", 11)
-					mute_lbl.add_theme_color_override("font_color", Color(1.0, 0.95, 0.98))
-					mute_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-					mute_badge.add_child(mute_lbl)
-					fd_overlay.add_child(mute_badge)
 			elif is_own_hidden_card and not use_prepared_magical_cover and active_god_preview == null:
 				var haze := ColorRect.new()
 				# Own locked powers read more clearly while hovered.
@@ -5936,6 +5946,7 @@ func _refresh_display() -> void:
 			if _fd_is_def:
 				DefenseShieldOverlayScript.ensure_on(fd_overlay, DefenseShieldOverlayScript.LAYOUT_STAT_UNDER, 1.0, card.is_stealth)
 			_add_snow_v2_card_weather_overlay(fd_overlay, card, false)
+			_add_power_mute_badge(fd_overlay, card)
 			_defense_overlay = fd_overlay if _fd_is_def else null
 			_raised_overlay  = fd_overlay if (_fd_is_def or card.is_stealth) else null
 			z_index = _get_resting_z_index()
@@ -6089,34 +6100,7 @@ func _refresh_display() -> void:
 				if show_champions_call_badge:
 					_add_champions_call_badge(god_overlay, card, glow_champions_call_badge)
 				_add_god_custom_ability_badge(god_overlay, card)
-				if card.is_power and card.is_muted and card.mute_turns_remaining > 0:
-					var muted_badge := PanelContainer.new()
-					muted_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-					muted_badge.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-					muted_badge.offset_left = 6
-					muted_badge.offset_right = -6
-					muted_badge.offset_top = -26
-					muted_badge.offset_bottom = -6
-					var muted_style := StyleBoxFlat.new()
-					var muted_badge_viewer := _get_viewer_player()
-					muted_style.bg_color = Color(0.22, 0.14, 0.34, 0.9) if card.get_controller() == muted_badge_viewer else Color(0.56, 0.18, 0.28, 0.9)
-					muted_style.border_color = Color(0.82, 0.9, 1.0, 0.95) if card.get_controller() == muted_badge_viewer else Color(1.0, 0.76, 0.84, 0.95)
-					muted_style.corner_radius_top_left = 6
-					muted_style.corner_radius_top_right = 6
-					muted_style.corner_radius_bottom_left = 6
-					muted_style.corner_radius_bottom_right = 6
-					for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-						muted_style.set_border_width(side, 1)
-					muted_badge.add_theme_stylebox_override("panel", muted_style)
-					var muted_lbl := Label.new()
-					muted_lbl.text = "Muted %d" % card.mute_turns_remaining
-					muted_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-					muted_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-					muted_lbl.add_theme_font_size_override("font_size", 11)
-					muted_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0))
-					muted_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-					muted_badge.add_child(muted_lbl)
-					god_overlay.add_child(muted_badge)
+				_add_power_mute_badge(god_overlay, card)
 				_add_creature_action_symbols(god_overlay, card)
 				_add_stance_switch_symbol(god_overlay, card)
 				_add_follower_count_badge(god_overlay)
@@ -6223,13 +6207,13 @@ func _refresh_display() -> void:
 		_add_sleep_affordance(card_overlay, card)
 		if not card.is_stealth or card.get_controller() == board_viewer or card.is_temporarily_revealed() or _viewer_reveals_hidden_cards(board_viewer):
 			_add_equipment_affordances(card_overlay, card)
-			_add_binding_affordances(card_overlay, card)
 			_add_boon_affordances(card_overlay, card)
 			_add_debuff_affordances(card_overlay, card)
 			_add_nimue_badges(card_overlay, card)
 			_add_white_serpent_medicine_badge(card_overlay, card)
 			_add_creature_ability_badge(card_overlay, card)
 			_add_board_card_custom_ability_badge(card_overlay, card)
+			_add_binding_affordances(card_overlay, card)
 
 		# VBox fills the zone; spacer pushes the stat label to the bottom
 		var vbox := VBoxContainer.new()
@@ -6357,33 +6341,7 @@ func _refresh_display() -> void:
 				res_badge.tooltip_text = "RES:\n" + breakdown
 				res_badge.mouse_filter = Control.MOUSE_FILTER_PASS
 
-		if card.is_power and card.is_muted and card.mute_turns_remaining > 0:
-			var muted_badge := PanelContainer.new()
-			muted_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			muted_badge.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-			muted_badge.offset_left = 6
-			muted_badge.offset_right = -6
-			muted_badge.offset_top = -26
-			muted_badge.offset_bottom = -6
-			var muted_style := StyleBoxFlat.new()
-			muted_style.bg_color = Color(0.22, 0.14, 0.34, 0.9) if card.get_controller() == board_viewer else Color(0.56, 0.18, 0.28, 0.9)
-			muted_style.border_color = Color(0.82, 0.9, 1.0, 0.95) if card.get_controller() == board_viewer else Color(1.0, 0.76, 0.84, 0.95)
-			muted_style.corner_radius_top_left = 6
-			muted_style.corner_radius_top_right = 6
-			muted_style.corner_radius_bottom_left = 6
-			muted_style.corner_radius_bottom_right = 6
-			for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-				muted_style.set_border_width(side, 1)
-			muted_badge.add_theme_stylebox_override("panel", muted_style)
-			var muted_lbl := Label.new()
-			muted_lbl.text = "Muted %d" % card.mute_turns_remaining
-			muted_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			muted_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-			muted_lbl.add_theme_font_size_override("font_size", 11)
-			muted_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0))
-			muted_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			muted_badge.add_child(muted_lbl)
-			card_overlay.add_child(muted_badge)
+		_add_power_mute_badge(card_overlay, card)
 
 		_add_intercept_preview_badge(card_overlay, card)
 		_add_creature_action_symbols(card_overlay, card, has_hover_stat_badge)

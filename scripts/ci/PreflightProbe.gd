@@ -129,6 +129,8 @@ func run() -> bool:
 	_check_bot_prepare_and_reflect(failures)
 	_check_bot_prepare_combat_tricks(failures)
 	_check_bot_eris_battle_cry_sweep(failures)
+	_check_eris_battle_cry_combat(failures)
+	_check_foolish_optimism_frontline(failures)
 	_check_bot_art_of_war(failures)
 	_check_bot_namburbi_combat_ward(failures)
 	_check_bot_speed_one_stealth(failures)
@@ -3527,6 +3529,119 @@ func _check_bot_eris_battle_cry_sweep(failures: PackedStringArray) -> void:
 	var bare_plan := bot._get_best_strategy_action([], {})
 	if bare_plan.get("command", {}).get("type") == "activate_prepared_hex":
 		failures.append("Bot planned Eris' Battle Cry activation without a wall to intercept the compelled attacks")
+
+func _check_eris_battle_cry_combat(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 4
+	game._upkeep_resolved_turn = game.turn_number
+	player.followers = 50
+	opponent.followers = 50
+	var manager := _new_fixture_match(game)
+
+	var wall := Afanc.new()
+	wall.card_owner = player
+	player.frontline_zones[0].add_card(wall)
+	var ferocious := FerociousDefence.new()
+	ferocious.card_owner = player
+	ferocious.is_face_down = false
+	player.power_zones[0].add_card(ferocious)
+	var fast := CreatureCard.new()
+	fast.card_owner = opponent
+	fast.strength = 24
+	fast.speed = 3
+	opponent.frontline_zones[1].add_card(fast)
+	var slow := CreatureCard.new()
+	slow.card_owner = opponent
+	slow.strength = 22
+	slow.speed = 1
+	opponent.frontline_zones[0].add_card(slow)
+	var hidden := CreatureCard.new()
+	hidden.card_owner = opponent
+	hidden.is_face_down = true
+	hidden.is_stealth = true
+	opponent.frontline_zones[2].add_card(hidden)
+
+	var eris := ErisBattleCry.new()
+	eris.card_owner = player
+	player.reserve_zones[0].add_card(eris)
+	var activation := CardAction.new()
+	activation.type = CardAction.Type.ABILITY
+	activation.card = eris
+	activation.source_player = player
+	game.push_to_stack(activation)
+	manager.resolve_action(activation)
+	if manager.pending_compelled_attack_action == null:
+		failures.append("Eris' Battle Cry offered attack priority before locking in the first target")
+		return
+	for attacker: Card in [fast, slow]:
+		for _step in range(4):
+			manager.advance_priority()
+		var pending := manager.pending_compelled_attack_action
+		if pending == null or pending.attacker != attacker:
+			failures.append("Eris' Battle Cry did not prompt for each attacker in speed order")
+			return
+		if not manager.process_command({
+			"type": "compelled_attack_choice",
+			"source_uid": eris.uid,
+			"attacker_uid": attacker.uid,
+			"target_player_index": 0,
+		}):
+			failures.append("Eris' Battle Cry rejected a legal Follower target")
+			return
+		var intercept := manager.get_pending_intercept_prompt_data(player)
+		if str(intercept.get("attacker_uid", "")) != attacker.uid:
+			failures.append("Eris' Battle Cry did not offer interception for the chosen target")
+			return
+		manager.selected_attacker = null
+		manager.pending_attack_target = null
+		if not manager.process_command({
+			"type": "intercept_decision",
+			"_prompt_id": intercept.get("_prompt_id", -1),
+			"interceptor_uid": wall.uid if attacker == fast else "",
+		}):
+			failures.append("Eris' Battle Cry rejected an intercept decision")
+			return
+	for _step in range(4):
+		manager.advance_priority()
+	if fast.current_zone != opponent.graveyard_zone or wall.current_zone != player.frontline_zones[0]:
+		failures.append("Eris' Battle Cry did not apply Ferocious Defence to the intercepted attacker")
+	if player.followers != 44 or opponent.followers != 34:
+		failures.append("Eris' Battle Cry did not apply intercepted and direct Follower damage")
+	if not game.action_stack.is_empty() or not game.resolving_stack_actions.is_empty():
+		failures.append("Eris' Battle Cry left the stack locked after the last attack")
+	if not hidden.is_stealth or not hidden.is_face_down:
+		failures.append("Eris' Battle Cry revealed a Stealthed creature")
+
+func _check_foolish_optimism_frontline(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	for side in game.players:
+		for row in [side.frontline_zones, side.reserve_zones]:
+			var creature := CreatureCard.new()
+			creature.card_owner = side
+			creature.level = 3
+			row[0].add_card(creature)
+	var attacker: Card = opponent.frontline_zones[0].cards[0]
+	var defender: Card = player.frontline_zones[0].cards[0]
+	opponent.reserve_zones[0].cards[0].level = 1
+	player.reserve_zones[0].cards[0].level = 5
+	var optimism := FoolishOptimism.new()
+	optimism.card_owner = player
+	if optimism.get_lowest_level_attacker_choices(game) != [attacker] \
+			or optimism.get_highest_level_defender_choices(game) != [defender]:
+		failures.append("Foolish Optimism considered Reserve creatures when choosing level extrema")
+		return
+	optimism.resolve_with_choices(game, attacker, defender)
+	if game.action_stack.is_empty() or game.action_stack.back().attacker != attacker \
+			or game.action_stack.back().target != defender:
+		failures.append("Foolish Optimism did not declare its selected frontline combat")
 
 func _check_bot_art_of_war(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()

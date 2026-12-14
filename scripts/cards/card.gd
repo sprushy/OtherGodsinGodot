@@ -1610,6 +1610,7 @@ func mute_for_turns(turns: int, game_manager: GameManager = null) -> void:
 	if game_manager != null and game_manager.current_player == card_owner:
 		_mute_applied_owner_turn_number = game_manager.turn_number
 	_process_mute_state_change(game_manager, was_muted)
+	_emit_visual_state_changed()
 
 func mute_permanently(game_manager: GameManager = null) -> void:
 	var was_muted := is_muted
@@ -1634,6 +1635,7 @@ func on_turn_end(game_manager: GameManager) -> void:
 		mute_turns_remaining = 0
 		_mute_applied_owner_turn_number = -1
 	_process_mute_state_change(game_manager, was_muted)
+	_emit_visual_state_changed()
 
 # Called for all board/god/power permanents whenever any player's turn begins.
 # Use this for effects keyed to "a turn started", not specifically "your turn started".

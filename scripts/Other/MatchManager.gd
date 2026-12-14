@@ -1045,6 +1045,10 @@ func _prepare_intercept_decision(command: Dictionary, prompt_id: int) -> Diction
 	if entry.is_empty() or str(entry.get("type", "")) != "intercept":
 		move_failed.emit("intercept_decision: no attack is waiting for interception")
 		return outcome
+	var stack_attack := _pending_intercept_stack_action
+	if stack_attack != null and game_manager.action_stack.has(stack_attack):
+		selected_attacker = stack_attack.attacker
+		pending_attack_target = stack_attack.target
 	if selected_attacker == null or pending_attack_target == null:
 		var resolved := _resolve_intercept_prompt_attack(entry)
 		var restored_attacker: Card = resolved.attacker
@@ -2537,10 +2541,7 @@ func _continue_attack_resolution(
 		_clear_pending_humbaba_state()
 		_finish_followers_attack(action, actual_target)
 
-## Compelled attacks (e.g. Eris' Battle Cry) are pushed with no target; the
-## attacker's controller chooses one from the legal candidates when the attack
-## resolves. Pauses here and completes through the "compelled_attack_choice"
-## command once a valid target arrives.
+## A compelled attack needs a target before it can offer interception or priority.
 func _pause_compelled_attack_for_target_choice(action: CardAction) -> bool:
 	if action == null or action.target != null or action.interceptor != null:
 		return false
@@ -2609,46 +2610,12 @@ func _finish_compelled_attack_choice(action: CardAction, chosen_target) -> void:
 	if action == null:
 		return
 	pending_compelled_attack_action = null
+	_clear_deferred_authoritative_action_metadata(action)
+	game_manager.end_stack_action_resolution(action)
 	action.target = chosen_target
-	var attacker_can_continue := _can_continue_declared_attack(action.attacker)
-	var partner_can_continue := _can_continue_declared_attack(action.united_front_partner)
-	var skip_action_tax := bool(action.event_data.get("skip_action_tax", false))
-	if attacker_can_continue and action.attacker != null and is_instance_valid(action.attacker) \
-			and not skip_action_tax \
-			and not game_manager.can_pay_creature_action_mana_cost(action.attacker, "attack"):
-		attacker_can_continue = false
-		action.attacker.spend_major_creature_action()
-		action.attacker.mark_attacked_this_turn()
-	if partner_can_continue and action.united_front_partner != null and is_instance_valid(action.united_front_partner) \
-			and not skip_action_tax \
-			and not game_manager.can_pay_creature_action_mana_cost(action.united_front_partner, "attack"):
-		partner_can_continue = false
-		action.united_front_partner.spend_major_creature_action()
-		action.united_front_partner.mark_attacked_this_turn()
-	if not attacker_can_continue and not partner_can_continue:
-		if action.attacker != null and is_instance_valid(action.attacker):
-			action.attacker.spend_major_creature_action()
-			action.attacker.mark_attacked_this_turn()
-		if action.united_front_partner != null and is_instance_valid(action.united_front_partner):
-			action.united_front_partner.spend_major_creature_action()
-			action.united_front_partner.mark_attacked_this_turn()
-		if action.target is Card:
-			game_manager._clear_combat_engagement_state(action.target)
-		last_resolution_text = _get_declared_attack_fizzle_reason(action.attacker, action.source_player)
-		_complete_deferred_authoritative_action(action, "compelled_attack_choice")
-		return
-	# With the target known, defenders get the same interception window a
-	# declared attack gets before combat commits.
-	if _offer_newly_eligible_interceptors(action):
-		return
-	_continue_attack_resolution(action, attacker_can_continue, partner_can_continue)
-	# If the continuation paused on another prompt (reveal linger, retreat or
-	# Humbaba augury), that flow owns completing this attack action.
-	if _pending_intercept_stack_action != action \
-			and pending_retreat_action != action \
-			and pending_humbaba_action != action \
-			and pending_combat_reveal_linger_action != action:
-		_complete_attack_or_wait_for_graveyard_choice(action, "compelled_attack_choice")
+	# The command still owns the target prompt. Any intercept prompt queues behind
+	# it, and the normal attack resolver handles combat after priority passes.
+	_offer_newly_eligible_interceptors(action)
 
 func _offer_creature_combat_prompts(action: CardAction, target: Card, reveal_before_retreat: bool = true) -> bool:
 	var retreat_prompts := _get_retreat_candidates(action.attacker, target, action.source_player)
@@ -2841,23 +2808,22 @@ func _resolve_creature_combat_now(
 	var has_committed_snapshot := partner == null \
 		and game_manager.has_committed_combat_snapshot(attacker, target)
 	var committed_attackers := _get_active_attackers(action)
+	var attacker_names := _format_card_name_list(committed_attackers) if not committed_attackers.is_empty() else ""
 
 	var finish := func() -> void:
-		var active: Array[Card] = []
 		for combatant in committed_attackers:
 			if combatant.current_zone == null or not combatant.current_zone.is_board_zone():
 				continue
 			combatant.spend_attack_creature_action()
 			combatant.mark_attacked_this_turn()
-			active.append(combatant)
 		var combat_text := ""
 		var target_name := target.get_public_combat_log_display_name()
-		if not active.is_empty():
-			combat_text = "%s fought %s!" % [_format_card_name_list(active), target_name]
+		if not attacker_names.is_empty():
+			combat_text = "%s fought %s!" % [attacker_names, target_name]
 		if action.interceptor != null and not combat_text.is_empty():
 			last_resolution_text = "%s intercepted %s. %s" % [
 				target_name,
-				_format_card_name_list(active),
+				attacker_names,
 				combat_text,
 			]
 		else:
@@ -4078,6 +4044,11 @@ func _advance_authoritative_priority_impl() -> void:
 		_log_authoritative_flow_state("priority_advance:no_stack")
 		return
 	var top_action: CardAction = game_manager.action_stack.back()
+	if top_action.type == CardAction.Type.ATTACK and top_action.target == null \
+			and bool(top_action.event_data.get("compelled_attack", false)):
+		_clear_priority_window_state()
+		resolve_action(top_action)
+		return
 	if pending_combat_reveal_linger_action != null and top_action == pending_combat_reveal_linger_action:
 		_clear_priority_window_state()
 		if _get_authoritative_resolution_tree() == null:
@@ -7601,7 +7572,7 @@ func _process_command_impl(command: Dictionary) -> bool:
 			var defender_uid: String = command.get("defender_uid", "")
 			if attacker_uid == "" or defender_uid == "":
 				spell.send_to_graveyard_if_needed()
-				game_manager.note_player_feedback(spell.card_name + " fizzles.")
+				command["public_log_message"] = spell.card_name + " fizzles."
 				move_validated.emit(command)
 				return true
 			var attacker := game_manager.get_card_by_uid(attacker_uid)
@@ -7614,7 +7585,7 @@ func _process_command_impl(command: Dictionary) -> bool:
 			if attacker not in valid_attackers or defender not in valid_defenders:
 				move_failed.emit("foolish_optimism_choice: invalid tied creature choice")
 				return false
-			game_manager.note_player_feedback(spell.finish_prompt_resolution(game_manager, attacker, defender))
+			command["public_log_message"] = spell.finish_prompt_resolution(game_manager, attacker, defender)
 			move_validated.emit(command)
 			return true
 		"blessed_knights_choice":
@@ -7980,7 +7951,8 @@ func _process_command_impl(command: Dictionary) -> bool:
 					return false
 			elif ca_player_target_allowed:
 				var ca_player_index := int(command.get("target_player_index", -1))
-				if ca_player_index < 0 or ca_player_index >= game_manager.players.size():
+				if ca_player_index < 0 or ca_player_index >= game_manager.players.size() \
+						or game_manager.players[ca_player_index] != game_manager.get_opponent(ca_action.source_player):
 					move_failed.emit("compelled_attack_choice: invalid follower target")
 					return false
 				ca_chosen = game_manager.players[ca_player_index]

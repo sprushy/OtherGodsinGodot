@@ -22695,7 +22695,7 @@ func _resolve_foolish_optimism_prompt(
 			current_defender_choices,
 			on_choose_defender,
 			cancel_resolution,
-			"Choose which tied highest-level face-up friendly creature is attacked for " + card.card_name
+			"Choose which tied highest-level face-up friendly frontline creature is attacked for " + card.card_name
 		)
 
 	var current_attacker_choices := _resolve_prompt_targets(card.get_lowest_level_attacker_choices(game_manager), attacker_choices)
@@ -22712,7 +22712,7 @@ func _resolve_foolish_optimism_prompt(
 		current_attacker_choices,
 		on_choose_attacker,
 		cancel_resolution,
-		"Choose which tied lowest-level face-up opposing creature attacks for " + card.card_name
+		"Choose which tied lowest-level face-up opposing frontline creature attacks for " + card.card_name
 	)
 
 ## The opponent's compelled creature (Eris' Battle Cry) must attack; its
@@ -30889,7 +30889,10 @@ func _on_match_move_validated(move: Dictionary) -> void:
 		"reclaimed_by_nature_choice", "odin_unkindness_choice":
 			_apply_prompt_choice_feedback()
 			return
-		"durinn_secondborn_choice", "first_sage_adapa_choice", "third_sage_enmedugga_choice", "fourth_sage_enmegalamma_choice", "sixth_sage_an_enlilda_choice", "seventh_sage_utuabzu_choice", "lailoken_reveal_choice", "masmassu_priest_reveal_choice", "rally_the_troops_choice", "terror_impact_choice", "fenrir_devour_choice", "gawain_healing_hands_choice", "tatzelwurm_dragon_heart_choice", "byggvir_reveal_choice", "harii_jarl_impact_choice", "gala_tura_destroyed_choice", "kur_jara_tree_of_life_choice", "hunting_tactics_choice", "foolish_optimism_choice", "blessed_knights_choice", "compelled_attack_choice", "tezcatlipoca_active_titlacauan_choice", "freyja_active_open_sessrumnir_choice", "tiamat_active_summon_choice", "mummu_entropy_choice", "nusku_active_core_flame_choice", "nusku_well_of_fire_choice", "apollyons_demiurge_choice", "habrok_breakout_choice":
+		"foolish_optimism_choice":
+			_apply_prompt_choice_feedback(str(move.get("public_log_message", "")))
+			return
+		"durinn_secondborn_choice", "first_sage_adapa_choice", "third_sage_enmedugga_choice", "fourth_sage_enmegalamma_choice", "sixth_sage_an_enlilda_choice", "seventh_sage_utuabzu_choice", "lailoken_reveal_choice", "masmassu_priest_reveal_choice", "rally_the_troops_choice", "terror_impact_choice", "fenrir_devour_choice", "gawain_healing_hands_choice", "tatzelwurm_dragon_heart_choice", "byggvir_reveal_choice", "harii_jarl_impact_choice", "gala_tura_destroyed_choice", "kur_jara_tree_of_life_choice", "hunting_tactics_choice", "blessed_knights_choice", "compelled_attack_choice", "tezcatlipoca_active_titlacauan_choice", "freyja_active_open_sessrumnir_choice", "tiamat_active_summon_choice", "mummu_entropy_choice", "nusku_active_core_flame_choice", "nusku_well_of_fire_choice", "apollyons_demiurge_choice", "habrok_breakout_choice":
 			_clear_reveal_auto_submit_for_command(move)
 			_apply_prompt_choice_feedback()
 			return
@@ -30914,8 +30917,9 @@ func _submit_network_command(command: Dictionary) -> bool:
 	# _submit_prompt_choice_command(), but keeping this avoids stale parser failures.
 	return _submit_prompt_choice_command(command)
 
-func _apply_prompt_choice_feedback() -> void:
-	var feedback := _consume_resolution_feedback()
+func _apply_prompt_choice_feedback(feedback: String = "") -> void:
+	if feedback.is_empty():
+		feedback = _consume_resolution_feedback()
 	if _stack_resolution_paused:
 		_resume_after_deferred_resolution(feedback)
 	else:
@@ -34683,7 +34687,7 @@ func _submit_visible_intercept_choice(interceptor_uid: String) -> bool:
 		_set_action_label_text("No match command transport is available.")
 		return false
 	var submitted := game_input.submit_action(command)
-	if submitted:
+	if submitted and int(_visible_intercept_prompt_signature.get("_prompt_id", -1)) == prompt_id:
 		_hide_intercept_prompt()
 	return submitted
 

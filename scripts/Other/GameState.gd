@@ -258,6 +258,10 @@ static func _serialize_card(card: Card, hidden_mode: int = HIDDEN_MODE_NONE) -> 
 			hidden_data["discard_cost"] = card.discard_cost
 			hidden_data["banish_cost"] = card.banish_cost
 			hidden_data["shelve_cost"] = card.shelve_cost
+		if card.card_type == Card.CardType.POWER:
+			# Mute is visible on the gate even when the Power's identity is hidden.
+			hidden_data["is_muted"] = card.is_muted
+			hidden_data["mute_turns_remaining"] = card.mute_turns_remaining
 		var revealed_res := card.get_revealed_combat_resilience()
 		if revealed_res >= 0:
 			hidden_data["combat_resilience"] = revealed_res
@@ -833,6 +837,8 @@ static func _deserialize_card(cdata: Dictionary) -> Card:
 		placeholder.creature_mode = int(cdata.get("creature_mode", placeholder.creature_mode)) as Card.CreatureMode
 		placeholder.is_god = cdata.get("is_god", false)
 		placeholder.is_power = cdata.get("is_power", false)
+		placeholder.is_muted = cdata.get("is_muted", false)
+		placeholder.mute_turns_remaining = cdata.get("mute_turns_remaining", 0)
 		placeholder.is_token = cdata.get("is_token", false)
 		placeholder.culture = str(cdata.get("culture", ""))
 		placeholder.mana_cost = cdata.get("mana_cost", 0)
