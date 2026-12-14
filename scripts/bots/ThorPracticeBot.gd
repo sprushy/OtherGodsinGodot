@@ -11793,10 +11793,16 @@ func _score_wheel_of_fire_movement(wheel: WheelOfFire, target: Card) -> int:
 			@warning_ignore("integer_division")
 			return value / 3
 		Zone.ZoneType.FRONTLINE:
+			# A paralyzed or attack-locked body takes no actions for the tax to
+			# price and threatens no followers: a creature already bound by
+			# Gleipnir or Dromi is fully spent, so only the removal grind and
+			# its discounted body value remain worth pricing here.
+			var can_take_actions := not target.is_paralyzed()
 			@warning_ignore("integer_division")
-			var score := value * 3 / 5 + WheelOfFire.ACTION_TAX_AMOUNT * _mana_rate()
+			var score := value * 3 / 5 + (WheelOfFire.ACTION_TAX_AMOUNT * _mana_rate() if can_take_actions else 0)
 			if not target.is_face_down and not target.is_stealth:
-				if target.creature_mode == Card.CreatureMode.AGGRESSIVE and not target.is_sleeping:
+				if target.creature_mode == Card.CreatureMode.AGGRESSIVE and not target.is_sleeping \
+						and not target.is_paralyzed() and not target.has_status_effect("cannot_attack"):
 					@warning_ignore("integer_division")
 					score += _score_follower_loss(bot_player, target.get_effective_strength()) / 2
 				if target.has_type("Guardian"):
