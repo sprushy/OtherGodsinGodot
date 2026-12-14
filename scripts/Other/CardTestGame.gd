@@ -303,7 +303,7 @@ func load_featured_card_test_scenario() -> void:
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new()]
+	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new(), Smite.new()]
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
@@ -323,6 +323,8 @@ func load_featured_card_test_scenario() -> void:
 				load_opposing_stealth_creature_test_scenario()
 			elif chosen is OraclesSight:
 				load_power_gate_test_scenario()
+			elif chosen is Smite:
+				load_auto_pass_opposing_target_test_scenario()
 			else:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		Callable(), "", "", true, false
@@ -349,6 +351,40 @@ func load_snowball_test_scenario() -> void:
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
 	action_label.text = "Choose Mana, play Snowball in an empty friendly lane, then target the opposing Brown Bear."
+	update_ui()
+
+func load_auto_pass_opposing_target_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+	# P1 has a prepared Smite (magical) on the board -> friendly magical target.
+	_place_test_prepared_card(player1, player1.reserve_zones[0], Smite.new())
+	# P2 has a prepared Smite (magical) on the board -> opposing magical target.
+	_place_test_prepared_card(player2, player2.reserve_zones[0], Smite.new())
+	# P1 has Divine Lightning in hand to test the "opposing magical card" gate.
+	_add_test_hand_card(player1, DivineLightning.new())
+	# P2 has a creature so Smite (attack response) has an opposing attacker.
+	_place_test_board_card(player2, player2.frontline_zones[2], BrownBear.new())
+	# Siren's Song case: P1 takes control of P2's creature; the Smite on P1
+	# should still be offered because the creature is opposing by ownership.
+	_add_test_hand_card(player1, SirensSong.new())
+	_place_test_board_card(player2, player2.frontline_zones[3], BrownBear.new())
+
+	for player in [player1, player2]:
+		player.spend_mana(player.mana)
+		player.gain_mana(20)
+		player.followers = 100
+		player.followers_lost = 0
+		player.followers_changed.emit(player.followers)
+		player.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	game_manager.turn_number = 2
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = "Auto-pass test: P2 has a magical card, so Divine Lightning is offered. Remove P2's prepared Smite (graveyard) to see it auto-pass. Siren's Song the P2 bear, then attack to test Smite still queries."
 	update_ui()
 
 func load_active_god_test_scenario(god: GodCard) -> void:

@@ -21,10 +21,16 @@ const CARD_SPECIFIC_AUTO_PASS_WITHOUT_OPPOSING_TARGET := "auto_pass_without_oppo
 ## setting: in auto priority modes their offer is dropped from the priority
 ## prompt when only friendly targets are available, so the window passes.
 const AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARD_NAMES := [
+	"Banishment",
 	"Divine Lightning",
 	"Dromi",
+	"Eris' Battle Cry",
 	"Gleipnir",
 	"Gorgon's Gaze",
+	"Obsidian Reflection",
+	"Sep Lemutti",
+	"Smite",
+	"Spell Demolition",
 	"The Deluge",
 	"Wheel of Fire",
 	"Vision of Tartarus",
@@ -3228,11 +3234,12 @@ func _card_has_opposing_priority_target(card: Card, action: CardAction, player: 
 	if not targets.is_empty():
 		for target in targets:
 			var target_card := target as Card
-			if target_card != null and target_card.get_controller() == opponent:
+			if target_card != null and _card_effective_owner(target_card) == opponent:
 				return true
 		return false
-	# No priority target list: non-targeting effects (Gorgon's Gaze) hit every
-	# opposing creature; with none on the board the offer has nothing to gain.
+	# No priority target list: non-targeting effects (Gorgon's Gaze, Eris'
+	# Battle Cry) hit opposing creatures; with none on the board the offer
+	# has nothing to gain.
 	if not game_manager.is_targeting_source(card):
 		return _player_controls_board_creatures(opponent)
 	return true
@@ -3260,6 +3267,16 @@ func _player_controls_board_creatures_or_structures(player: Player) -> bool:
 			if card.is_creature_card() or card.card_type == Card.CardType.STRUCTURE:
 				return true
 	return false
+
+func _card_effective_owner(card: Card) -> Player:
+	# Ownership is used (rather than temporary control) so that a creature
+	# temporarily controlled by Siren's Song still counts as opposing when it
+	# is owned by the opponent.
+	if card == null:
+		return null
+	if card.card_owner != null:
+		return card.card_owner
+	return card.get_controller()
 
 func get_priority_prompt_offering_responses(player: Player) -> Array:
 	var offering_responses: Array = []

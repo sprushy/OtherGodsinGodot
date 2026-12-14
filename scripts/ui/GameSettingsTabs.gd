@@ -42,9 +42,15 @@ const CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_KEY := "auto_pass_without_opposing_
 ## card_specific config keys.
 const CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARDS := [
 	{"card_name": "Divine Lightning", "setting_key": "divine_lightning"},
+	{"card_name": "Banishment", "setting_key": "banishment"},
 	{"card_name": "Dromi", "setting_key": "dromi"},
+	{"card_name": "Eris' Battle Cry", "setting_key": "eris_battle_cry"},
 	{"card_name": "Gleipnir", "setting_key": "gleipnir"},
 	{"card_name": "Gorgon's Gaze", "setting_key": "gorgons_gaze"},
+	{"card_name": "Obsidian Reflection", "setting_key": "obsidian_reflection"},
+	{"card_name": "Sep Lemutti", "setting_key": "sep_lemutti"},
+	{"card_name": "Smite", "setting_key": "smite"},
+	{"card_name": "Spell Demolition", "setting_key": "spell_demolition"},
 	{"card_name": "The Deluge", "setting_key": "the_deluge"},
 	{"card_name": "Wheel of Fire", "setting_key": "wheel_of_fire"},
 	{"card_name": "Vision of Tartarus", "setting_key": "vision_of_tartarus"},
