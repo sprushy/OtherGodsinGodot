@@ -451,7 +451,7 @@ func _attach_server_bots_for_match() -> void:
 		var bot = PracticeFuzzPlayerBotScript.new()
 		bot.allow_deep_crowded_combat = owns_match_process
 		if match_session.is_bot_self_play():
-			bot.get_step_delay = _get_self_play_step_delay
+			bot.get_step_delay = _get_self_play_step_delay.bind(player_index)
 		bot.attach(game_manager, match_manager, bot_input, player_index)
 		_server_bot_entries.append({
 			"session_id": session_id,
@@ -460,8 +460,8 @@ func _attach_server_bots_for_match() -> void:
 			"game_input": bot_input,
 		})
 
-func _get_self_play_step_delay() -> float:
-	if network_manager != null and not network_manager.spectator_peer_ids.is_empty():
+func _get_self_play_step_delay(player_index: int) -> float:
+	if network_manager != null and network_manager.should_slow_spectated_bot(player_index):
 		return WATCHED_BOT_STEP_DELAY_SECONDS
 	return ThorPracticeBot.STEP_DELAY_SECONDS
 

@@ -16,6 +16,21 @@ const PRIORITY_STOP_KEYS := ["start", "main", "combat", "end"]
 const PRIORITY_AUTO_MODE_NONE := "none"
 const PRIORITY_AUTO_MODE_PLAY := "play"
 const PRIORITY_AUTO_MODE_FAST_FORWARD := "fast_forward"
+const CARD_SPECIFIC_AUTO_PASS_WITHOUT_OPPOSING_TARGET := "auto_pass_without_opposing_target"
+## Cards that support the card-specific "auto-pass without opposing target"
+## setting: in auto priority modes their offer is dropped from the priority
+## prompt when only friendly targets are available, so the window passes.
+const AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARD_NAMES := [
+	"Divine Lightning",
+	"Dromi",
+	"Gleipnir",
+	"Gorgon's Gaze",
+	"The Deluge",
+	"Wheel of Fire",
+	"Vision of Tartarus",
+	"Sap Strength",
+	"Sap",
+]
 const GOD_DIALOGUE_PHRASES := {
 	"good_game": "Good Game",
 	"well_played": "Well Played",
@@ -32,6 +47,7 @@ signal god_dialogue_sent(player_index: int, phrase_id: String)
 var game_manager: GameManager
 var game_state: GameState
 var network_manager: Node = null # Set this if in multiplayer mode
+var is_bot_self_play := false
 var remote_authoritative_stack_window_locked: bool = false
 var remote_authoritative_visual_linger_pending: bool = false
 
@@ -414,6 +430,8 @@ signal request_ui_interaction(player_index: int, type: String, data: Dictionary)
 signal ui_refresh_requested()
 
 const AUTHORITATIVE_STACK_ACTION_LINGER_SECONDS := 1.2
+const OWN_HAND_PLAY_LINGER_SECONDS := 0.30
+const OPPONENT_HAND_PLAY_LINGER_SECONDS := 0.55
 const RETREAT_ATTACK_LINGER_SECONDS := 0.16
 const COMBAT_REVEAL_PENDING_CHECK_SECONDS := 0.05
 
@@ -799,6 +817,8 @@ func _recover_spurious_priority_prompt_for_command(command: Dictionary, expected
 		return result
 	var responding_player := _get_required_player_for_command(command)
 	if responding_player == null or game_manager.priority_player != responding_player:
+		return result
+	if _skips_own_end_turn_priority(game_manager.action_stack.back(), responding_player):
 		return result
 	# For card-based responses, confirm the card can still legally respond to
 	# the current stack top before reissuing the window.
@@ -1631,6 +1651,8 @@ func resolve_action(action: CardAction) -> void:
 	last_resolution_text = ""
 	if _offer_newly_eligible_interceptors(action):
 		return
+	if _is_magic_played_from_hand(action):
+		action.event_data["played_from_hand"] = true
 	var pushed_effect_source := false
 	var action_completed := true
 	var deferred_completion_command_type := ""
@@ -2428,6 +2450,20 @@ func _resolve_attack(action: CardAction) -> void:
 		action.united_front_partner.spend_major_creature_action()
 		action.united_front_partner.mark_attacked_this_turn()
 
+	var skip_action_tax := bool(action.event_data.get("skip_action_tax", false))
+	if attacker_can_continue and action.attacker != null and is_instance_valid(action.attacker) \
+			and not skip_action_tax \
+			and not game_manager.can_pay_creature_action_mana_cost(action.attacker, "attack"):
+		attacker_can_continue = false
+		action.attacker.spend_major_creature_action()
+		action.attacker.mark_attacked_this_turn()
+	if partner_can_continue and action.united_front_partner != null and is_instance_valid(action.united_front_partner) \
+			and not skip_action_tax \
+			and not game_manager.can_pay_creature_action_mana_cost(action.united_front_partner, "attack"):
+		partner_can_continue = false
+		action.united_front_partner.spend_major_creature_action()
+		action.united_front_partner.mark_attacked_this_turn()
+
 	if not attacker_can_continue and not partner_can_continue:
 		if actual_target is Card:
 			game_manager._clear_combat_engagement_state(actual_target)
@@ -2447,6 +2483,24 @@ func _continue_attack_resolution(
 	partner_can_continue: bool
 ) -> void:
 	var actual_target = action.interceptor if action.interceptor != null else action.target
+	var skip_action_tax := bool(action.event_data.get("skip_action_tax", false))
+
+	if attacker_can_continue and action.attacker != null and is_instance_valid(action.attacker) and not skip_action_tax:
+		if not game_manager.pay_creature_action_mana_cost(action.attacker, "attack"):
+			attacker_can_continue = false
+			action.attacker.spend_major_creature_action()
+			action.attacker.mark_attacked_this_turn()
+	if partner_can_continue and action.united_front_partner != null and is_instance_valid(action.united_front_partner) and not skip_action_tax:
+		if not game_manager.pay_creature_action_mana_cost(action.united_front_partner, "attack"):
+			partner_can_continue = false
+			action.united_front_partner.spend_major_creature_action()
+			action.united_front_partner.mark_attacked_this_turn()
+
+	if not attacker_can_continue and not partner_can_continue:
+		if actual_target is Card:
+			game_manager._clear_combat_engagement_state(actual_target)
+		last_resolution_text = _get_declared_attack_fizzle_reason(action.attacker, action.source_player)
+		return
 
 	if actual_target is Card and actual_target.current_zone != null and actual_target.current_zone.is_board_zone():
 		if attacker_can_continue:
@@ -2552,6 +2606,19 @@ func _finish_compelled_attack_choice(action: CardAction, chosen_target) -> void:
 	action.target = chosen_target
 	var attacker_can_continue := _can_continue_declared_attack(action.attacker)
 	var partner_can_continue := _can_continue_declared_attack(action.united_front_partner)
+	var skip_action_tax := bool(action.event_data.get("skip_action_tax", false))
+	if attacker_can_continue and action.attacker != null and is_instance_valid(action.attacker) \
+			and not skip_action_tax \
+			and not game_manager.can_pay_creature_action_mana_cost(action.attacker, "attack"):
+		attacker_can_continue = false
+		action.attacker.spend_major_creature_action()
+		action.attacker.mark_attacked_this_turn()
+	if partner_can_continue and action.united_front_partner != null and is_instance_valid(action.united_front_partner) \
+			and not skip_action_tax \
+			and not game_manager.can_pay_creature_action_mana_cost(action.united_front_partner, "attack"):
+		partner_can_continue = false
+		action.united_front_partner.spend_major_creature_action()
+		action.united_front_partner.mark_attacked_this_turn()
 	if not attacker_can_continue and not partner_can_continue:
 		if action.attacker != null and is_instance_valid(action.attacker):
 			action.attacker.spend_major_creature_action()
@@ -3049,7 +3116,8 @@ func set_priority_preferences(
 	full_control: bool,
 	auto_mode: String = PRIORITY_AUTO_MODE_NONE,
 	god_specific: Dictionary = {},
-	card_offer_priority: Dictionary = {}
+	card_offer_priority: Dictionary = {},
+	card_specific: Dictionary = {}
 ) -> void:
 	if game_manager == null or player == null:
 		return
@@ -3069,7 +3137,7 @@ func set_priority_preferences(
 	var raw_card_offer_by_uid = card_offer_priority.get("by_uid", {})
 	if raw_card_offer_by_uid is Dictionary:
 		card_offer_by_uid = (raw_card_offer_by_uid as Dictionary).duplicate(true)
-	_priority_preferences_by_player[player_idx] = {
+	var preferences := {
 		"stops": normalized_stops,
 		"full_control": full_control,
 		"auto_mode": auto_mode,
@@ -3085,6 +3153,18 @@ func set_priority_preferences(
 			},
 		},
 	}
+	# An empty payload means the client did not send card settings at all (bot
+	# seat or pre-update client), so no card-specific filtering applies.
+	if not card_specific.is_empty():
+		var card_auto_pass_by_name: Dictionary = {}
+		var raw_card_auto_pass = card_specific.get(CARD_SPECIFIC_AUTO_PASS_WITHOUT_OPPOSING_TARGET, {})
+		if raw_card_auto_pass is Dictionary:
+			card_auto_pass_by_name = (raw_card_auto_pass as Dictionary).duplicate(true)
+		if not card_auto_pass_by_name.is_empty():
+			preferences["card_specific"] = {
+				CARD_SPECIFIC_AUTO_PASS_WITHOUT_OPPOSING_TARGET: card_auto_pass_by_name,
+			}
+	_priority_preferences_by_player[player_idx] = preferences
 
 func _priority_response_offers_prompt(card: Card, action: CardAction, player: Player) -> bool:
 	if card == null or action == null or player == null or game_manager == null:
@@ -3099,6 +3179,8 @@ func _priority_response_offers_prompt(card: Card, action: CardAction, player: Pl
 			offer_by_uid = raw_offer_by_uid as Dictionary
 		if not bool(offer_by_uid.get(card.uid, true)):
 			return false
+	if _card_priority_offer_suppressed_without_opposing_target(card, action, player, preferences):
+		return false
 	if card.card_name != "Hermes":
 		return true
 	var god_specific: Dictionary = preferences.get("god_specific", {})
@@ -3112,11 +3194,80 @@ func _priority_response_offers_prompt(card: Card, action: CardAction, player: Pl
 		return false
 	return true
 
+func _card_priority_offer_suppressed_without_opposing_target(card: Card, action: CardAction, player: Player, preferences: Dictionary) -> bool:
+	# The card-specific "auto-pass without opposing target" setting: while the
+	# player is in an auto priority mode, the card is only offered as a
+	# response when an opposing target exists so the window can auto-pass.
+	if card == null or action == null or player == null or game_manager == null:
+		return false
+	if card.card_name not in AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARD_NAMES:
+		return false
+	if not preferences.has("card_specific"):
+		# No synced card settings (bot seat or pre-update client).
+		return false
+	var auto_mode := str(preferences.get("auto_mode", PRIORITY_AUTO_MODE_NONE))
+	if auto_mode not in [PRIORITY_AUTO_MODE_PLAY, PRIORITY_AUTO_MODE_FAST_FORWARD]:
+		return false
+	var card_specific: Dictionary = preferences.get("card_specific", {})
+	var raw_card_auto_pass = card_specific.get(CARD_SPECIFIC_AUTO_PASS_WITHOUT_OPPOSING_TARGET, {})
+	if not (raw_card_auto_pass is Dictionary) or (raw_card_auto_pass as Dictionary).is_empty():
+		return false
+	if not bool((raw_card_auto_pass as Dictionary).get(card.card_name, true)):
+		return false
+	return not _card_has_opposing_priority_target(card, action, player)
+
+func _card_has_opposing_priority_target(card: Card, action: CardAction, player: Player) -> bool:
+	if card == null or action == null or player == null or game_manager == null:
+		return true
+	var opponent := game_manager.get_opponent(player)
+	if opponent == null:
+		return true
+	if card.card_name == "The Deluge":
+		return _player_controls_board_creatures_or_structures(opponent)
+	var targets := _get_priority_response_targets(card, action)
+	if not targets.is_empty():
+		for target in targets:
+			var target_card := target as Card
+			if target_card != null and target_card.get_controller() == opponent:
+				return true
+		return false
+	# No priority target list: non-targeting effects (Gorgon's Gaze) hit every
+	# opposing creature; with none on the board the offer has nothing to gain.
+	if not game_manager.is_targeting_source(card):
+		return _player_controls_board_creatures(opponent)
+	return true
+
+func _player_controls_board_creatures(player: Player) -> bool:
+	if player == null:
+		return false
+	for zone in player.frontline_zones + player.reserve_zones:
+		if zone == null:
+			continue
+		for card in zone.cards:
+			if card != null and card.is_creature_card():
+				return true
+	return false
+
+func _player_controls_board_creatures_or_structures(player: Player) -> bool:
+	if player == null:
+		return false
+	for zone in player.frontline_zones + player.reserve_zones:
+		if zone == null:
+			continue
+		for card in zone.cards:
+			if card == null:
+				continue
+			if card.is_creature_card() or card.card_type == Card.CardType.STRUCTURE:
+				return true
+	return false
+
 func get_priority_prompt_offering_responses(player: Player) -> Array:
 	var offering_responses: Array = []
 	if game_manager == null or player == null or game_manager.action_stack.is_empty():
 		return offering_responses
 	var top_action: CardAction = game_manager.action_stack.back()
+	if _skips_own_end_turn_priority(top_action, player):
+		return offering_responses
 	for card in game_manager.get_priority_responses(player):
 		if _priority_response_offers_prompt(card as Card, top_action, player):
 			offering_responses.append(card)
@@ -3161,15 +3312,16 @@ func mark_priority_window_offered(action: CardAction, player: Player) -> void:
 	if bool(action.event_data.get("force_priority_window", false)):
 		action.event_data["priority_window_offered"] = true
 
+func _skips_own_end_turn_priority(action: CardAction, player: Player) -> bool:
+	# Ending the turn passes on the end-turn event itself. Any action the
+	# opponent plays in response gets its own priority round.
+	return action != null and action.type == CardAction.Type.EVENT \
+		and action.event_name == "end_turn" and player == action.source_player
+
 func player_requires_priority_window(action: CardAction, player: Player) -> bool:
 	if action == null or player == null or game_manager == null:
 		return false
-	# The ending player should not be forced into an end-turn priority window
-	# (full control or end stops). The opponent still gets the forced window,
-	# and the ending player can still respond if they have legal responses.
-	if action.type == CardAction.Type.EVENT \
-			and action.event_name == "end_turn" \
-			and player == action.source_player:
+	if _skips_own_end_turn_priority(action, player):
 		return false
 	if bool(action.event_data.get("force_priority_window", false)) \
 			and not bool(action.event_data.get("priority_window_offered", false)):
@@ -3204,6 +3356,9 @@ func _resolve_authoritative_stack_top_after_priority() -> void:
 		_advance_authoritative_priority()
 		return
 	var resolved_action: CardAction = game_manager.action_stack.back()
+	if _is_magic_played_from_hand(resolved_action):
+		_schedule_authoritative_stack_top_after_priority()
+		return
 	_clear_priority_window_state()
 	resolve_action(resolved_action)
 
@@ -3246,7 +3401,14 @@ func _stack_action_has_resolution_animation(action: CardAction) -> bool:
 			or action.card is OccultSingularity or action.card is FiresOfJudgment
 	return action.type == CardAction.Type.ABILITY and action.card is Ragnarok
 
+func _is_magic_played_from_hand(action: CardAction) -> bool:
+	return action != null and action.type in [CardAction.Type.SPELL, CardAction.Type.CHARM] \
+		and action.card != null and action.card.card_owner != null \
+		and action.card.current_zone == action.card.card_owner.hand_zone
+
 func _should_pause_for_action_presentation(source_player: Player) -> bool:
+	if is_bot_self_play:
+		return network_manager != null and network_manager.should_slow_spectated_bot(game_manager.players.find(source_player))
 	# A shared rules engine cannot pause for just one seat. Remote viewers
 	# use a cosmetic cue while the authoritative state continues.
 	if _has_remote_authoritative_recipients():
@@ -3254,33 +3416,52 @@ func _should_pause_for_action_presentation(source_player: Player) -> bool:
 	return game_manager != null and source_player != game_manager.get_feedback_viewer()
 
 func get_resolved_action_presentation(action: CardAction, viewer: Player) -> Dictionary:
+	if action != null and bool(action.event_data.get("played_from_hand", false)):
+		if action.display_zone == null:
+			return _get_board_presentation(action.card, action.source_player, viewer, null, true)
+		if _has_remote_authoritative_recipients() and not _stack_action_has_resolution_animation(action):
+			var presentation := _get_board_presentation(action.card, action.source_player, viewer, action.display_zone)
+			if not presentation.is_empty():
+				presentation["duration"] = OPPONENT_HAND_PLAY_LINGER_SECONDS - OWN_HAND_PLAY_LINGER_SECONDS
+			return presentation
+		return {}
 	if not _stack_action_should_linger_for_visibility(action) or _stack_action_has_resolution_animation(action):
 		return {}
 	var source := action.attacker if action.type == CardAction.Type.ATTACK else action.card
-	return _get_opponent_board_presentation(source, action.source_player, viewer, action.display_zone)
+	return _get_board_presentation(source, action.source_player, viewer, action.display_zone)
 
 func get_move_presentation(move: Dictionary, viewer: Player) -> Dictionary:
-	if str(move.get("type", "")) not in ["creature_move", "change_mode", "play_creature", "play_card", "prepare_card"]:
+	var move_type := str(move.get("type", ""))
+	if move_type not in ["creature_move", "change_mode", "play_creature", "play_card", "prepare_card"]:
 		return {}
 	var card := game_manager.get_card_by_uid(str(move.get("card_uid", "")))
 	if card == null or card.current_zone == null or not card.current_zone.is_board_zone():
 		return {}
-	return _get_opponent_board_presentation(card, card.get_controller(), viewer)
+	return _get_board_presentation(card, card.get_controller(), viewer, null,
+		move_type in ["play_creature", "play_card", "prepare_card"])
 
-func _get_opponent_board_presentation(source: Card, actor: Player, viewer: Player, display_zone: Zone = null) -> Dictionary:
-	if source == null or actor == null or viewer == null or actor == viewer or source.current_zone == null:
+func _get_board_presentation(source: Card, actor: Player, viewer: Player, display_zone: Zone = null, hand_play: bool = false) -> Dictionary:
+	if source == null or actor == null or viewer == null or (actor == viewer and not hand_play) or source.current_zone == null:
 		return {}
-	var actor_index := game_manager.players.find(actor)
 	var zone := source.current_zone
-	if zone.is_board_zone():
-		return {"zone": CardAction._zone_to_dict(zone, game_manager), "actor_index": actor_index}
-	if zone.zone_type not in [Zone.ZoneType.GRAVEYARD, Zone.ZoneType.ABYSS] or source.is_hidden_from_viewer(viewer):
+	var is_on_board := zone.is_board_zone()
+	if not is_on_board and (zone.zone_type not in [Zone.ZoneType.GRAVEYARD, Zone.ZoneType.ABYSS] or source.is_hidden_from_viewer(viewer)):
 		return {}
+	var presentation := {
+		"zone": CardAction._zone_to_dict(zone if is_on_board else display_zone, game_manager),
+		"actor_index": game_manager.players.find(actor),
+	}
+	if hand_play:
+		presentation["duration"] = OWN_HAND_PLAY_LINGER_SECONDS if actor == viewer else OPPONENT_HAND_PLAY_LINGER_SECONDS
 	# Only carry art for a source in a public pile. Hidden board cards only
 	# highlight their slot, which is already visible to both players.
-	return {"zone": CardAction._zone_to_dict(display_zone, game_manager), "actor_index": actor_index, "art_path": source.art_path}
+	if not is_on_board:
+		presentation["art_path"] = source.art_path
+	return presentation
 
 func _should_linger_authoritative_stack_resolution(action: CardAction = null) -> bool:
+	if _is_magic_played_from_hand(action):
+		return action.display_zone != null and (not is_bot_self_play or _should_pause_for_action_presentation(action.source_player))
 	if action != null and (_stack_action_has_resolution_animation(action) \
 			or not _should_pause_for_action_presentation(action.source_player)):
 		return false
@@ -3334,7 +3515,11 @@ func _linger_then_finish(action: CardAction, force_resolve: bool, generation: in
 	if tree == null:
 		return
 	var linger_seconds := AUTHORITATIVE_STACK_ACTION_LINGER_SECONDS
-	if action.type == CardAction.Type.ATTACK:
+	if _is_magic_played_from_hand(action):
+		linger_seconds = OWN_HAND_PLAY_LINGER_SECONDS
+		if is_bot_self_play or (not _has_remote_authoritative_recipients() and action.source_player != game_manager.get_feedback_viewer()):
+			linger_seconds = OPPONENT_HAND_PLAY_LINGER_SECONDS
+	elif action.type == CardAction.Type.ATTACK:
 		var target := action.interceptor if action.interceptor != null else action.target as Card
 		if target != null and target.current_zone != null and target.current_zone.is_board_zone() \
 				and not _get_retreat_candidates(action.attacker, target, action.source_player).is_empty():
@@ -3451,7 +3636,7 @@ func _assign_stack_display_zone(action: CardAction, preferred_zone: Zone = null)
 	if preferred_zone != null and _can_use_requested_stack_display_zone(preferred_zone, action.source_player, action.card):
 		action.display_zone = preferred_zone
 		return
-	if not action.card.goes_to_graveyard_after_use():
+	if not action.card.goes_to_graveyard_after_use() and not _is_magic_played_from_hand(action):
 		return
 	if action.card.current_zone != null and action.card.current_zone.is_board_zone():
 		action.display_zone = action.card.current_zone
@@ -4403,6 +4588,7 @@ func _can_begin_attack(card: Card) -> bool:
 		and card.current_zone != null
 		and card.current_zone.zone_type == Zone.ZoneType.FRONTLINE
 		and not game_manager.attack_restrictions.has(card.get_controller())
+	and game_manager.can_pay_creature_action_mana_cost(card, "attack")
 	)
 
 func get_player_attack_restriction_reason(player: Player) -> String:
@@ -4458,6 +4644,8 @@ func get_attack_invalid_reason(card: Card) -> String:
 		return card.card_name + " is in defensive stance and cannot attack."
 	if card.current_zone == null or card.current_zone.zone_type != Zone.ZoneType.FRONTLINE:
 		return card.card_name + " cannot attack from the back row."
+	if not game_manager.can_pay_creature_action_mana_cost(card, "attack"):
+		return card.card_name + " cannot attack because its controller cannot pay the action cost."
 	
 	return ""
 
@@ -4787,7 +4975,7 @@ func _queue_pending_authoritative_blot_action() -> void:
 	action.type = CardAction.Type.SPELL
 	action.source_player = spell.card_owner
 	action.card = spell
-	action.display_zone = display_zone
+	_assign_stack_display_zone(action, display_zone)
 	action.resolution_text = "Blot Sacrifice resolves."
 	action.event_data["linger_for_visibility"] = true
 	action.resolve_callback = func() -> void:
@@ -5337,13 +5525,18 @@ func _process_command_impl(command: Dictionary) -> bool:
 			if not (card_offer_priority is Dictionary):
 				move_failed.emit("set_priority_preferences: invalid card priority settings")
 				return false
+			var card_specific = command.get("card_specific", {})
+			if not (card_specific is Dictionary):
+				move_failed.emit("set_priority_preferences: invalid card settings")
+				return false
 			set_priority_preferences(
 				preference_player,
 				priority_stops as Dictionary,
 				bool(command.get("full_control", false)),
 				str(command.get("auto_mode", PRIORITY_AUTO_MODE_NONE)),
 				god_specific as Dictionary,
-				card_offer_priority as Dictionary
+				card_offer_priority as Dictionary,
+				card_specific as Dictionary
 			)
 			return true
 		"reorder_hand":
@@ -5481,6 +5674,7 @@ func _process_command_impl(command: Dictionary) -> bool:
 				intercepted_action.attacker = card
 				intercepted_action.target = equipment
 				intercepted_action.interceptor = equipment_interceptor
+				intercepted_action.event_data["skip_action_tax"] = true
 				_resolve_attack(intercepted_action)
 				move_validated.emit(command)
 				return true

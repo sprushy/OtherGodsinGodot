@@ -655,6 +655,7 @@ var _clickable_badges: Array[Control] = []
 var _stealth_fog_overlay: Control = null
 var _living_stealth_face: Control = null
 var _locked_power_gate: Control = null
+var _locked_power_haze: ColorRect = null
 var _dromi_drain_visual_states: Dictionary = {}
 
 const BASE_ZONE_EXTENT := 165.0
@@ -691,6 +692,8 @@ const ACTION_COST_MARKER_ACTION_WIDTH := 34.0
 const ACTION_COST_MARKER_MANA_WIDTH := 60.0
 const ACTION_COST_MARKER_GROUP := "action_cost_markers"
 const FOLLOWERS_ATTACK_RESULT_SECONDS := 0.66
+const FOLLOWERS_ATTACK_GAIN_COLOR := Color(0.44, 0.96, 0.58, 0.98)
+const FOLLOWERS_ATTACK_LOSS_COLOR := Color(1.0, 0.18, 0.14, 0.98)
 const MOVE_INDICATOR_WIDTH := 104.0
 const HOVER_CARD_OPTIONS_ALPHA := 0.56
 const ACTION_POINT_BURST_Z_INDEX := 2400
@@ -708,7 +711,7 @@ static var _always_show_ability_badges_loaded: bool = false
 static var _active_affordance_hover_owner_id: int = 0
 
 var _row_label: String = ""
-var _followers_attack_result_text: String = ""
+var _followers_attack_result_delta: int = 0
 var _followers_attack_result_sequence: int = 0
 static var _board_zone_slab_textures: Array[Texture2D] = []
 static var _snow_board_zone_slab_textures: Array[Texture2D] = []
@@ -1112,6 +1115,10 @@ func _get_power_hover_cost_lines(power: PowerCard) -> Array[String]:
 		return lines
 
 	if power.is_face_down:
+		# Hidden unlock costs are owner-private; enemy zones and reveal-all
+		# spectators get no cost lines for a sealed power.
+		if _is_enemy or not _is_viewer_owned_power(power):
+			return lines
 		return power.get_unlock_display_cost_lines(game_manager)
 
 	var hover_data: Dictionary = power.get_activation_cost_hover_data(game_manager)
@@ -1575,8 +1582,9 @@ func _get_power_status_cost_text(card: Card) -> String:
 		return ""
 	var power_card := card as PowerCard
 	if power_card.is_face_down:
-		var viewer := _get_viewer_player()
-		if viewer == null or (power_card.get_controller() != viewer and not _viewer_reveals_hidden_cards(viewer)):
+		# A locked power's unlock cost is private to its owner. Enemy zones and
+		# reveal-all spectators (bot self-play) only ever see the sealed gate.
+		if _is_enemy or not _is_viewer_owned_power(power_card):
 			return ""
 		var unlock_cost_text: String = power_card.get_unlock_display_cost_shorthand(game_manager, true)
 		if unlock_cost_text.is_empty():
@@ -3341,11 +3349,15 @@ func _add_guard_indicator(overlay: Control) -> void:
 	_connect_badge_hover(badge, badge.tooltip_text)
 
 func _add_followers_attack_result_label(overlay: Control) -> void:
-	if overlay == null or _followers_attack_result_text == "":
+	if overlay == null or _followers_attack_result_delta == 0:
 		return
 
+	# Show the follower change, not the new total: green "+N" for gains, red "-N" for losses.
+	var delta := _followers_attack_result_delta
+	var result_text := "+%d" % delta if delta > 0 else str(delta)
+	var result_color := FOLLOWERS_ATTACK_GAIN_COLOR if delta > 0 else FOLLOWERS_ATTACK_LOSS_COLOR
 	var result_label := Label.new()
-	result_label.text = _followers_attack_result_text
+	result_label.text = result_text
 	result_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	result_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	result_label.offset_left = 8
@@ -3355,7 +3367,7 @@ func _add_followers_attack_result_label(overlay: Control) -> void:
 	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	result_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	result_label.add_theme_font_size_override("font_size", 34)
-	result_label.add_theme_color_override("font_color", Color(1.0, 0.18, 0.14, 0.98))
+	result_label.add_theme_color_override("font_color", result_color)
 	overlay.add_child(result_label)
 
 func _add_stack_target_indicator(overlay: Control) -> void:
@@ -3860,12 +3872,32 @@ func _has_dromi_binding(card: Card) -> bool:
 	return _get_dromi_binding_source(card) != null
 
 func _add_binding_affordances(overlay: Control, card: Card) -> void:
-	if overlay == null or not (card is PermanentHexCard):
-		return
-	var target := (card as PermanentHexCard).attached_target
-	if target == null or target.current_zone == null:
+	if overlay == null:
 		return
 	var viewer := _get_viewer_player()
+	# Permanent hex binding (e.g. Dromi): show the attached target.
+	if card is PermanentHexCard:
+		var hex := card as PermanentHexCard
+		var target := hex.attached_target
+		if target == null or target.current_zone == null:
+			return
+		_add_binding_badge(overlay, card, target, viewer, "Binding (%s)" % target.get_log_display_name(viewer), 0)
+		return
+	# Ananke's Binding: show each stored card with the same purple badge.
+	if card is AnankesBinding:
+		var ananke := card as AnankesBinding
+		var stored := ananke.get_hover_stored_cards(viewer)
+		if stored.is_empty():
+			return
+		for i in range(stored.size()):
+			var stored_card := stored[i]
+			if stored_card == null:
+				continue
+			_add_binding_badge(overlay, card, stored_card, viewer, "Bound Card (%s)" % stored_card.get_log_display_name(viewer), i)
+
+func _add_binding_badge(overlay: Control, card: Card, target: Card, viewer: Player, tooltip: String, index: int) -> void:
+	if overlay == null or target == null:
+		return
 	var target_hidden := target.is_hidden_from_viewer(viewer)
 	var preview := _make_debuff_source_preview({
 		"source_card": target,
@@ -3881,10 +3913,10 @@ func _add_binding_affordances(overlay: Control, card: Card) -> void:
 	style.shadow_color = Color(0.22, 0.04, 0.34, 0.52)
 	badge.add_theme_stylebox_override("panel", style)
 	badge.mouse_filter = Control.MOUSE_FILTER_PASS
-	_connect_badge_hover(badge, "Binding (%s)" % target.get_log_display_name(viewer))
+	_connect_badge_hover(badge, tooltip, target)
 	var badge_top := 32.0 if _is_card_targeted_on_stack(card) else _get_badge_row_top()
-	var badge_right := -6.0
-	if _is_card_publicly_identified(card) and viewer != null and card.card_owner == viewer:
+	var badge_right := -6.0 - float(index) * (DEBUFF_BADGE_SIZE + DEBUFF_AFFORDANCE_GAP)
+	if index == 0 and _is_card_publicly_identified(card) and viewer != null and card.card_owner == viewer:
 		badge_right -= DEBUFF_BADGE_SIZE + DEBUFF_AFFORDANCE_GAP
 	badge.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	badge.offset_left = badge_right - DEBUFF_BADGE_SIZE
@@ -4359,13 +4391,33 @@ func _get_power_gate_asset_dir(card: Card) -> String:
 			folder = "celtic"
 	return "res://images/ui/power_gates/" + folder
 
+func _is_viewer_owned_power(power_card: PowerCard) -> bool:
+	# Spectator viewers never own a power, so hidden unlock costs stay hidden
+	# even in reveal-all bot self-play views.
+	var viewer := _get_viewer_player()
+	return power_card != null and viewer != null and power_card.get_controller() == viewer
+
 func _is_own_locked_power(card: Card) -> bool:
+	if _is_enemy:
+		return false
 	var viewer := _get_viewer_player()
 	return card != null and viewer != null and card.get_controller() == viewer
 
-func _sync_locked_power_gate_hover() -> void:
+func _sync_locked_power_hover() -> void:
 	if is_instance_valid(_locked_power_gate):
 		_locked_power_gate.set("hovered", _hovered)
+	if is_instance_valid(_locked_power_haze):
+		_locked_power_haze.color.a = 0.10 if _hovered else 0.38
+
+func _refresh_card_hover_display() -> void:
+	# Locked Powers only change opacity on hover. Take the Field also swaps
+	# its art and badges for an Active God preview.
+	if is_instance_valid(_locked_power_gate) and _locked_power_gate.is_inside_tree() \
+			and _visual_state_card != null and _visual_state_card.card_type == Card.CardType.POWER \
+			and not (_visual_state_card is TakeTheField):
+		return
+	if not _set_prepared_magical_cover_hovered(_hovered):
+		_refresh_display()
 
 func _add_power_gate_overlay(overlay: Control, card: Card = null) -> void:
 	if overlay == null:
@@ -5268,11 +5320,13 @@ func _clear_followers_attack_result_if_current(sequence: int) -> void:
 		return
 	if _followers_attack_result_sequence != sequence:
 		return
-	_followers_attack_result_text = ""
+	_followers_attack_result_delta = 0
 	_refresh_display()
 
-func show_followers_attack_result(new_followers: int, duration_seconds: float = FOLLOWERS_ATTACK_RESULT_SECONDS) -> void:
-	_followers_attack_result_text = str(new_followers)
+func show_followers_attack_result(follower_delta: int, duration_seconds: float = FOLLOWERS_ATTACK_RESULT_SECONDS) -> void:
+	if follower_delta == 0:
+		return
+	_followers_attack_result_delta = follower_delta
 	_followers_attack_result_sequence += 1
 	var flash_sequence := _followers_attack_result_sequence
 	_refresh_display()
@@ -5636,6 +5690,7 @@ func _refresh_display() -> void:
 	_raised_overlay = null
 	_prepared_magical_cover_art = null
 	_prepared_magical_cover_overlay = null
+	_locked_power_haze = null
 	_stealth_fog_overlay = null
 	_living_stealth_face = null
 	for child in get_children().duplicate():
@@ -5825,6 +5880,8 @@ func _refresh_display() -> void:
 				haze.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 				haze.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				fd_overlay.add_child(haze)
+				if card.card_type == Card.CardType.POWER:
+					_locked_power_haze = haze
 			_add_stealth_fog_overlay(fd_overlay, card, preserved_stealth_fog_overlay)
 			if _living_stealth_face != null and is_instance_valid(_living_stealth_face) and _stealth_fog_overlay != null and is_instance_valid(_stealth_fog_overlay):
 				_living_stealth_face.call("set_fog_overlay", _stealth_fog_overlay)
@@ -6653,7 +6710,7 @@ func _notification(what: int) -> void:
 			_hide_ability_popup()
 		NOTIFICATION_MOUSE_ENTER:
 			_hovered = true
-			_sync_locked_power_gate_hover()
+			_sync_locked_power_hover()
 			set_process(true)
 			_active_affordance_hover_owner_id = get_instance_id()
 			var _c := _preview_card if _preview_card != null else (zone.cards[0] if zone != null and zone.cards.size() > 0 else null)
@@ -6661,8 +6718,8 @@ func _notification(what: int) -> void:
 			_notify_hover_attack_preview_target_changed(_get_hover_attack_preview_target(_c))
 			if _c != null:
 				_notify_hover_card_options_changed(_c)
-				if _living_stealth_face == null and not _set_prepared_magical_cover_hovered(true):
-					_refresh_display()
+				if _living_stealth_face == null:
+					_refresh_card_hover_display()
 				if _living_stealth_face != null:
 					var art_slot := _living_stealth_face.get_parent() as Control
 					if art_slot != null and art_slot.get_node_or_null("StealthSummonCost") == null:
@@ -6681,7 +6738,7 @@ func _notification(what: int) -> void:
 				_schedule_hover_exit_refresh()
 				return
 			_hovered = false
-			_sync_locked_power_gate_hover()
+			_sync_locked_power_hover()
 			_hide_stealth_summon_cost_overlay()
 			_badge_hovered = false
 			_set_locked_power_cursor_active(false)
@@ -6849,6 +6906,7 @@ func _schedule_hover_exit_refresh() -> void:
 		return
 	if get_global_rect().has_point(get_global_mouse_position()) or _is_mouse_in_affordance_hover_area():
 		_hovered = true
+		_sync_locked_power_hover()
 		var card := _preview_card if _preview_card != null else (zone.cards[0] if zone != null and zone.cards.size() > 0 else null)
 		_sync_locked_power_cursor_hover(card)
 		_schedule_hover_exit_refresh()
@@ -6860,8 +6918,7 @@ func _schedule_hover_exit_refresh() -> void:
 		_hide_stealth_summon_cost_overlay()
 		_update_hover_polling()
 		return
-	if not _set_prepared_magical_cover_hovered(false):
-		_refresh_display()
+	_refresh_card_hover_display()
 	_update_hover_polling()
 
 func _schedule_hide() -> void:
@@ -6939,15 +6996,15 @@ func _process(_delta: float) -> void:
 		and not _is_mouse_in_affordance_hover_area() \
 		and not zone_rect.has_point(mouse_pos):
 		_hovered = false
-		_sync_locked_power_gate_hover()
+		_sync_locked_power_hover()
 		_set_locked_power_cursor_active(false)
 		_notify_hover_card_options_changed(null)
 		z_index = _get_resting_z_index()
 		# Living stealth faces animate continuously; never rebuild them on hover
 		# exit or their shader phase/fog breath restarts (looks like a snap).
 		_hide_stealth_summon_cost_overlay()
-		if _living_stealth_face == null and not _set_prepared_magical_cover_hovered(false):
-			_refresh_display()
+		if _living_stealth_face == null:
+			_refresh_card_hover_display()
 		_update_hover_polling()
 		return
 	if _popup and is_instance_valid(_popup):

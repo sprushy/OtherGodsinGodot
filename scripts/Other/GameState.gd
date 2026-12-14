@@ -247,12 +247,17 @@ static func _serialize_card(card: Card, hidden_mode: int = HIDDEN_MODE_NONE) -> 
 			is_power = card.is_power,
 			is_token = card.is_token,
 			culture = card.culture,
-			mana_cost = card.mana_cost,
-			sacrifice_cost = card.sacrifice_cost,
-			discard_cost = card.discard_cost,
-			banish_cost = card.banish_cost,
-			shelve_cost = card.shelve_cost,
 		}
+		if card.card_type == Card.CardType.CREATURE:
+			# Only the stealth-summon cost category is public information; the
+			# stealth card face and hidden hover row read it. Other hidden board
+			# cards (locked powers, prepared magic) keep their real costs off the
+			# wire so no client can read an opponent's unlock price.
+			hidden_data["mana_cost"] = card.mana_cost
+			hidden_data["sacrifice_cost"] = card.sacrifice_cost
+			hidden_data["discard_cost"] = card.discard_cost
+			hidden_data["banish_cost"] = card.banish_cost
+			hidden_data["shelve_cost"] = card.shelve_cost
 		var revealed_res := card.get_revealed_combat_resilience()
 		if revealed_res >= 0:
 			hidden_data["combat_resilience"] = revealed_res

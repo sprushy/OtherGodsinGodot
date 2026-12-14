@@ -349,7 +349,7 @@ static func build_board_popup_body_from_game_state(
 			merged_config["effect_lines"] = card.get_effect_summary_lines()
 
 		if card is PowerCard:
-			merged_config["power_cost_lines"] = _get_power_hover_cost_lines(card as PowerCard, game_manager)
+			merged_config["power_cost_lines"] = _get_power_hover_cost_lines(card as PowerCard, viewer, game_manager)
 		elif _can_show_prepared_magical_cost(card, viewer):
 			merged_config["cost_lines"] = _get_prepared_magical_hover_cost_lines(card, viewer, game_manager)
 
@@ -388,11 +388,15 @@ static func _get_card_type_label(card: Card) -> String:
 			return "Equipment"
 	return "Card"
 
-static func _get_power_hover_cost_lines(power: PowerCard, game_manager) -> Array[String]:
+static func _get_power_hover_cost_lines(power: PowerCard, viewer: Player, game_manager) -> Array[String]:
 	var lines: Array[String] = []
 	if power == null or game_manager == null:
 		return lines
 	if power.is_face_down:
+		# Hidden unlock costs are private to the power's owner. The opposing
+		# seat and spectator viewers only ever see the sealed gate.
+		if viewer == null or power.get_controller() != viewer:
+			return lines
 		return power.get_unlock_display_cost_lines(game_manager)
 	var hover_data: Dictionary = power.get_activation_cost_hover_data(game_manager)
 	if hover_data.is_empty():

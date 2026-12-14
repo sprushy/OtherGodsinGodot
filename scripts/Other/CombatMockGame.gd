@@ -157,6 +157,7 @@ const UPKEEP_HINT_CHOICE_LIMIT := 3
 const AUDIO_SETTINGS_SECTION := "audio"
 const COMBAT_SETTINGS_SECTION := "combat"
 const GOD_SPECIFIC_SETTINGS_SECTION := "god_specific"
+const CARD_SPECIFIC_SETTINGS_SECTION := "card_specific"
 const MUSIC_MUTED_KEY := "music_muted"
 const ALL_SOUND_MUTED_KEY := "all_sound_muted"
 const STARTUP_MUSIC_TRACK_KEY := "startup_music_track"
@@ -867,6 +868,9 @@ var _hermes_auto_pass_end_priority: bool = true
 var _hermes_auto_pass_upkeep_priority: bool = true
 var _hermes_add_priority_toggle_to_card: bool = true
 var _hermes_offer_priority: bool = true
+## Card name -> enabled for the "auto-pass without opposing target" setting.
+## Missing names default to on when building the preference payload.
+var _card_auto_pass_without_opposing_target: Dictionary = {}
 var _priority_offer_by_card_uid: Dictionary = {}
 var _hover_card_options_card: Card = null
 var _hover_card_options_refresh_queued: bool = false
@@ -1324,6 +1328,17 @@ func _load_user_settings() -> void:
 	_hermes_auto_pass_upkeep_priority = _read_config_bool(config, GOD_SPECIFIC_SETTINGS_SECTION, HERMES_AUTO_PASS_UPKEEP_PRIORITY_KEY, true)
 	_hermes_add_priority_toggle_to_card = _read_config_bool(config, GOD_SPECIFIC_SETTINGS_SECTION, HERMES_ADD_PRIORITY_TOGGLE_KEY, true)
 	_hermes_offer_priority = _read_config_bool(config, GOD_SPECIFIC_SETTINGS_SECTION, HERMES_OFFER_PRIORITY_KEY, true)
+	for card_entry in GameSettingsTabsScript.CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARDS:
+		var card_name := str(card_entry.get("card_name", ""))
+		var setting_key := str(card_entry.get("setting_key", ""))
+		if card_name.is_empty() or setting_key.is_empty():
+			continue
+		_card_auto_pass_without_opposing_target[card_name] = _read_config_bool(
+			config,
+			CARD_SPECIFIC_SETTINGS_SECTION,
+			GameSettingsTabsScript.card_auto_pass_without_opposing_target_config_key(setting_key),
+			true
+		)
 
 func _get_saved_bool_setting(section: String, key: String, default_value: bool) -> bool:
 	var config := ConfigFile.new()
@@ -1692,6 +1707,41 @@ func _set_hermes_offer_priority(pressed: bool) -> void:
 	_save_bool_setting(GOD_SPECIFIC_SETTINGS_SECTION, HERMES_OFFER_PRIORITY_KEY, pressed)
 	_sync_priority_preferences_to_match()
 
+func _set_card_auto_pass_without_opposing_target(card_name: String, pressed: bool) -> void:
+	if card_name.is_empty():
+		return
+	_card_auto_pass_without_opposing_target[card_name] = pressed
+	for card_entry in GameSettingsTabsScript.CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARDS:
+		if str(card_entry.get("card_name", "")) != card_name:
+			continue
+		var setting_key := str(card_entry.get("setting_key", ""))
+		if setting_key.is_empty():
+			continue
+		_save_bool_setting(
+			CARD_SPECIFIC_SETTINGS_SECTION,
+			GameSettingsTabsScript.card_auto_pass_without_opposing_target_config_key(setting_key),
+			pressed
+		)
+		break
+	_sync_priority_preferences_to_match()
+
+func _get_card_auto_pass_without_opposing_target_payload() -> Dictionary:
+	var payload: Dictionary = {}
+	for card_entry in GameSettingsTabsScript.CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARDS:
+		var card_name := str(card_entry.get("card_name", ""))
+		if card_name.is_empty():
+			continue
+		payload[card_name] = bool(_card_auto_pass_without_opposing_target.get(card_name, true))
+	return payload
+
+func _get_card_auto_pass_preferences_signature() -> String:
+	var parts: Array[String] = []
+	var payload := _get_card_auto_pass_without_opposing_target_payload()
+	for card_name in payload.keys():
+		parts.append("%s=%s" % [card_name, str(payload.get(card_name, true))])
+	parts.sort()
+	return ",".join(parts)
+
 func _get_music_controller() -> Node:
 	if not is_inside_tree():
 		return null
@@ -1723,6 +1773,10 @@ func _set_all_sound_muted(muted: bool) -> void:
 	_save_bool_setting(AUDIO_SETTINGS_SECTION, ALL_SOUND_MUTED_KEY, muted)
 
 func _get_settings_menu_value(section: String, key: String, default_value: bool) -> bool:
+	if section == CARD_SPECIFIC_SETTINGS_SECTION:
+		var card_name := GameSettingsTabsScript.card_auto_pass_without_opposing_target_card_name(key)
+		if not card_name.is_empty():
+			return bool(_card_auto_pass_without_opposing_target.get(card_name, true))
 	match [section, key]:
 		[AUDIO_SETTINGS_SECTION, MUSIC_MUTED_KEY]:
 			return _is_music_muted()
@@ -1759,6 +1813,11 @@ func _get_settings_menu_value(section: String, key: String, default_value: bool)
 	return _get_saved_bool_setting(section, key, default_value)
 
 func _set_settings_menu_value(section: String, key: String, value: bool) -> void:
+	if section == CARD_SPECIFIC_SETTINGS_SECTION:
+		var card_name := GameSettingsTabsScript.card_auto_pass_without_opposing_target_card_name(key)
+		if not card_name.is_empty():
+			_set_card_auto_pass_without_opposing_target(card_name, value)
+			return
 	match [section, key]:
 		[AUDIO_SETTINGS_SECTION, MUSIC_MUTED_KEY]:
 			_set_music_muted(value)
@@ -2116,6 +2175,11 @@ func _show_pause_menu() -> void:
 	))
 	GameSettingsTabsScript.add_display_tab(settings_tabs, get_tree().root)
 	settings_tabs.add_child(GameSettingsTabsScript.build_god_tab(
+		Callable(self, "_get_settings_menu_value"),
+		Callable(self, "_set_settings_menu_value"),
+		created_settings_toggles
+	))
+	settings_tabs.add_child(GameSettingsTabsScript.build_card_tab(
 		Callable(self, "_get_settings_menu_value"),
 		Callable(self, "_set_settings_menu_value"),
 		created_settings_toggles
@@ -7041,7 +7105,13 @@ func start_game(
 	
 	# Pin the server's view to Player 1 so the board never flips to P2's perspective
 	if not _is_networked_client and game_manager.players.size() > 0:
-		game_manager.feedback_viewer = game_manager.players[0]
+		if _is_observer_mode:
+			# Observers watch through the spectator viewer, never a player seat.
+			if _observer_feedback_viewer == null:
+				_observer_feedback_viewer = Player.create_spectator_viewer(_observer_reveals_bot_hidden_cards)
+			game_manager.feedback_viewer = _observer_feedback_viewer
+		else:
+			game_manager.feedback_viewer = game_manager.players[0]
 	if _is_networked_client:
 		_awaiting_initial_full_state = true
 		var sync_generation := _initial_state_sync_generation
@@ -8425,7 +8495,7 @@ func _get_card_priority_offer_overrides_signature() -> String:
 	return ",".join(disabled_uids)
 
 func _get_priority_preferences_signature(player_index: int) -> String:
-	return "%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
+	return "%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
 		player_index,
 		str(bool(priority_stops.get("start", false))),
 		str(bool(priority_stops.get("main", false))),
@@ -8439,6 +8509,7 @@ func _get_priority_preferences_signature(player_index: int) -> String:
 		str(_is_hermes_priority_offer_enabled()),
 		str(_hermes_auto_pass_end_priority),
 		str(_hermes_auto_pass_upkeep_priority),
+		_get_card_auto_pass_preferences_signature(),
 	]
 
 func _get_local_priority_player_index() -> int:
@@ -8469,6 +8540,9 @@ func _sync_priority_preferences_to_match(force: bool = false) -> void:
 				"auto_pass_end_priority": _hermes_auto_pass_end_priority,
 				"auto_pass_upkeep_priority": _hermes_auto_pass_upkeep_priority,
 			},
+		},
+		"card_specific": {
+			"auto_pass_without_opposing_target": _get_card_auto_pass_without_opposing_target_payload(),
 		},
 	})
 	if submitted:
@@ -30599,6 +30673,9 @@ func _clear_resolution_effects() -> void:
 
 func _on_match_action_resolved(action: CardAction) -> void:
 	_sync_singularity_resolution()
+	if not _is_networked_client and game_event_broadcaster == null and action != null \
+			and bool(action.event_data.get("played_from_hand", false)):
+		_show_opponent_action_presentation(match_manager.get_resolved_action_presentation(action, game_manager.get_feedback_viewer()))
 	if action != null and action.card is ShroudOfTheAncients:
 		# Only offer reposition to the local player if their side has multiple
 		# creatures in Stealth after the Shroud resolves.
@@ -31738,6 +31815,7 @@ func _on_observer_perspective_button_pressed() -> void:
 	if not _is_observer_mode or game_manager == null or game_manager.players.size() < 2:
 		return
 	_observer_perspective_player_index = 1 if _observer_perspective_player_index == 0 else 0
+	_sync_spectator_pacing_perspective()
 	_clear_opponent_action_presentation()
 	_hide_hand_hover_preview()
 	_close_context_menu()
@@ -31748,6 +31826,14 @@ func _on_observer_perspective_button_pressed() -> void:
 	update_ui()
 	_sync_turn_start_props()
 	_layout_turn_start_props()
+
+func _sync_spectator_pacing_perspective() -> void:
+	if _is_observer_mode and _is_networked_client and network_manager != null \
+			and bool(_current_match_info.get("spectator_pacing_supported", false)):
+		network_manager.request_action({
+			"type": MatchCommandRegistry.SPECTATOR_PERSPECTIVE_COMMAND,
+			"player_index": _observer_perspective_player_index,
+		})
 
 func _reset_forfeit_match_confirmation() -> void:
 	_forfeit_match_confirm_pending = false
@@ -33102,6 +33188,7 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 			_apply_ui_interaction(data)
 		"match_join_ok":
 			_current_match_info.merge(data, true)
+			_sync_spectator_pacing_perspective()
 			_refresh_forfeit_match_button_visibility()
 			_sync_priority_preferences_to_match(true)
 			_set_action_label_text("Match authenticated. Waiting for state sync...", false, false)
@@ -33247,9 +33334,7 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 		"field_effect":
 			_play_field_effect(str(data.get("effect_name", "")), str(data.get("source_uid", "")))
 		"turn_started":
-			_reset_transient_priority_auto_mode_for_turn_end()
-			# Turn hooks resolved; update label only â€” upkeep_needed already opened the window
-			pass
+			_sync_priority_control_turn_boundary()
 		"priority_offered":
 			_apply_priority_offered(data)
 		"intercept_offered":
@@ -33883,8 +33968,10 @@ func _show_opponent_action_presentation(data: Dictionary) -> void:
 		PaintedTargetingScript.draw_card_outline(preview, rect, FIGHT_CHOICE_COLOR)
 	)
 	var fade := preview.create_tween()
-	fade.tween_interval(STACK_ACTION_LINGER_SECONDS - OPPONENT_ACTION_FADE_SECONDS)
-	fade.tween_property(preview, "modulate:a", 0.0, OPPONENT_ACTION_FADE_SECONDS)
+	var duration := float(data.get("duration", STACK_ACTION_LINGER_SECONDS))
+	var fade_seconds := minf(OPPONENT_ACTION_FADE_SECONDS, duration * 0.5)
+	fade.tween_interval(duration - fade_seconds)
+	fade.tween_property(preview, "modulate:a", 0.0, fade_seconds)
 	fade.tween_callback(preview.queue_free)
 
 func _apply_full_state(data: Dictionary) -> void:
@@ -33905,7 +33992,6 @@ func _apply_full_state(data: Dictionary) -> void:
 		pending_priority_prompt = (pending_priority_value as Dictionary).duplicate(true)
 	if _is_networked_client:
 		_network_priority_prompt_data = pending_priority_prompt
-	var previous_turn_number := game_manager.turn_number if game_manager != null else -1
 	if _is_networked_client:
 		# Client: clear stale card refs and rebuild ghost game_manager from server state
 		if _awaiting_initial_full_state:
@@ -33979,16 +34065,18 @@ func _apply_full_state(data: Dictionary) -> void:
 				bool(data.get("authoritative_visual_linger_pending", false))
 			)
 		# Set feedback_viewer so client sees their own perspective
-		if network_manager != null and network_manager.local_player_index >= 0:
-			var local_idx: int = network_manager.local_player_index
-			if local_idx < game_manager.players.size():
-				game_manager.feedback_viewer = game_manager.players[local_idx]
-		elif _is_observer_mode:
+		if _is_observer_mode:
+			# Observers never inherit a seat's private perspective, even when a
+			# hosted transport reports a local player index.
 			if _observer_feedback_viewer == null:
 				_observer_feedback_viewer = Player.create_spectator_viewer(_observer_reveals_bot_hidden_cards)
 			game_manager.feedback_viewer = _observer_feedback_viewer
 			_clamp_observer_perspective_index()
 			_refresh_observer_perspective_button()
+		elif network_manager != null and network_manager.local_player_index >= 0:
+			var local_idx: int = network_manager.local_player_index
+			if local_idx < game_manager.players.size():
+				game_manager.feedback_viewer = game_manager.players[local_idx]
 		_restore_network_attack_preview_from_state(data.get("pending_attack_preview", {}))
 		_awaiting_initial_full_state = false
 		if DEBUG_CLIENT_STATE_LOGS:
@@ -34015,8 +34103,7 @@ func _apply_full_state(data: Dictionary) -> void:
 			_apply_intercept_offered(pending_intercept_prompt)
 	elif _is_networked_client and _is_intercept_prompt_visible() and match_manager != null and match_manager.pending_attack_target == null:
 		_hide_intercept_prompt()
-	if game_manager != null and previous_turn_number >= 0 and game_manager.turn_number != previous_turn_number:
-		_reset_transient_priority_auto_mode_for_turn_end()
+	_sync_priority_control_turn_boundary()
 	_refresh_pending_priority_response_target_selection_from_state()
 	_refresh_pending_priority_response_submission_from_state()
 	_sync_network_turn_entry_ui_from_state()
@@ -34818,7 +34905,6 @@ func _do_end_turn() -> void:
 			str(_is_networked_client),
 		])
 	_dismiss_transient_prompts(false)
-	_reset_transient_priority_auto_mode_for_turn_end()
 	var et_cmd := {type = "end_turn"}
 	if not pending_discard_uids.is_empty():
 		et_cmd["discard_uids"] = pending_discard_uids
@@ -35016,27 +35102,40 @@ func _is_followers_attack_resolving_against(player: Player) -> bool:
 			return true
 	return false
 
-func _show_followers_attack_result_on_god(player: Player, new_followers: int) -> void:
-	if player == null or not _is_followers_attack_resolving_against(player):
+func _show_followers_attack_result_on_god(player: Player, follower_delta: int) -> void:
+	if player == null or follower_delta == 0 or not _is_followers_attack_resolving_against(player):
 		return
 	var zone_ui := _get_zone_ui_for_zone(player.god_zone)
 	if zone_ui != null and is_instance_valid(zone_ui):
-		zone_ui.show_followers_attack_result(new_followers, STACK_ACTION_LINGER_SECONDS)
+		zone_ui.show_followers_attack_result(follower_delta, STACK_ACTION_LINGER_SECONDS)
+
+func _get_last_known_followers(player: Player, fallback_followers: int) -> int:
+	# Must be read before _sync_follower_casualties_for_player updates the tracker,
+	# so the God result label can show the change instead of the new total.
+	var player_key := _get_follower_casualty_player_key(player)
+	if player_key == "":
+		return fallback_followers
+	return maxi(0, int(_follower_casualty_last_followers_by_player_key.get(
+		player_key,
+		fallback_followers
+	)))
 
 func _on_followers_converted(from_player: Player, to_player: Player, amount: int) -> void:
 	_add_pending_follower_conversion(from_player, to_player, amount)
 
 func _on_player_followers_changed(_new_followers: int) -> void:
+	var previous_followers := _get_last_known_followers(player1, _new_followers)
 	_sync_follower_casualties_for_player(player1, _new_followers, true)
 	_sync_follower_casualty_overlay()
-	_show_followers_attack_result_on_god(player1, _new_followers)
+	_show_followers_attack_result_on_god(player1, _new_followers - previous_followers)
 	_refresh_visible_mana_globes()
 	_request_ui_refresh()
 
 func _on_enemy_followers_changed(_new_followers: int) -> void:
+	var previous_followers := _get_last_known_followers(player2, _new_followers)
 	_sync_follower_casualties_for_player(player2, _new_followers, true)
 	_sync_follower_casualty_overlay()
-	_show_followers_attack_result_on_god(player2, _new_followers)
+	_show_followers_attack_result_on_god(player2, _new_followers - previous_followers)
 	_refresh_visible_mana_globes()
 	_request_ui_refresh()
 
@@ -35558,7 +35657,13 @@ func _start_next_network_host_series_game() -> void:
 	headless_match_host.enable_authoritative_broadcasts()
 	game_event_broadcaster = headless_match_host.game_event_broadcaster
 	if not _is_networked_client and game_manager.players.size() > 0:
-		game_manager.feedback_viewer = game_manager.players[0]
+		if _is_observer_mode:
+			# Observers watch through the spectator viewer, never a player seat.
+			if _observer_feedback_viewer == null:
+				_observer_feedback_viewer = Player.create_spectator_viewer(_observer_reveals_bot_hidden_cards)
+			game_manager.feedback_viewer = _observer_feedback_viewer
+		else:
+			game_manager.feedback_viewer = game_manager.players[0]
 	_sync_priority_preferences_to_match(true)
 	headless_match_host.broadcast_next_series_game()
 	game_manager.start_turn()

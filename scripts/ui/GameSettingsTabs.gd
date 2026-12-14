@@ -34,6 +34,23 @@ const ADD_PRIORITY_TOGGLES_TO_ALL_CARDS_KEY := "add_priority_toggles_to_all_card
 const HERMES_AUTO_PASS_END_PRIORITY_KEY := "hermes_auto_pass_end_priority"
 const HERMES_AUTO_PASS_UPKEEP_PRIORITY_KEY := "hermes_auto_pass_upkeep_priority"
 const HERMES_ADD_PRIORITY_TOGGLE_KEY := "hermes_add_priority_toggle_to_card"
+const CARD_SPECIFIC_SETTINGS_SECTION := "card_specific"
+const CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_KEY := "auto_pass_without_opposing_target"
+## Card name + stable setting key pairs for the per-card "auto-pass without
+## opposing target" toggles. Card names match the authoritative preference
+## payload consumed by MatchManager; setting keys build the persisted
+## card_specific config keys.
+const CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARDS := [
+	{"card_name": "Divine Lightning", "setting_key": "divine_lightning"},
+	{"card_name": "Dromi", "setting_key": "dromi"},
+	{"card_name": "Gleipnir", "setting_key": "gleipnir"},
+	{"card_name": "Gorgon's Gaze", "setting_key": "gorgons_gaze"},
+	{"card_name": "The Deluge", "setting_key": "the_deluge"},
+	{"card_name": "Wheel of Fire", "setting_key": "wheel_of_fire"},
+	{"card_name": "Vision of Tartarus", "setting_key": "vision_of_tartarus"},
+	{"card_name": "Sap Strength", "setting_key": "sap_strength"},
+	{"card_name": "Sap", "setting_key": "sap"},
+]
 
 # Builds the game-settings tabs shared by the main menu Settings overlay and the
 # in-match pause menu settings page. Hosts supply the current value and the
@@ -134,6 +151,54 @@ static func build_god_tab(get_value: Callable, set_value: Callable, created_togg
 	settings.add_child(hermes_note)
 
 	return scroll
+
+static func build_card_tab(get_value: Callable, set_value: Callable, created_toggles: Dictionary = {}) -> ScrollContainer:
+	var scroll := ScrollContainer.new()
+	scroll.name = "Card-Specific Settings"
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+
+	var settings := VBoxContainer.new()
+	settings.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	settings.add_theme_constant_override("separation", 8)
+	scroll.add_child(settings)
+
+	settings.add_child(_make_section_label("Auto-Pass Without Opposing Target"))
+	for card_entry in CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARDS:
+		var card_name := str(card_entry.get("card_name", ""))
+		var setting_key := str(card_entry.get("setting_key", ""))
+		if card_name.is_empty() or setting_key.is_empty():
+			continue
+		_add_setting_toggle(
+			settings,
+			"%s: auto-pass without opposing target" % card_name,
+			CARD_SPECIFIC_SETTINGS_SECTION,
+			card_auto_pass_without_opposing_target_config_key(setting_key),
+			true,
+			get_value,
+			set_value,
+			created_toggles
+		)
+
+	var card_note := Label.new()
+	card_note.text = "While auto-priority is on, these cards only open a priority prompt when an opposing target is available; otherwise the window auto-passes. Turn a toggle off to keep getting prompts for friendly targets too."
+	card_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	card_note.add_theme_color_override("font_color", Color(0.80, 0.85, 0.92))
+	settings.add_child(card_note)
+
+	return scroll
+
+static func card_auto_pass_without_opposing_target_config_key(setting_key: String) -> String:
+	return "%s_%s" % [setting_key, CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_KEY]
+
+static func card_auto_pass_without_opposing_target_card_name(config_key: String) -> String:
+	for card_entry in CARD_AUTO_PASS_WITHOUT_OPPOSING_TARGET_CARDS:
+		var setting_key := str(card_entry.get("setting_key", ""))
+		if setting_key.is_empty():
+			continue
+		if card_auto_pass_without_opposing_target_config_key(setting_key) == config_key:
+			return str(card_entry.get("card_name", ""))
+	return ""
 
 static func add_display_tab(tabs: TabContainer, window: Window) -> void:
 	if not DisplaySettingsScript.can_change_window():

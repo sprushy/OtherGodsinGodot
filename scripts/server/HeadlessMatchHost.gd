@@ -37,6 +37,8 @@ func attach(p_game_manager: GameManager, p_match_manager: MatchManager, p_prompt
 
 func configure_match_session(p_match_session) -> void:
 	match_session = p_match_session
+	if match_manager != null:
+		match_manager.is_bot_self_play = match_session != null and match_session.is_bot_self_play()
 	_refresh_spectator_reveal_flag()
 
 func begin_reinforcement_phase() -> void:
@@ -215,6 +217,13 @@ func _on_command_received(command: Dictionary, sender_info: Dictionary) -> void:
 	if match_manager == null:
 		return
 	var command_type := str(command.get("type", "")).strip_edges()
+	if command_type == MatchCommandRegistry.SPECTATOR_PERSPECTIVE_COMMAND:
+		var peer_id := int(sender_info.get("peer_id", -1))
+		var player_index = command.get("player_index", -1)
+		if match_manager.is_bot_self_play and network_manager != null and network_manager.is_spectator_peer(peer_id) \
+				and player_index is int and player_index in [0, 1]:
+			network_manager.spectator_perspective_by_peer[peer_id] = player_index
+		return
 	if command_type == "submit_reinforcements":
 		series_command_received.emit(command, _resolve_command_sender_info(sender_info))
 		return
@@ -320,7 +329,9 @@ func _on_match_join_requested(join_request: Dictionary, sender_info: Dictionary)
 		var visible_player_indices: Array[int] = match_session.get_spectator_visible_player_indices(observer_session_id)
 		if match_session.is_bot_self_play():
 			visible_player_indices = [0, 1]
-		network_manager.approve_match_join(peer_id, -1, match_session.to_spectator_match_info(observer_session_id))
+		var spectator_info: Dictionary = match_session.to_spectator_match_info(observer_session_id)
+		spectator_info["spectator_pacing_supported"] = match_session.is_bot_self_play()
+		network_manager.approve_match_join(peer_id, -1, spectator_info)
 		network_manager.set_spectator_visible_player_indices(peer_id, visible_player_indices)
 		if series_between_games:
 			_send_spectator_reinforcement_phase(peer_id)

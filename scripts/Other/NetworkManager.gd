@@ -93,6 +93,7 @@ func _spectate_breadcrumb(stage: String, details: Dictionary = {}) -> void:
 var player_peer_ids: Dictionary = {}
 var spectator_peer_ids: Array[int] = []
 var spectator_visible_player_indices_by_peer: Dictionary = {}
+var spectator_perspective_by_peer: Dictionary = {}
 
 ## The local player index on this machine (-1 until assigned).
 var local_player_index: int = -1
@@ -351,6 +352,7 @@ func disconnect_client(suppress_disconnect_events: bool = true) -> void:
 	player_peer_ids.clear()
 	spectator_peer_ids.clear()
 	spectator_visible_player_indices_by_peer.clear()
+	spectator_perspective_by_peer.clear()
 	last_server_error = OK
 
 func reconnect_client(address: String = "", port: int = -1) -> Error:
@@ -652,6 +654,7 @@ func reject_command(peer_id: int, reason: String) -> void:
 func unassign_peer(peer_id: int) -> void:
 	spectator_peer_ids.erase(peer_id)
 	spectator_visible_player_indices_by_peer.erase(peer_id)
+	spectator_perspective_by_peer.erase(peer_id)
 	for player_index in player_peer_ids.keys():
 		if int(player_peer_ids[player_index]) != peer_id:
 			continue
@@ -696,6 +699,14 @@ func get_spectator_visible_player_indices(peer_id: int) -> Array[int]:
 func is_spectator_peer(peer_id: int) -> bool:
 	return spectator_peer_ids.has(peer_id)
 
+func should_slow_spectated_bot(player_index: int) -> bool:
+	if player_index < 0 or spectator_peer_ids.is_empty():
+		return false
+	for peer_id in spectator_peer_ids:
+		if int(spectator_perspective_by_peer.get(peer_id, 0)) == player_index:
+			return false
+	return true
+
 func get_command_payload_rejection_reason(command: Dictionary) -> String:
 	var payload_reason := _get_network_payload_rejection_reason(command, MAX_COMMAND_PAYLOAD_BYTES)
 	if not payload_reason.is_empty():
@@ -708,7 +719,8 @@ func get_command_payload_rejection_reason(command: Dictionary) -> String:
 		return "Command type is required."
 	if command_type.length() > MAX_COMMAND_TYPE_LENGTH:
 		return "Command type is too long."
-	if validate_match_command_types and not MatchCommandRegistryScript.is_known_command_type(command_type):
+	if validate_match_command_types and command_type != MatchCommandRegistryScript.SPECTATOR_PERSPECTIVE_COMMAND \
+			and not MatchCommandRegistryScript.is_known_command_type(command_type):
 		return "Unknown command type: %s" % command_type
 	return ""
 

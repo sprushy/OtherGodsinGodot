@@ -13746,6 +13746,11 @@ func _open_settings_overlay() -> void:
 		Callable(self, "_set_settings_menu_value"),
 		created_settings_toggles
 	))
+	settings_tabs.add_child(GameSettingsTabsScript.build_card_tab(
+		Callable(self, "_get_settings_menu_value"),
+		Callable(self, "_set_settings_menu_value"),
+		created_settings_toggles
+	))
 
 	var account_tab := VBoxContainer.new()
 	account_tab.name = ACCOUNT_SETTINGS_SECTION_TITLE

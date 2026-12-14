@@ -1,6 +1,8 @@
 extends RefCounted
 class_name MatchCommandRegistry
 
+const SPECTATOR_PERSPECTIVE_COMMAND := "spectator_perspective"
+
 # Central command policy table for network authority, prompt matching, and
 # action-window guards. Command execution still lives in MatchManager.
 const KNOWN_COMMAND_TYPES := [

@@ -4,12 +4,13 @@ extends Control
 ## animation.js (shared by the Sumerian, Norse, Celtic, Tian, Nahuatl, Olympic
 ## and Neutral packs).
 ##   idle  : sealed stone, inverted symbol wheel, gently pulsing rim.
-##   unlock: the packs' continuous 5.10 s opening sequence, drawn over the real
+##   unlock: the packs' opening sequence at double speed, drawn over the real
 ##           power art that sits behind it in the zone.
 
 signal finished
 
-const T := 5.10
+const UNLOCK_PLAYBACK_SPEED := 2.0
+const UNLOCK_DURATION := 5.10 / UNLOCK_PLAYBACK_SPEED
 const ALIGN := 2.30
 const CRACK := 2.47
 const CRACK_END := 2.95
@@ -85,7 +86,7 @@ static func get_unlock_elapsed(uid: String) -> float:
 	if not _unlock_started_msec.has(uid):
 		return -1.0
 	var elapsed := float(Time.get_ticks_msec() - int(_unlock_started_msec[uid])) / 1000.0
-	if elapsed >= T:
+	if elapsed >= UNLOCK_DURATION:
 		_unlock_started_msec.erase(uid)
 		return -1.0
 	return elapsed
@@ -196,7 +197,7 @@ func _redraw() -> void:
 
 func play_unlock(start_time: float = 0.0) -> void:
 	_playing = true
-	_time = clampf(start_time, 0.0, T)
+	_time = clampf(start_time, 0.0, UNLOCK_DURATION)
 	hovered = false
 	_update_shaders()
 	_redraw()
@@ -228,10 +229,10 @@ func _process(delta: float) -> void:
 	_hover_blend = lerpf(_hover_blend, 1.0 if hovered else 0.0, 1.0 - exp(-delta * 9.0))
 	modulate.a = lerpf(base_alpha, hover_alpha, _hover_blend)
 	if _playing:
-		_time = minf(T, _time + delta)
+		_time = minf(UNLOCK_DURATION, _time + delta)
 		_update_shaders()
 		_redraw()
-		if _time >= T:
+		if _time >= UNLOCK_DURATION:
 			_playing = false
 			finished.emit()
 			queue_free()
@@ -241,11 +242,11 @@ func _process(delta: float) -> void:
 		if _idle_accum >= 1.0 / 30.0:
 			_idle_accum = 0.0
 			_update_shaders()
-			_redraw()
+			_rim.queue_redraw()
 
 
 func _update_shaders() -> void:
-	var t := _time
+	var t := _time * UNLOCK_PLAYBACK_SPEED
 	var aspect := size.x / maxf(size.y, 1.0)
 	var center := _center
 	_crack = _ease(CRACK, CRACK_END, t)
@@ -281,7 +282,7 @@ func _update_shaders() -> void:
 
 
 func draw_part(canvas: CanvasItem, part: String) -> void:
-	var t := _time
+	var t := _time * UNLOCK_PLAYBACK_SPEED
 	var w := size.x
 	var h := size.y
 	if w <= 0.0 or h <= 0.0:
