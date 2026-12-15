@@ -68,7 +68,7 @@ class BadgeTestAccountStore extends AccountStore:
 	func _get_storage_path() -> String:
 		return storage_path
 
-class AphroditeTimingDefender extends CreatureCard:
+class AphroditeTimingDefender extends GalaTura:
 	var controller_when_defending: Player
 
 	func _init() -> void:
@@ -108,6 +108,7 @@ func run() -> bool:
 	_check_guan_yu_manoeuvre_and_slay(failures)
 	_check_art_of_war_tactics(failures)
 	_check_class_rend_ability_destruction(failures)
+	_check_class_rend_committed_combat(failures)
 	_check_guardian_targeting(failures)
 	_check_habrok_breakout_ties(failures)
 	_check_bot_avoids_breakout_feed(failures)
@@ -154,6 +155,7 @@ func run() -> bool:
 	_check_bot_prepare_combat_tricks(failures)
 	_check_bot_eris_battle_cry_sweep(failures)
 	_check_eris_battle_cry_combat(failures)
+	_check_eris_battle_cry_combat(failures, true)
 	_check_foolish_optimism_frontline(failures)
 	_check_bot_art_of_war(failures)
 	_check_bot_namburbi_combat_ward(failures)
@@ -166,6 +168,7 @@ func run() -> bool:
 	_check_bot_frontline_attack_with_hidden_defender(failures)
 	_check_bot_wolf_master(failures)
 	_check_bot_main_phase_combat_order(failures)
+	_check_bot_stealth_summon_order(failures)
 	_check_bot_turn_line_projection(failures)
 	_check_bot_askelladen_combat_lookahead(failures)
 	_check_bot_grindylow_combat_lookahead(failures)
@@ -254,6 +257,9 @@ func _new_fixture_player() -> Player:
 
 func _new_fixture_match(game: GameManager) -> MatchManager:
 	var manager := MatchManager.new(game)
+	# Most fixtures control just one seat and advance priority synchronously.
+	for player in game.players:
+		manager.set_priority_preferences(player, {}, false, MatchManager.PRIORITY_AUTO_MODE_FAST_FORWARD)
 	_fixture_matches.append(manager)
 	return manager
 
@@ -2786,6 +2792,8 @@ func _check_aphrodite_loving_presence(failures: PackedStringArray) -> void:
 			or defender.get_effective_resilience() != 23 or opponent.followers != 100 \
 			or defender in game.destroyed_this_turn or game.card_destroyed_attack_target_this_turn(aphrodite):
 		failures.append("Loving Presence must reduce RES for combat and convert the defeated creature without a kill.")
+	if defender._destroy_trigger_queued:
+		failures.append("Loving Presence must not trigger Gala-Tura's Destroyed ability when it replaces a kill.")
 	player.lose_followers(10)
 	if player.followers != 90:
 		failures.append("Active Aphrodite must allow direct Follower loss.")
@@ -2810,7 +2818,7 @@ func _check_aphrodite_loving_presence(failures: PackedStringArray) -> void:
 	if opponent.followers != 83 or nagual.get_controller() != player or nagual.get_effective_strength() != 9:
 		failures.append("Loving Presence must apply its full STR penalty after form bonuses.")
 
-	var survivor := BrownBear.new()
+	var survivor := GalaTura.new()
 	survivor.card_owner = opponent
 	survivor.creature_mode = Card.CreatureMode.DEFENSIVE
 	survivor.resilience = 24
@@ -2818,9 +2826,11 @@ func _check_aphrodite_loving_presence(failures: PackedStringArray) -> void:
 	game.resolve_combat(aphrodite, survivor)
 	if survivor.get_controller() != player:
 		failures.append("Loving Presence must convert a creature that survives combat with her.")
+	if survivor._destroy_trigger_queued:
+		failures.append("Subjugation of the Heart must not trigger the surviving Gala-Tura's Destroyed ability.")
 
 	aphrodite.is_muted = true
-	var muted_target := BrownBear.new()
+	var muted_target := GalaTura.new()
 	muted_target.card_owner = opponent
 	muted_target.creature_mode = Card.CreatureMode.DEFENSIVE
 	muted_target.resilience = 16
@@ -2828,6 +2838,8 @@ func _check_aphrodite_loving_presence(failures: PackedStringArray) -> void:
 	game.resolve_combat(aphrodite, muted_target)
 	if muted_target.current_zone != opponent.graveyard_zone:
 		failures.append("Muted Aphrodite must destroy defeated creatures normally.")
+	if not muted_target._destroy_trigger_queued:
+		failures.append("Gala-Tura must trigger its Destroyed ability when it is destroyed in combat.")
 	aphrodite.is_muted = false
 
 	var protected_defender := StoneMonkey.new()
@@ -3331,6 +3343,23 @@ func _check_bot_berserker_rage_combo(failures: PackedStringArray) -> void:
 		failures.append("Projected Berserker Rage did not kill the 26-STR creature while preserving Berserker")
 	bot.detach()
 
+	manager.set_priority_preferences(opponent, {}, false, MatchManager.PRIORITY_AUTO_MODE_PLAY)
+	game.current_phase = GameManager.GamePhase.MAIN
+	game._upkeep_resolved_turn = game.turn_number
+	var activation := {"type": "activate_card_ability", "source_uid": berserker.uid}
+	if not manager.process_command(activation, {"player_index": 0}):
+		failures.append("Berserker Rage priority fixture could not activate the ability")
+		return
+	var prompt := manager.get_pending_priority_prompt_data(opponent)
+	if game.priority_player != opponent or game.action_stack.size() != 1 \
+			or not bool(prompt.get("force_priority_window", false)) or prompt.get("responses", []) != [] \
+			or berserker.rage_active_this_turn:
+		failures.append("Berserker Rage did not wait for opposing priority without legal responses")
+		return
+	if not manager.process_command({"type": "priority_pass"}, {"player_index": 1}) \
+			or not game.action_stack.is_empty() or not berserker.rage_active_this_turn:
+		failures.append("Berserker Rage did not resolve after the opponent passed priority")
+
 func _check_bot_interception_forecasts(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
@@ -3496,6 +3525,42 @@ func _check_bot_prepare_and_reflect(failures: PackedStringArray) -> void:
 	attacker.strength = 20
 	if bot._choose_priority_response() != mirror:
 		failures.append("Bot missed Obsidian Reflection on a direct follower attack")
+	var stronger_attacker := RoboticFootsoldier.new()
+	stronger_attacker.card_owner = opponent
+	stronger_attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+	stronger_attacker.strength = 25
+	stronger_attacker.speed = 3
+	opponent.frontline_zones[1].add_card(stronger_attacker)
+	if bot._choose_priority_response() == mirror:
+		failures.append("Bot spent its only Obsidian Reflection before a stronger attacker")
+	attack.attacker = stronger_attacker
+	if bot._choose_priority_response() != mirror:
+		failures.append("Bot held Obsidian Reflection when the stronger attacker declared")
+	attack.attacker = attacker
+	var spare_mirror := ObsidianReflection.new()
+	spare_mirror.card_owner = player
+	player.hand_zone.add_card(spare_mirror)
+	if bot._choose_priority_response() == mirror:
+		failures.append("Bot counted an unprepared Obsidian Reflection as a second response")
+	player.move_card(spare_mirror, player.frontline_zones[2])
+	spare_mirror.is_prepared = true
+	game.prepared_hexes[spare_mirror] = game.turn_number - 1
+	if not bot._choose_priority_response() is ObsidianReflection:
+		failures.append("Bot held both ready Obsidian Reflections with two attackers")
+	game.prepared_hexes.erase(spare_mirror)
+	player.move_card(spare_mirror, player.graveyard_zone)
+	player.followers = 20
+	if bot._choose_priority_response() != mirror:
+		failures.append("Bot saved Obsidian Reflection while facing lethal damage")
+	player.followers = 100
+	opponent.followers = 20
+	if bot._choose_priority_response() != mirror:
+		failures.append("Bot saved Obsidian Reflection when it could win immediately")
+	opponent.followers = 100
+	stronger_attacker.speed = 5
+	if bot._choose_priority_response() != mirror:
+		failures.append("Bot saved Obsidian Reflection for an attack it was too slow to answer")
+	opponent.move_card(stronger_attacker, opponent.graveyard_zone)
 	attack.target = defender
 	defender.creature_mode = Card.CreatureMode.AGGRESSIVE
 	defender.strength = 2
@@ -3646,7 +3711,7 @@ func _check_bot_eris_battle_cry_sweep(failures: PackedStringArray) -> void:
 	if bare_plan.get("command", {}).get("type") == "activate_prepared_hex":
 		failures.append("Bot planned Eris' Battle Cry activation without a wall to intercept the compelled attacks")
 
-func _check_eris_battle_cry_combat(failures: PackedStringArray) -> void:
+func _check_eris_battle_cry_combat(failures: PackedStringArray, inline_target_choice: bool = false) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
 	var opponent := _new_fixture_player()
@@ -3667,11 +3732,13 @@ func _check_eris_battle_cry_combat(failures: PackedStringArray) -> void:
 	ferocious.is_face_down = false
 	player.power_zones[0].add_card(ferocious)
 	var fast := CreatureCard.new()
+	fast.card_name = "Fast attacker"
 	fast.card_owner = opponent
 	fast.strength = 24
 	fast.speed = 3
 	opponent.frontline_zones[1].add_card(fast)
 	var slow := CreatureCard.new()
+	slow.card_name = "Slow attacker"
 	slow.card_owner = opponent
 	slow.strength = 22
 	slow.speed = 1
@@ -3685,33 +3752,57 @@ func _check_eris_battle_cry_combat(failures: PackedStringArray) -> void:
 	var eris := ErisBattleCry.new()
 	eris.card_owner = player
 	player.reserve_zones[0].add_card(eris)
+	var manager_ref: WeakRef = weakref(manager)
+	if inline_target_choice:
+		# A local bot submits its target directly from the prompt signal.
+		manager.request_ui_interaction.connect(func(player_index: int, type: String, data: Dictionary) -> void:
+			if player_index == 1 and type == "compelled_attack_target":
+				var live_manager := manager_ref.get_ref() as MatchManager
+				live_manager.process_command({
+					"type": "compelled_attack_choice",
+					"_prompt_id": data.get("_prompt_id", -1),
+					"source_uid": data.get("source_uid", ""),
+					"attacker_uid": data.get("attacker_uid", ""),
+					"target_player_index": 0,
+				}, {"player_index": 1})
+		)
+	var combat_results: Array[String] = []
+	manager.action_resolved.connect(func(action: CardAction) -> void:
+		if action.type == CardAction.Type.ATTACK:
+			var live_manager := manager_ref.get_ref() as MatchManager
+			combat_results.append(live_manager.last_resolution_text)
+	)
 	var activation := CardAction.new()
 	activation.type = CardAction.Type.ABILITY
 	activation.card = eris
 	activation.source_player = player
 	game.push_to_stack(activation)
 	manager.resolve_action(activation)
-	if manager.pending_compelled_attack_action == null:
+	if not inline_target_choice and manager.pending_compelled_attack_action == null:
 		failures.append("Eris' Battle Cry offered attack priority before locking in the first target")
 		return
 	for attacker: Card in [fast, slow]:
 		for _step in range(4):
 			manager.advance_priority()
-		var pending := manager.pending_compelled_attack_action
-		if pending == null or pending.attacker != attacker:
-			failures.append("Eris' Battle Cry did not prompt for each attacker in speed order")
-			return
-		if not manager.process_command({
-			"type": "compelled_attack_choice",
-			"source_uid": eris.uid,
-			"attacker_uid": attacker.uid,
-			"target_player_index": 0,
-		}):
-			failures.append("Eris' Battle Cry rejected a legal Follower target")
-			return
+		if not inline_target_choice:
+			var pending := manager.pending_compelled_attack_action
+			if pending == null or pending.attacker != attacker:
+				failures.append("Eris' Battle Cry did not prompt for each attacker in speed order")
+				return
+			if not manager.process_command({
+				"type": "compelled_attack_choice",
+				"source_uid": eris.uid,
+				"attacker_uid": attacker.uid,
+				"target_player_index": 0,
+			}):
+				failures.append("Eris' Battle Cry rejected a legal Follower target")
+				return
 		var intercept := manager.get_pending_intercept_prompt_data(player)
 		if str(intercept.get("attacker_uid", "")) != attacker.uid:
 			failures.append("Eris' Battle Cry did not offer interception for the chosen target")
+			return
+		if game.action_stack.is_empty() or game.action_stack.back().attacker != attacker:
+			failures.append("Eris' Battle Cry removed a compelled attack before the defender could intercept")
 			return
 		manager.selected_attacker = null
 		manager.pending_attack_target = null
@@ -3728,6 +3819,10 @@ func _check_eris_battle_cry_combat(failures: PackedStringArray) -> void:
 		failures.append("Eris' Battle Cry did not apply Ferocious Defence to the intercepted attacker")
 	if player.followers != 44 or opponent.followers != 34:
 		failures.append("Eris' Battle Cry did not apply intercepted and direct Follower damage")
+	if combat_results.size() != 2 or not combat_results[0].contains("Afanc intercepted Fast attacker") \
+			or not combat_results[1].begins_with("Slow attacker attacks") \
+			or not combat_results[1].contains("followers for 22"):
+		failures.append("Eris' Battle Cry did not report both the interception and the direct damage")
 	if not game.action_stack.is_empty() or not game.resolving_stack_actions.is_empty():
 		failures.append("Eris' Battle Cry left the stack locked after the last attack")
 	if not hidden.is_stealth or not hidden.is_face_down:
@@ -5266,6 +5361,41 @@ func _check_bot_turn_line_projection(failures: PackedStringArray) -> void:
 		failures.append("Bot turn projection changed live followers, hand or deck before executing the continuation")
 	bot.detach()
 
+func _check_bot_stealth_summon_order(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 3
+	game._upkeep_resolved_turn = game.turn_number
+	game.has_resolved_attack_this_turn = true
+	# Ward state is outside the turn projection. The bot still has enough
+	# information to take the direct attack before developing its blocker.
+	game.grant_turn_destruction_ward(player)
+	var manager := _new_fixture_match(game)
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var attacker := RoboticFootsoldier.new()
+	attacker.card_owner = player
+	attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
+	attacker.strength = 8
+	player.frontline_zones[0].add_card(attacker)
+	var blocker := SulakTheUnclean.new()
+	blocker.card_owner = player
+	player.hand_zone.add_card(blocker)
+	if not bot._take_main_phase_action() or blocker.current_zone != player.hand_zone:
+		failures.append("Bot deployed a Stealth blocker before an independent attack")
+	else:
+		for _step in range(8):
+			manager.advance_priority()
+		if opponent.followers != 92:
+			failures.append("Bot did not resolve the attack before its Stealth summon")
+		elif not bot._take_main_phase_action() or not blocker.is_stealth:
+			failures.append("Bot did not follow its attack with the delayed Stealth summon")
+	bot.detach()
+
 func _check_bot_main_phase_combat_order(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
@@ -5918,6 +6048,7 @@ func _check_lethal_follower_loss_stops_priority(failures: PackedStringArray) -> 
 	game.setup_game()
 	game.turn_number = 43
 	var manager := _new_fixture_match(game)
+	manager.set_priority_preferences(opponent, {}, false)
 	var offered: Array[String] = []
 	manager.request_ui_interaction.connect(func(_seat: int, type: String, _data: Dictionary) -> void:
 		offered.append(type)
@@ -7917,6 +8048,37 @@ func _check_class_rend_ability_destruction(failures: PackedStringArray) -> void:
 	if game.has_pending_doorway_choice() or victim.current_zone != opponent.abyss_zone \
 			or weapon.current_zone != opponent.abyss_zone or victim not in game.destroyed_this_turn:
 		failures.append("Class Rend did not Void a Demon ability's victim and its Equipment")
+
+func _check_class_rend_committed_combat(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 3
+	var asag := AsagTheDestroyer.new()
+	asag.card_owner = player
+	asag.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[0].add_card(asag)
+	var priest := MasmassuPriest.new()
+	priest.card_owner = opponent
+	priest.creature_mode = Card.CreatureMode.DEFENSIVE
+	priest.is_stealth = true
+	priest.is_face_down = true
+	opponent.frontline_zones[0].add_card(priest)
+
+	priest.reveal_from_combat(game)
+	game.capture_committed_combat_snapshot(asag, priest)
+	game.run_with_effect_source(priest, func() -> void:
+		priest.begin_dalkhu_break_reveal(game, asag)
+	)
+	if asag.current_zone != player.graveyard_zone:
+		failures.append("Dalkhu Break did not destroy Asag before committed combat resolved")
+		return
+	game.resolve_combat_with_continuation(asag, priest)
+	if priest.current_zone != opponent.abyss_zone or not game.card_destroyed_attack_target_this_turn(asag):
+		failures.append("Class Rend did not Void Masmassu Priest after Dalkhu Break destroyed Asag")
 
 func _check_guardian_targeting(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()

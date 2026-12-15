@@ -831,6 +831,113 @@ func clear_active_match(profile_id: String = "") -> void:
 	_data["active_match_by_profile"] = active_match_by_profile
 	_save()
 
+## The pack of ladder bots the lobby handed this profile while it was signed
+## in, so rated bot seeks stay available when the lobby is unreachable.
+func get_offline_bot_pack(profile_id: String = "") -> Dictionary:
+	_ensure_loaded()
+	var packs = _data.get("offline_bot_pack_by_profile", {})
+	if not packs is Dictionary:
+		return {}
+	var pack = (packs as Dictionary).get(_resolve_profile_id(profile_id), {})
+	if pack is Dictionary and not (pack as Dictionary).is_empty():
+		return (pack as Dictionary).duplicate(true)
+	return {}
+
+func remember_offline_bot_pack(profile_id: String, pack: Dictionary, defer_save: bool = false) -> bool:
+	_ensure_loaded()
+	var resolved_profile_id := _resolve_profile_id(profile_id)
+	if resolved_profile_id.is_empty() or pack.is_empty():
+		return false
+	var packs = _data.get("offline_bot_pack_by_profile", {})
+	if not packs is Dictionary:
+		packs = {}
+	(packs as Dictionary)[resolved_profile_id] = pack.duplicate(true)
+	_data["offline_bot_pack_by_profile"] = packs
+	if not defer_save:
+		return _save()
+	return true
+
+func clear_offline_bot_pack(profile_id: String = "") -> void:
+	_ensure_loaded()
+	var resolved_profile_id := _resolve_profile_id(profile_id)
+	var packs = _data.get("offline_bot_pack_by_profile", {})
+	if resolved_profile_id.is_empty() or not packs is Dictionary:
+		return
+	if not (packs as Dictionary).has(resolved_profile_id):
+		return
+	(packs as Dictionary).erase(resolved_profile_id)
+	_data["offline_bot_pack_by_profile"] = packs
+	_save()
+
+## Local bot match results the lobby has not confirmed yet, oldest first.
+## They stay here until the lobby records them, across restarts.
+func get_offline_bot_results(profile_id: String = "") -> Array[Dictionary]:
+	_ensure_loaded()
+	var results: Array[Dictionary] = []
+	var queues = _data.get("offline_bot_results_by_profile", {})
+	if not queues is Dictionary:
+		return results
+	var queue = (queues as Dictionary).get(_resolve_profile_id(profile_id), [])
+	if queue is Array:
+		for raw_entry in queue:
+			if raw_entry is Dictionary:
+				results.append((raw_entry as Dictionary).duplicate(true))
+	return results
+
+## Size of the queue without copying it, for cheap staleness checks.
+func get_offline_bot_result_count(profile_id: String = "") -> int:
+	_ensure_loaded()
+	var queues = _data.get("offline_bot_results_by_profile", {})
+	if not queues is Dictionary:
+		return 0
+	var queue = (queues as Dictionary).get(_resolve_profile_id(profile_id), [])
+	return queue.size() if queue is Array else 0
+
+## Returns false when the result could not be kept. A result already queued
+## under the same match id is left as it is.
+func queue_offline_bot_result(profile_id: String, result: Dictionary) -> bool:
+	_ensure_loaded()
+	var resolved_profile_id := _resolve_profile_id(profile_id)
+	var match_id := str(result.get("match_id", "")).strip_edges()
+	if resolved_profile_id.is_empty() or match_id.is_empty():
+		return false
+	var queues = _data.get("offline_bot_results_by_profile", {})
+	if not queues is Dictionary:
+		queues = {}
+	var queue: Array = (queues as Dictionary).get(resolved_profile_id, [])
+	for raw_entry in queue:
+		if raw_entry is Dictionary and str((raw_entry as Dictionary).get("match_id", "")) == match_id:
+			return true
+	queue.append(result.duplicate(true))
+	(queues as Dictionary)[resolved_profile_id] = queue
+	_data["offline_bot_results_by_profile"] = queues
+	return _save()
+
+## Drops the queued results whose match id is in `match_ids` (recorded, or
+## rejected for good) and returns how many were removed.
+func remove_offline_bot_results(profile_id: String, match_ids: Array) -> int:
+	_ensure_loaded()
+	var resolved_profile_id := _resolve_profile_id(profile_id)
+	if resolved_profile_id.is_empty() or match_ids.is_empty():
+		return 0
+	var queues = _data.get("offline_bot_results_by_profile", {})
+	if not queues is Dictionary:
+		return 0
+	var queue: Array = (queues as Dictionary).get(resolved_profile_id, [])
+	var kept: Array = []
+	var removed := 0
+	for raw_entry in queue:
+		if raw_entry is Dictionary and match_ids.has(str((raw_entry as Dictionary).get("match_id", ""))):
+			removed += 1
+			continue
+		kept.append(raw_entry)
+	if removed == 0:
+		return 0
+	(queues as Dictionary)[resolved_profile_id] = kept
+	_data["offline_bot_results_by_profile"] = queues
+	_save()
+	return removed
+
 func get_latest_resume_profile_id() -> String:
 	_ensure_loaded()
 	var latest_profile_id := ""
@@ -865,6 +972,8 @@ func _ensure_loaded() -> void:
 		"last_selected_deck_by_profile": {},
 		"lobby_resume_by_profile": {},
 		"active_match_by_profile": {},
+		"offline_bot_pack_by_profile": {},
+		"offline_bot_results_by_profile": {},
 		"preferred_auth_mode": AUTH_MODE_LOGIN,
 		"account_auto_login_enabled": false,
 		"account_password_save_enabled": false,

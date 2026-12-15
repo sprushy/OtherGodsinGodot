@@ -5,6 +5,9 @@ signal landed
 const CARD_BACK := preload("res://images/ui/deck/card_back_painted.png")
 const GOLD := Color(0.97, 0.79, 0.43)
 
+var return_to_hand := false
+var opponent_hand := false
+
 var _flight: Control
 var _face: Control
 var _face_size: Vector2
@@ -21,6 +24,7 @@ var _has_landed: bool = false
 var _trail: Array[Vector2] = []
 var _tween: Tween
 var _reveal_from_back: bool = true
+var _back_only := false
 var _delay: float = 0.0
 
 func play(card: Card, source_center: Vector2, source_size: Vector2, source_rotation: float, target_geometry: Callable, display_mana_cost: int = -1, cost_lines: Array[String] = [], reveal_from_back: bool = true, delay: float = 0.0) -> void:
@@ -31,6 +35,7 @@ func play(card: Card, source_center: Vector2, source_size: Vector2, source_rotat
 	_source_rotation = source_rotation
 	_target_geometry = target_geometry
 	_reveal_from_back = reveal_from_back
+	_back_only = card == null
 	_delay = delay
 	_flight = Control.new()
 	_flight.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -63,6 +68,10 @@ func play(card: Card, source_center: Vector2, source_size: Vector2, source_rotat
 	_begin_flight()
 
 func _create_card_face(card: Card, display_mana_cost: int, cost_lines: Array[String]) -> Control:
+	if card == null:
+		var blank_face := Control.new()
+		blank_face.custom_minimum_size = Vector2(180.0, 252.0)
+		return blank_face
 	var face := VisualCard.new()
 	face.set_hand_mode(true)
 	# Animation faces retain art, name, cost and stats without the effect
@@ -94,9 +103,10 @@ func _begin_flight() -> void:
 		_flight.visible = false
 		_tween.tween_interval(_delay)
 		_tween.tween_callback(_flight.show)
-	_tween.tween_method(_set_progress, 0.0, 1.0, 1.32)
+	_tween.tween_method(_set_progress, 0.0, 1.0, 0.72 if return_to_hand else 1.32)
 	_tween.tween_callback(_land)
-	_tween.tween_method(_set_burst, 0.0, 1.0, 0.48)
+	if not opponent_hand:
+		_tween.tween_method(_set_burst, 0.0, 1.0, 0.48)
 	_tween.tween_callback(queue_free)
 
 func cancel() -> void:
@@ -117,6 +127,32 @@ func _set_progress(value: float) -> void:
 		_land()
 		cancel()
 		return
+	if return_to_hand:
+		_set_return_progress(value, target)
+	else:
+		_set_draw_progress(value, target)
+	var center := _flight.position + _flight.pivot_offset
+	if _trail.is_empty() or _trail.back().distance_to(center) > 3.0:
+		_trail.append(center)
+		if _trail.size() > 18:
+			_trail.pop_front()
+	queue_redraw()
+
+func _set_return_progress(value: float, target: Dictionary) -> void:
+	var travel := _ease_in_out_cubic(value)
+	var destination: Vector2 = target["center"]
+	var bend := (_source_center + destination) * 0.5 - Vector2(0.0, 130.0)
+	var center := _source_center.lerp(bend, travel).lerp(bend.lerp(destination, travel), travel)
+	var destination_size: Vector2 = target["size"]
+	var size_bump := Vector2.ONE * sin(travel * PI) * 0.32
+	_flight.position = center - _face_size * 0.5
+	_flight.scale = (_source_size / _face_size).lerp(destination_size / _face_size, travel) + size_bump
+	_flight.rotation = lerpf(_source_rotation, float(target["rotation"]), travel)
+	_back.visible = _back_only
+	if opponent_hand:
+		_flight.modulate.a = 1.0 - smoothstep(0.78, 1.0, value)
+
+func _set_draw_progress(value: float, target: Dictionary) -> void:
 	# Fit the reveal above the hand, even in a short window or for a tall card.
 	var face_size := _face_size
 	var preview_scale := minf(1.18, (size.y * 0.58) / maxf(1.0, face_size.y))
@@ -154,11 +190,6 @@ func _set_progress(value: float) -> void:
 	_flight.position = center - face_size * 0.5
 	_flight.scale = card_scale
 	_flight.rotation = angle
-	if _trail.is_empty() or _trail.back().distance_to(center) > 3.0:
-		_trail.append(center)
-		if _trail.size() > 18:
-			_trail.pop_front()
-	queue_redraw()
 
 func _land() -> void:
 	if _has_landed:
@@ -174,6 +205,8 @@ func _set_burst(value: float) -> void:
 
 func _draw() -> void:
 	if _flight == null:
+		return
+	if _has_landed and opponent_hand:
 		return
 	if not _has_landed and not _flight.visible:
 		return
@@ -205,6 +238,8 @@ func _draw() -> void:
 		_arrival_rim.shadow_color = Color(GOLD, fade * 0.35)
 		draw_style_box(_arrival_rim, Rect2(-card_size * 0.5, card_size).grow(2.0 + _burst * 5.0))
 		draw_set_transform(Vector2.ZERO)
+		if return_to_hand:
+			return
 		var font := get_theme_default_font()
 		var caption := "+1 to hand"
 		var width := font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 19).x

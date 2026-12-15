@@ -1665,6 +1665,7 @@ func resolve_action(action: CardAction) -> void:
 		action.event_data["played_from_hand"] = true
 	var pushed_effect_source := false
 	var action_completed := true
+	var resumed_by_compelled_target_choice := false
 	var deferred_completion_command_type := ""
 	var destroyed_count_before := game_manager.destroyed_this_turn.size() if game_manager != null else 0
 	if action != null and not action.event_data.has("destroyed_count_before"):
@@ -1693,7 +1694,13 @@ func resolve_action(action: CardAction) -> void:
 				action_completed = false
 				deferred_completion_command_type = str(action.event_data.get("deferred_authoritative_completion_command", ""))
 		CardAction.Type.ATTACK:
+			var needed_compelled_target := action.target == null \
+				and bool(action.event_data.get("compelled_attack", false))
 			_resolve_attack(action)
+			# An in-process bot can choose a target inside the prompt signal. That
+			# choice hands the attack back to priority and interception, so this
+			# earlier resolution must leave the attack on the stack.
+			resumed_by_compelled_target_choice = needed_compelled_target and action.target != null
 			action_completed = pending_retreat_action != action \
 				and pending_humbaba_action != action \
 				and pending_combat_reveal_linger_action != action \
@@ -1717,7 +1724,7 @@ func resolve_action(action: CardAction) -> void:
 			action_completed = false
 	if game_manager != null and pushed_effect_source:
 		game_manager.pop_effect_source_card()
-	if action_finalized_during_resolution:
+	if action_finalized_during_resolution or resumed_by_compelled_target_choice:
 		return
 	if not action_completed:
 		if not deferred_completion_command_type.is_empty():
@@ -3184,7 +3191,7 @@ func _card_priority_offer_suppressed_without_opposing_target(card: Card, action:
 	var raw_card_auto_pass = card_specific.get(CARD_SPECIFIC_AUTO_PASS_WITHOUT_OPPOSING_TARGET, {})
 	if not (raw_card_auto_pass is Dictionary) or (raw_card_auto_pass as Dictionary).is_empty():
 		return false
-	if not bool((raw_card_auto_pass as Dictionary).get(card.card_name, true)):
+	if not bool((raw_card_auto_pass as Dictionary).get(card.card_name, card.card_name != "The Deluge")):
 		return false
 	return not _card_has_opposing_priority_target(card, action, player)
 
@@ -3306,9 +3313,6 @@ func player_requires_priority_window(action: CardAction, player: Player) -> bool
 		return false
 	if _skips_own_end_turn_priority(action, player):
 		return false
-	if bool(action.event_data.get("force_priority_window", false)) \
-			and not bool(action.event_data.get("priority_window_offered", false)):
-		return true
 	if _priority_window_was_offered_to_player(action, player):
 		return false
 	var player_idx := game_manager.players.find(player)
@@ -3316,7 +3320,15 @@ func player_requires_priority_window(action: CardAction, player: Player) -> bool
 	if bool(preferences.get("full_control", false)):
 		return true
 	var auto_mode := str(preferences.get("auto_mode", PRIORITY_AUTO_MODE_NONE))
-	if auto_mode in [PRIORITY_AUTO_MODE_PLAY, PRIORITY_AUTO_MODE_FAST_FORWARD]:
+	if auto_mode == PRIORITY_AUTO_MODE_FAST_FORWARD:
+		return false
+	if bool(action.event_data.get("force_priority_window", false)) \
+			and not bool(action.event_data.get("priority_window_offered", false)):
+		var first_player := action.initial_priority_player if action.initial_priority_player != null \
+			else game_manager.get_opponent(action.source_player)
+		if player == first_player:
+			return true
+	if auto_mode == PRIORITY_AUTO_MODE_PLAY:
 		return false
 	var stops: Dictionary = preferences.get("stops", {})
 	return bool(stops.get(get_priority_stop_key(action), false))
@@ -3324,9 +3336,6 @@ func player_requires_priority_window(action: CardAction, player: Player) -> bool
 func _action_requires_explicit_priority_window(action: CardAction) -> bool:
 	if action == null:
 		return false
-	if bool(action.event_data.get("force_priority_window", false)) \
-			and not bool(action.event_data.get("priority_window_offered", false)):
-		return true
 	for player in game_manager.players:
 		if player_requires_priority_window(action, player):
 			return true
@@ -3675,6 +3684,7 @@ func _queue_authoritative_magical_action(
 	action.resolution_text = resolution_text if resolution_text != "" else _build_authoritative_resolution_text(action_type, source_card, target)
 	if action_type == CardAction.Type.ABILITY:
 		action.event_data["ability_trigger_hint"] = "activated"
+		action.event_data["force_priority_window"] = true
 	action.event_data["linger_for_visibility"] = true
 	_assign_stack_display_zone(action, preferred_display_zone)
 	game_manager.push_to_stack(action)
@@ -4096,6 +4106,9 @@ func _advance_authoritative_priority_impl() -> void:
 	if top_action != null:
 		top_action.event_data["priority_prompt_offered_player_index"] = player_idx
 		if force_priority_window:
+			if bool(top_action.event_data.get("force_priority_window", false)) \
+					and not bool(top_action.event_data.get("priority_window_offered", false)):
+				prompt_data["force_priority_window"] = true
 			mark_priority_window_offered(top_action, player)
 	_log_authoritative_flow_state("priority_advance:emit_prompt player=%s responses=%d force=%s" % [
 		_get_player_debug_label(player),
@@ -6713,10 +6726,11 @@ func _process_command_impl(command: Dictionary) -> bool:
 			if not eha.can_activate(game_manager):
 				move_failed.emit(eha.get_activation_failure_reason(game_manager))
 				return false
-			var eha_feedback := eha.resolve_exaltation_choice(game_manager, eha_option)
-			if eha_feedback.strip_edges() != "":
-				game_manager.note_player_feedback(eha_feedback)
+			_queue_authoritative_magical_action(
+				CardAction.Type.ABILITY, eha, null, eha.activate.bind(game_manager, eha_option)
+			)
 			move_validated.emit(command)
+			_advance_authoritative_priority()
 			return true
 		"first_sage_adapa_choice":
 			var source_uid: String = command.get("source_uid", "")
@@ -8107,6 +8121,7 @@ func _process_command_impl(command: Dictionary) -> bool:
 			pra_action.card = pra_source
 			pra_action.target = pra_target
 			pra_action.response_to = pra_source_action
+			pra_action.event_data["force_priority_window"] = true
 			if pra_source.has_method("get_priority_response_speed"):
 				pra_action.event_speed = int(pra_source.get_priority_response_speed())
 			if pra_zone != null:

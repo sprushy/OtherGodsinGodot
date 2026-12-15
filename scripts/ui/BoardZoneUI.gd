@@ -5782,14 +5782,14 @@ func _refresh_display() -> void:
 				old_parent.remove_child(preserved_living_face)
 
 		var face_down_viewer := _get_viewer_player()
-		var can_render_stealth_creature_normally := card.card_type == Card.CardType.CREATURE \
-			and card.is_stealth \
-			and (card.get_controller() == face_down_viewer or card.is_revealed_to_all() or _viewer_reveals_hidden_cards(face_down_viewer))
+		var can_view_private_card := card.get_controller() == face_down_viewer or _viewer_reveals_hidden_cards(face_down_viewer)
+		var shows_stealth_face := card.is_stealth and (can_view_private_card or card.is_revealed_to_all())
+		var can_render_stealth_creature_normally := card.card_type == Card.CardType.CREATURE and shows_stealth_face
 		var is_stack_magical_preview := game_manager != null \
 			and card.is_magical_card() \
 			and game_manager._has_pending_stack_action_for_card(card)
 
-		# Face-down cards: own stealth creatures that are visible to the viewer use the normal
+		# Face-down cards: stealth creatures visible to the viewer use the normal
 		# renderer below so they keep their full stats and defensive shield placement.
 		# Played magical cards on the stack should also render with their art instead of
 		# briefly inheriting hidden board-card visuals from their source state.
@@ -6126,7 +6126,6 @@ func _refresh_display() -> void:
 			_apply_priority_response_style(style)
 		add_theme_stylebox_override("panel", style)
 
-		var board_viewer := _get_viewer_player()
 		var card_overlay := Control.new()
 		card_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		card_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -6156,12 +6155,9 @@ func _refresh_display() -> void:
 				or _is_card_pending_intercepting_followers_attack(card)):
 			_add_followers_attack_target_tint(card_overlay)
 
-		# Art background; stealth shows hazed art (own) or cardback (opponent)
-		var show_public_stealth := card.is_stealth and card.is_temporarily_revealed()
+		# Visible stealth creatures show their art through the fog.
 		if card.is_stealth:
-			var stealth_viewer := _get_viewer_player()
-			var is_own := card.get_controller() == stealth_viewer or _viewer_reveals_hidden_cards(stealth_viewer)
-			var tex_path := card.art_path if (is_own or show_public_stealth) and card.art_path != "" else "res://images/ui/deck/card_back_painted.png"
+			var tex_path := card.art_path if shows_stealth_face and card.art_path != "" else "res://images/ui/deck/card_back_painted.png"
 			var tex: Texture2D = UITextureCacheScript.get_texture(tex_path)
 			if tex:
 				var art := TextureRect.new()
@@ -6171,9 +6167,9 @@ func _refresh_display() -> void:
 				art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 				art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				card_overlay.add_child(art)
-			if is_own or show_public_stealth:
+			if shows_stealth_face:
 				var haze := ColorRect.new()
-				haze.color = Color(0.05, 0.05, 0.2, 0.34) if is_own else Color(0.85, 0.22, 0.45, 0.18)
+				haze.color = Color(0.05, 0.05, 0.2, 0.34) if can_view_private_card else Color(0.85, 0.22, 0.45, 0.18)
 				haze.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 				haze.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				card_overlay.add_child(haze)
@@ -6205,7 +6201,7 @@ func _refresh_display() -> void:
 		_add_e2_abzu_badges(card_overlay, card)
 
 		_add_sleep_affordance(card_overlay, card)
-		if not card.is_stealth or card.get_controller() == board_viewer or card.is_temporarily_revealed() or _viewer_reveals_hidden_cards(board_viewer):
+		if not card.is_stealth or shows_stealth_face:
 			_add_equipment_affordances(card_overlay, card)
 			_add_boon_affordances(card_overlay, card)
 			_add_debuff_affordances(card_overlay, card)
@@ -6227,8 +6223,7 @@ func _refresh_display() -> void:
 		vbox.add_child(stats_spacer)
 
 		var has_hover_stat_badge := false
-		var is_own_stealth_faceup := card.is_stealth and (card.get_controller() == board_viewer or card.is_temporarily_revealed() or _viewer_reveals_hidden_cards(board_viewer))
-		if card.card_type == Card.CardType.CREATURE and not card.is_god and (not card.is_stealth or is_own_stealth_faceup):
+		if card.card_type == Card.CardType.CREATURE and not card.is_god and (not card.is_stealth or shows_stealth_face):
 			var excluded_buffs := _get_unlanded_snowball_buffs(card)
 			var eff_str := CardDetailContentBuilderScript.get_displayed_strength(card, excluded_buffs)
 			var eff_res := card.get_effective_resilience()
@@ -6308,7 +6303,7 @@ func _refresh_display() -> void:
 						hover_badge.tooltip_text = hover_breakdown
 						hover_badge.mouse_filter = Control.MOUSE_FILTER_PASS
 
-		elif card.get_revealed_combat_resilience() >= 0 and not is_own_stealth_faceup:
+		elif card.get_revealed_combat_resilience() >= 0 and not shows_stealth_face:
 			_add_overlay_stat_badge(
 				card_overlay,
 				"RES:%d" % card.get_revealed_combat_resilience(),

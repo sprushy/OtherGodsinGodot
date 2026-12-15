@@ -1207,9 +1207,12 @@ func _score_obsidian_reflection(card: ObsidianReflection, action: CardAction, ta
 	var normal := _estimate_projected_attack_economy(action, {})
 	var reversed := _estimate_projected_attack_economy(action, {}, true, -1, false, true)
 	var gain := _score_attack_economy(reversed) - _score_attack_economy(normal)
-	return gain - _obsidian_reflection_hold_value() \
-		- CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card)) \
-		- _obsidian_reflection_hold_charge(card, action, gain)
+	var score := gain - _obsidian_reflection_hold_value() \
+		- CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card))
+	if score > 0 and not normal["opponent_wins"] and not reversed["bot_wins"] \
+			and _should_hold_obsidian_reflection(card, action, gain):
+		return CardStrategy.BAD
+	return score
 
 # The reversal is only worth a full card while the follower pool is healthy:
 # the opponent's attackers only grow over the coming turns, so holding the
@@ -1221,69 +1224,25 @@ func _obsidian_reflection_hold_value() -> int:
 		return ECON_CARD_VALUE
 	return roundi(float(ECON_CARD_VALUE) * clampf(float(bot_player.followers) / 100.0, 0.0, 1.0))
 
-# Obsidian Reflection is a one-shot follower-damage reversal: it pays the most
-# against the largest prospective attacker still to come this turn, not the first
-# one to declare. While more ready enemies can still attack followers this turn,
-# passing keeps the mirror banked for the bigger swing at the price of letting
-# this one resolve, so the fire-now score carries that trade: a small attacker
-# can no longer bait the mirror out of the bot. A second copy of the mirror
-# makes holding free -- fire one now, keep the other for the bigger fish.
-func _obsidian_reflection_hold_charge(card: ObsidianReflection, action: CardAction, fire_now_score: int) -> int:
-	if card == null or action == null or action.type != CardAction.Type.ATTACK or action.attacker == null \
-			or game_manager == null or opponent == null or bot_player == null \
-			or game_manager.current_player != opponent or not CardStrategy.combat_visible(self, action):
-		return 0
-	var bullets := 0
-	for zone in bot_player.frontline_zones + bot_player.reserve_zones:
-		for held in zone.cards:
-			if held.get_script() == card.get_script():
-				bullets += 1
-	for held in bot_player.hand_zone.cards:
-		if held.get_script() == card.get_script() \
-				and bot_player.mana >= game_manager.get_card_play_mana_cost(bot_player, held, false):
-			bullets += 1
-	if bullets > 1:
-		return 0
-	var remaining_mana := opponent.mana - game_manager.get_creature_action_mana_cost(action.attacker, "attack")
-	# Collect candidate future attackers first, then only fully project the
-	# strongest few. Projecting every opposing attacker (including weak ones)
-	# could block the bot thread for a long time on crowded boards.
-	var candidates: Array[Card] = []
-	var current_attacker_strength := 0
-	if action.attacker != null:
-		current_attacker_strength = action.attacker.get_effective_strength()
+# Compare each reversal against letting that attack resolve. A single ready
+# copy can only change one of those outcomes.
+func _should_hold_obsidian_reflection(card: ObsidianReflection, action: CardAction, gain_now: int) -> bool:
+	if game_manager.current_player != opponent or game_manager.attack_restrictions.has(opponent):
+		return false
+	var remaining_mana := opponent.mana
+	if action.source_player == opponent and not bool(action.event_data.get("skip_action_tax", false)):
+		for committed: Card in [action.attacker, action.united_front_partner]:
+			if committed != null:
+				remaining_mana -= game_manager.get_creature_action_mana_cost(committed, "attack")
 	for attacker in _get_board_creatures(opponent):
-		if attacker == null or attacker == action.attacker:
+		if attacker in [action.attacker, action.united_front_partner] \
+				or attacker.current_zone not in opponent.frontline_zones \
+				or not CardStrategy.visible(self, attacker) or _has_committed_attack(attacker) \
+				or not _can_attack_after_priority(attacker) \
+				or game_manager.get_creature_action_mana_cost(attacker, "attack") > remaining_mana \
+				or game_manager.is_followers_attack_blocked_by_active_structure(attacker, bot_player, []) \
+				or game_manager._is_hex_immune(attacker, card):
 			continue
-		if attacker.current_zone == null or attacker.current_zone not in opponent.frontline_zones:
-			continue
-		if _has_committed_attack(attacker) or not _can_attack_after_priority(attacker):
-			continue
-		if not CardStrategy.visible(self, attacker):
-			continue
-		if attacker.creature_mode != Card.CreatureMode.AGGRESSIVE:
-			continue
-		if game_manager.get_creature_action_mana_cost(attacker, "attack") > remaining_mana:
-			continue
-		if game_manager.is_followers_attack_blocked_by_active_structure(attacker, bot_player, []):
-			continue
-		if game_manager._is_hex_immune(attacker, card):
-			continue
-		candidates.append(attacker)
-	candidates.sort_custom(func(a: Card, b: Card) -> bool:
-		return a.get_effective_strength() > b.get_effective_strength()
-	)
-	var best_future := 0
-	var evaluated := 0
-	var max_candidates := 4
-	var start_msec := Time.get_ticks_msec()
-	for attacker in candidates:
-		if evaluated >= max_candidates:
-			break
-		if best_future > 0 and attacker.get_effective_strength() <= current_attacker_strength:
-			break
-		if Time.get_ticks_msec() - start_msec > 75:
-			break
 		var probe := CardAction.new()
 		probe.type = CardAction.Type.ATTACK
 		probe.source_player = opponent
@@ -1291,18 +1250,19 @@ func _obsidian_reflection_hold_charge(card: ObsidianReflection, action: CardActi
 		probe.target = bot_player
 		if not game_manager.can_card_respond_to_action(card, probe, bot_player):
 			continue
-		evaluated += 1
+		var covered_by_spare := game_manager.prepared_hexes.keys().any(func(spare: Card) -> bool:
+			return spare != card and spare is ObsidianReflection \
+				and game_manager.can_card_respond_to_action(spare, probe, bot_player) \
+				and not game_manager._is_hex_immune(attacker, spare)
+		)
+		if covered_by_spare:
+			continue
 		var probe_normal := _estimate_projected_attack_economy(probe, {})
 		var probe_reversed := _estimate_projected_attack_economy(probe, {}, true, -1, false, true)
 		var future_gain := _score_attack_economy(probe_reversed) - _score_attack_economy(probe_normal)
-		best_future = maxi(best_future, future_gain)
-	var upgrade := best_future - maxi(0, fire_now_score)
-	if upgrade <= 0:
-		return 0
-	var current_normal := _estimate_attack_economy(action, null, 0, 0)
-	var combat := _score_attack_economy(current_normal)
-	@warning_ignore("integer_division")
-	return maxi(combat + upgrade / 2, 0)
+		if future_gain > gain_now:
+			return true
+	return false
 
 func _score_e2_abzu_dodge(source: E2Abzu, target: Card, action: CardAction) -> int:
 	if source == null or target == null or action == null or action.source_player != opponent:
@@ -1559,6 +1519,7 @@ func _execute_best_main_phase_line(
 	candidates.sort_custom(_main_phase_line_precedes)
 	_compare_main_phase_continuations(candidates, baseline, danger, mana_budget)
 	candidates.sort_custom(_main_phase_line_precedes)
+	_defer_stealth_summons(candidates, mana_budget)
 	if _decision_log_enabled:
 		for line in candidates:
 			var attack: Dictionary = line.get("attack_line", {})
@@ -1574,6 +1535,26 @@ func _execute_best_main_phase_line(
 		elif _submit_strategy_plan(line):
 			return true
 	return false
+
+
+func _defer_stealth_summons(candidates: Array[Dictionary], mana_budget: int) -> void:
+	var attack_index := candidates.find_custom(func(line: Dictionary) -> bool:
+		return line.has("attack_line") and int(line["line_score"]) > 0
+	)
+	if attack_index <= 0:
+		return
+	var attacker: Card = candidates[attack_index]["attack_line"]["attacker"]
+	var partner := match_manager._get_declared_attack_partner(attacker)
+	var mana_after_attack := mana_budget - game_manager.get_creature_action_mana_cost(attacker, "attack") \
+		- game_manager.get_creature_action_mana_cost(partner, "attack")
+	# Keep the rest of the ranked setup lines ahead of the attack. Only move
+	# hidden development that can still be paid for after this strike.
+	for index in range(attack_index - 1, -1, -1):
+		var cost := int(candidates[index].get("deferrable_stealth_cost", -1))
+		if cost >= 0 and cost <= mana_after_attack:
+			var summon: Dictionary = candidates.pop_at(index)
+			candidates.insert(attack_index, summon)
+			attack_index -= 1
 
 
 func _main_phase_line_precedes(a: Dictionary, b: Dictionary) -> bool:
@@ -3368,6 +3349,8 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 							"lethal": lethal, "risky_lethal": risky_lethal}
 						if uses_recruit and candidate_combat > baseline_score:
 							plan["summon_attack_gain"] = candidate_combat - baseline_score
+						if stealth and not uses_recruit and not lethal and candidate_combat <= baseline_score:
+							plan["deferrable_stealth_cost"] = summon_cost
 						plan["command"]["stealth"] = stealth
 						plan["command"].erase("payment_penalty")
 						if summon_source != null:
@@ -11772,6 +11755,28 @@ func _wheel_holds_for_attack_declaration(target: Card, action: CardAction) -> bo
 	return not (action.type == CardAction.Type.ATTACK and action.united_front_partner == null \
 			and target == action.attacker)
 
+# True when the target gets no creature-action window between the bind and our
+# next upkeep advance, so the grind arrives as removal delayed only by a turn
+# boundary and the "creature may move forward again" discounts do not apply.
+# The end-turn window is the clean case: the turn player can only answer with
+# speed-2+ responses there, never creature actions, so the action flags do not
+# matter. Mid-turn it takes a target with neither a minor nor a major action
+# left, since a remaining minor can step the bound body forward and set the
+# grind back a row before our upkeep.
+func _wheel_grind_arrives_before_target_acts(target: Card, action: CardAction) -> bool:
+	if game_manager.current_player != opponent or target == null:
+		return false
+	var root_action := action
+	var response_depth := 0
+	while root_action != null and root_action.response_to != null \
+			and root_action.response_to != root_action and response_depth < 32:
+		root_action = root_action.response_to
+		response_depth += 1
+	if root_action != null and root_action.type == CardAction.Type.EVENT \
+			and root_action.event_name == "end_turn":
+		return true
+	return not target.can_take_minor_creature_action() and not target.can_take_major_creature_action()
+
 func _score_wheel_of_fire_target(wheel: WheelOfFire, target: Card, action: CardAction = null) -> int:
 	if wheel == null or target == null or target.get_controller() != opponent:
 		return -1000000
@@ -11788,14 +11793,23 @@ func _score_wheel_of_fire_target(wheel: WheelOfFire, target: Card, action: CardA
 					return -1000000
 	if _wheel_holds_for_attack_declaration(target, action):
 		return -1000000
-	var score := _score_wheel_of_fire_movement(wheel, target)
+	var score := _score_wheel_of_fire_movement(wheel, target, action)
 	if score <= 0:
 		return -1000000
 	if target.current_zone.zone_type == Zone.ZoneType.FRONTLINE:
-		# Discount future removal by a turn and its upkeep payment. The creature
-		# may move forward again, so this is worth less than removal now.
-		@warning_ignore("integer_division")
-		score += maxi(0, _get_wheel_of_fire_target_value(target) / 3 - WheelOfFire.ADVANCE_COST * _mana_rate())
+		if _wheel_grind_arrives_before_target_acts(target, action):
+			# No action window remains before our upkeep advance, so the two
+			# grind steps together are removal delayed by a turn boundary: the
+			# "may move forward again" discount does not apply, only the upkeep
+			# payment does. The movement score already carries the first 3/5 of
+			# the kill, so this completes it instead of the discounted third.
+			@warning_ignore("integer_division")
+			score += maxi(0, _get_wheel_of_fire_target_value(target) * 2 / 5 - WheelOfFire.ADVANCE_COST * _mana_rate())
+		else:
+			# Discount future removal by a turn and its upkeep payment. The creature
+			# may move forward again, so this is worth less than removal now.
+			@warning_ignore("integer_division")
+			score += maxi(0, _get_wheel_of_fire_target_value(target) / 3 - WheelOfFire.ADVANCE_COST * _mana_rate())
 	if game_manager.current_player == bot_player:
 		score += _wheel_follower_safety_gain(wheel, target, bot_player.mana - CardStrategy.activation_cost(self, wheel))
 	var defender := _get_attack_defender_card(action)
@@ -11816,7 +11830,7 @@ func _get_wheel_of_fire_target_value(target: Card) -> int:
 		return ECON_CARD_VALUE
 	return _get_card_economic_value(target)
 
-func _score_wheel_of_fire_movement(wheel: WheelOfFire, target: Card) -> int:
+func _score_wheel_of_fire_movement(wheel: WheelOfFire, target: Card, action: CardAction = null) -> int:
 	if target == null or target.get_controller() != opponent or target.current_zone == null:
 		return -1000000
 	# Reuse the card's exact destination rules, including a full reserve line.
@@ -11835,14 +11849,22 @@ func _score_wheel_of_fire_movement(wheel: WheelOfFire, target: Card) -> int:
 			# price and threatens no followers: a creature already bound by
 			# Gleipnir or Dromi is fully spent, so only the removal grind and
 			# its discounted body value remain worth pricing here.
-			var can_take_actions := not target.is_paralyzed()
+			var grind_arrives := _wheel_grind_arrives_before_target_acts(target, action)
+			var can_take_actions := not target.is_paralyzed() and not grind_arrives
 			@warning_ignore("integer_division")
 			var score := value * 3 / 5 + (WheelOfFire.ACTION_TAX_AMOUNT * _mana_rate() if can_take_actions else 0)
 			if not target.is_face_down and not target.is_stealth:
 				if target.creature_mode == Card.CreatureMode.AGGRESSIVE and not target.is_sleeping \
 						and not target.is_paralyzed() and not target.has_status_effect("cannot_attack"):
-					@warning_ignore("integer_division")
-					score += _score_follower_loss(bot_player, target.get_effective_strength()) / 2
+					if grind_arrives:
+						# The bound body never attacks again before our upkeep
+						# advance, so the bind prevents all of its future
+						# pressure, not the halved share an intervening action
+						# window would leave.
+						score += _score_follower_loss(bot_player, target.get_effective_strength())
+					else:
+						@warning_ignore("integer_division")
+						score += _score_follower_loss(bot_player, target.get_effective_strength()) / 2
 				if target.has_type("Guardian"):
 					score += ECON_MANA_VALUE
 			return score

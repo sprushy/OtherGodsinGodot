@@ -44,21 +44,13 @@ func on_unmuted(game_manager: GameManager) -> void:
 func on_any_card_moved(game_manager: GameManager, _moved_card: Card, _from_zone: Zone, _to_zone: Zone) -> void:
 	_apply_graveward(game_manager)
 
-func get_self_graveyard_replacement_zone(
-	game_manager: GameManager,
-	combat_death: bool,
-	destruction: bool,
-	_send_to_abyss: bool
-) -> Zone:
-	if not destruction:
-		return null
+func on_destroyed(game_manager: GameManager) -> void:
 	if current_zone == null or not current_zone.is_board_zone():
-		return null
+		return
 	if _destroy_trigger_queued:
-		return null
+		return
 	_destroy_trigger_queued = true
-	call_deferred("_begin_destroy_trigger", game_manager, combat_death)
-	return null
+	call_deferred("_begin_destroy_trigger", game_manager)
 
 func get_destroyed_trigger_targets(game_manager: GameManager) -> Array[Card]:
 	var valid_targets: Array[Card] = []
@@ -101,7 +93,7 @@ func resolve_destroyed_trigger(game_manager: GameManager, chosen_targets: Array[
 		", ".join(returned_names)
 	]
 
-func _begin_destroy_trigger(game_manager: GameManager, _combat_death: bool = false) -> void:
+func _begin_destroy_trigger(game_manager: GameManager) -> void:
 	_destroy_trigger_queued = false
 	if game_manager == null:
 		return

@@ -17,10 +17,27 @@ var _progress_label: Label
 var _star_row: Control
 
 func build(result: Dictionary, animate: bool) -> void:
+	_set_result(result)
+	_apply_style()
+	_populate(animate)
+
+## Replace the shown result in place, for when the lobby confirms a result
+## that was only previewed while the recap is still open.
+func update(result: Dictionary, animate: bool = false) -> void:
+	for child in get_children():
+		remove_child(child)
+		child.queue_free()
+	_set_result(result)
+	_apply_style()
+	_populate(animate)
+
+func _set_result(result: Dictionary) -> void:
 	_result = result
 	_delta = int(result["star_delta"])
 	_rank_changed = result["previous_rank_name"] != result["rank_name"]
 	_accent = GOLD if _delta > 0 else (CORAL if _delta < 0 else SILVER)
+
+func _apply_style() -> void:
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color("171b28").lerp(_accent, 0.065)
 	style.border_color = Color(_accent, 0.5)
@@ -30,10 +47,11 @@ func build(result: Dictionary, animate: bool) -> void:
 	style.content_margin_bottom = 8
 	add_theme_stylebox_override("panel", style)
 
+func _populate(animate: bool) -> void:
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 2)
 	add_child(column)
-	var best_of := int(result.get("best_of", 0))
+	var best_of := int(_result.get("best_of", 0))
 	var heading := "Bo%d Ranked Progress" % best_of if best_of > 0 else "Ranked Progress"
 	_label(column, heading, 14, SILVER)
 	_rank_label = _label(column, "", 30, _accent)
@@ -45,6 +63,8 @@ func build(result: Dictionary, animate: bool) -> void:
 	column.add_child(_star_row)
 	_progress_label = _label(column, "", 14, SILVER)
 	_label(column, _result_text(), 19, _accent)
+	if bool(_result.get("pending", false)):
+		_label(column, "Pending confirmation", 12, Color("8f9bb0"))
 
 	_set_animation_time(0.0 if animate else ANIMATION_DURATION)
 	if animate:

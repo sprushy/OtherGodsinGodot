@@ -3152,6 +3152,9 @@ func capture_committed_combat_snapshot(attacker: Card, defender: Card) -> void:
 		"defender_type": defender.card_type,
 		"defender_is_god": defender.is_god,
 		"defender_is_petrified": defender.is_petrified(),
+		# A Reveal can remove Asag before the committed combat kill resolves.
+		"void_attacker": _should_class_rend(defender, attacker),
+		"void_defender": _should_class_rend(attacker, defender),
 		"convert_attacker": _get_loving_presence_conversion(defender, attacker),
 		"convert_defender": _get_loving_presence_conversion(attacker, defender),
 		"attacker_halving_sources": combat_follower_damage_halving_sources(attacker, defender),
@@ -3185,6 +3188,8 @@ func _resolve_committed_combat_snapshot(
 	var defender_label: String = snapshot["defender_stat_label"]
 	var attacker_halving_sources: PackedStringArray = snapshot["attacker_halving_sources"]
 	var defender_halving_sources: PackedStringArray = snapshot["defender_halving_sources"]
+	var void_attacker: bool = snapshot["void_attacker"]
+	var void_defender: bool = snapshot["void_defender"]
 	var finish := func() -> void:
 		_notify_after_combat(attacker, defender)
 		_destroy_tokens_after_combat([attacker, defender])
@@ -3193,8 +3198,9 @@ func _resolve_committed_combat_snapshot(
 		if victim == null or victim.current_zone == null or not victim.current_zone.is_board_zone():
 			next.call()
 			return
+		var do_void := void_attacker if victim == attacker else void_defender
 		var conversion: Callable = snapshot["convert_attacker" if victim == attacker else "convert_defender"]
-		_combat_kill_routed_deferred(killer, victim, _should_class_rend(killer, victim), conversion, next)
+		_combat_kill_routed_deferred(killer, victim, do_void, conversion, next)
 	var attacker_str := int(snapshot.get("attacker_str", 0))
 	if bool(snapshot.get("defender_is_god", false)):
 		_apply_combat_follower_damage(attacker, attack_damage_recipient, attacker_str, attacker_halving_sources)
@@ -3241,9 +3247,9 @@ func _resolve_committed_combat_snapshot(
 				return true
 			var kills: Array[Dictionary] = []
 			if attacker.current_zone != null and attacker.current_zone.is_board_zone():
-				kills.append({"killer": defender, "victim": attacker, "conversion": snapshot["convert_attacker"], "killer_controller": defender_controller, "victim_controller": attacker_controller})
+				kills.append({"killer": defender, "victim": attacker, "do_void": void_attacker, "conversion": snapshot["convert_attacker"], "killer_controller": defender_controller, "victim_controller": attacker_controller})
 			if defender.current_zone != null and defender.current_zone.is_board_zone():
-				kills.append({"killer": attacker, "victim": defender, "conversion": snapshot["convert_defender"], "killer_controller": attacker_controller, "victim_controller": defender_controller})
+				kills.append({"killer": attacker, "victim": defender, "do_void": void_defender, "conversion": snapshot["convert_defender"], "killer_controller": attacker_controller, "victim_controller": defender_controller})
 			_combat_kill_sequence_deferred(kills, finish)
 			return true
 		var attacker_str_vs_res := int(snapshot.get("attacker_str_vs_res", attacker_str))
@@ -4503,8 +4509,9 @@ func _send_to_graveyard_with_hook_resolved(
 	# Watchbeast only protects cards already in the Graveyard; pre-graveyard
 	# replacement effects (Stone Skin, Divine Resilience, Trollskap) prevent
 	# the card from reaching the Graveyard at all.
-	if class_rend_source == null and not (ignore_self_combat_replacement and combat_death) \
-			and card.has_method("get_self_graveyard_replacement_zone") and not card.abilities_suppressed_by_effects():
+	var allow_self_graveyard_hooks := class_rend_source == null \
+		and not (ignore_self_combat_replacement and combat_death) and not card.abilities_suppressed_by_effects()
+	if allow_self_graveyard_hooks and card.has_method("get_self_graveyard_replacement_zone"):
 		replacement_zone = card.get_self_graveyard_replacement_zone(self, combat_death, destruction, send_to_abyss)
 
 	# Stone Skin and Divine Resilience replace the Graveyard with the card's own
@@ -4517,6 +4524,8 @@ func _send_to_graveyard_with_hook_resolved(
 			continue_callback.call()
 		return true
 
+	if destruction and allow_self_graveyard_hooks and card.has_method("on_destroyed"):
+		card.on_destroyed(self)
 	card.process_board_leave_hooks(self)
 	if combat_death and card.has_method("on_death") and not card.post_field_abilities_suppressed():
 		card.on_death(self)

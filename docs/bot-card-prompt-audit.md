@@ -144,7 +144,15 @@ cards in the table. No new probe scripts or visual QA were added.
   its spent major action and attack mana. The Wheel is spent before that
   window only when the target cannot declare (attack lock, paralysis, or a
   spent major action on the opponent's turn), since then our upkeep starts
-  advancing the bind before the creature can step forward again.
+  advancing the bind before the creature can step forward again. A paralyzed or
+  attack-locked body contributes no action-tax or attack-threat value: a
+  creature already bound by Gleipnir or Dromi is fully spent. When no
+  creature-action window remains before that upkeep advance — the end-turn
+  window (the turn player can only answer there with speed-2+ responses), or a
+  target with neither a minor nor a major action left — the grind is priced as
+  removal delayed by a turn boundary: the frontline steps complete the full
+  kill value instead of the discounted third, the attack-threat share is whole
+  rather than halved, and the action tax prices as zero.
 - Stat effects share explicit strength, resilience, and speed projections for
   buff selection, priority responses, and one-response attack planning. Tactical
   Retreat is forecast only when projected speed, immunity, suppression, and

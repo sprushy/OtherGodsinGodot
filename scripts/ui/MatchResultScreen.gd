@@ -17,6 +17,9 @@ const MUTED := Color("a7b3c8")
 const WHITE := Color("f4efe4")
 
 var _panel: PanelContainer
+var _body: VBoxContainer
+var _message_label: Label
+var _rank_panel = null
 var _awards: GridContainer
 var _spark_time := 0.0
 var _is_defeat := false
@@ -55,17 +58,17 @@ func build(
 	var body := VBoxContainer.new()
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 6)
+	_body = body
 	scroll.add_child(body)
 	_label(body, "O T H E R   G O D S   /   M A T C H   C O M P L E T E", 13, _accent)
 	var title := _label(body, result_title.to_upper(), 66, _accent)
 	title.add_theme_font_override("font", TITLE_FONT)
 	title.add_theme_color_override("font_shadow_color", Color(_accent, 0.25))
 	title.add_theme_constant_override("shadow_offset_y", 4)
-	_label(body, message, 16, WHITE)
+	_message_label = _label(body, message, 16, WHITE)
+	_rank_panel = null
 	if not ranked_result.is_empty():
-		var rank_panel := RankedResultPanelScript.new()
-		body.add_child(rank_panel)
-		rank_panel.build(ranked_result, animate)
+		_rank_panel = _insert_rank_panel(ranked_result, animate, _message_label.get_index() + 1)
 	var turns := int(stats.get("turns", 0))
 	var seconds := int(stats.get("duration_seconds", 0))
 	@warning_ignore("integer_division")
@@ -118,6 +121,29 @@ func build(
 		_panel.modulate.a = 0.0
 		create_tween().tween_property(_panel, "modulate:a", 1.0, 0.45)
 	set_process(animate)
+
+## Swap in the lobby's confirmed ranked result while the recap is still open,
+## for a result that was only previewed until the lobby answered.
+func update_ranked_result(ranked_result: Dictionary) -> void:
+	if ranked_result.is_empty() or _body == null or not is_instance_valid(_body):
+		return
+	if _rank_panel != null and is_instance_valid(_rank_panel) and _rank_panel.get_parent() == _body:
+		_rank_panel.update(ranked_result, false)
+	else:
+		_rank_panel = _insert_rank_panel(ranked_result, false, _rank_panel_insert_index())
+	call_deferred("_layout")
+
+func _rank_panel_insert_index() -> int:
+	if _message_label != null and is_instance_valid(_message_label) and _message_label.get_parent() == _body:
+		return _message_label.get_index() + 1
+	return mini(3, _body.get_child_count())
+
+func _insert_rank_panel(ranked_result: Dictionary, animate: bool, index: int) -> Node:
+	var rank_panel := RankedResultPanelScript.new()
+	_body.add_child(rank_panel)
+	_body.move_child(rank_panel, mini(index, _body.get_child_count() - 1))
+	rank_panel.build(ranked_result, animate)
+	return rank_panel
 
 func _style(background: Color, border: Color, radius: int, padding: int) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()

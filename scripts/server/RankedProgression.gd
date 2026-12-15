@@ -88,6 +88,41 @@ static func win_bonus_stars(streak_including_win: int, current_points: int) -> i
 static func star_multiplier_for_format(best_of: int) -> int:
 	return BO3_STAR_MULTIPLIER if best_of == 3 else 1
 
+## Applies one rated outcome to a raw progress dict (the replayed shape
+## MatchHistoryStore keeps, not a summarize() view) and returns the per-match
+## result the result screen shows. A client previews a result it has not
+## delivered yet with exactly the server's math.
+static func apply_result_summary(progress: Dictionary, result: String, best_of: int) -> Dictionary:
+	var format := 3 if int(best_of) == 3 else 1
+	var season := int(progress.get("season", FIRST_SEASON))
+	var before := summarize(progress.duplicate(true), season)
+	apply_result(progress, result, season, star_multiplier_for_format(format))
+	var after := summarize(progress, season)
+	return {
+		"best_of": format,
+		"previous_points": int(before["points"]),
+		"previous_rank_name": before["rank_name"],
+		"previous_stars": before["stars"],
+		"previous_stars_required": before["stars_required"],
+		"rank_name": after["rank_name"],
+		"points": int(after["points"]),
+		"stars": after["stars"],
+		"stars_required": after["stars_required"],
+		"star_delta": after["last_delta"],
+		"loss_protected": result == "loss" and int(after["last_delta"]) == 0,
+	}
+
+## A JSON round trip turns every number into a float, and the ladder math
+## above divides and compares these as ints. Returns a normalized copy.
+static func normalize_progress(progress: Dictionary) -> Dictionary:
+	var normalized := progress.duplicate(true)
+	for key in ["season", "points", "peak_points", "win_streak", "matches", "wins", "losses", "draws", "last_delta", "league"]:
+		if normalized.has(key) and (normalized[key] is int or normalized[key] is float):
+			normalized[key] = int(normalized[key])
+	if normalized.get("season_1") is Dictionary:
+		normalized["season_1"] = normalize_progress(normalized["season_1"] as Dictionary)
+	return normalized
+
 # Applies a rated outcome to a bot ladder record ("wins"/"losses"/"draws",
 # "stars", and "win_streak") using the same ladder rules as players. Bots never
 # store season progress, so the streak lives directly on the record that

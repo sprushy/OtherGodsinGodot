@@ -984,8 +984,7 @@ func select_deck(busy_list_ids: Dictionary, rng: RandomNumberGenerator, target_s
 		# Pair against a quarantined bad bot only, preferring the target's
 		# league band so the match is winnable but not trivial.
 		return _select_quarantined_deck(busy_list_ids, rng, target_league)
-	var band_candidates: Array = []
-	var candidates_by_gap: Dictionary = {}
+	var available: Array = []
 	for pool: Dictionary in _by_god.values():
 		var challenger: Dictionary = pool["challenger"]
 		var lists: Array = pool["lists"].duplicate()
@@ -994,43 +993,65 @@ func select_deck(busy_list_ids: Dictionary, rng: RandomNumberGenerator, target_s
 		for list: Dictionary in lists:
 			if not _is_available_for_matchmaking(pool, list) or busy_list_ids.has(list["list_id"]):
 				continue
-			var gap := absi(_league_for_stars(int(list["stars"])) - target_league)
-			if gap <= MATCHMAKING_LEAGUE_TIER_WINDOW:
-				band_candidates.append(list)
-				continue
-			var bucket: Array = candidates_by_gap.get(gap, [])
-			bucket.append(list)
-			candidates_by_gap[gap] = bucket
-	var candidates: Array = band_candidates
-	if candidates.is_empty() and not candidates_by_gap.is_empty():
-		candidates = candidates_by_gap[_closest_gap(candidates_by_gap)]
-	if candidates.is_empty():
-		return {}
-	# Every opponent in the band is an equally likely pick, regardless of league.
-	return (candidates[rng.randi_range(0, candidates.size() - 1)] as Dictionary).duplicate(true)
+			available.append(list)
+	return select_from_candidates(available, target_stars, rng)
 
-func _select_quarantined_deck(busy_list_ids: Dictionary, rng: RandomNumberGenerator, target_league: int) -> Dictionary:
+## Shared league-band matchmaking rule for both the lobby matchmaker and a
+## client choosing from its cached bot pack: opponents come from the target
+## league and the leagues directly above and below it, falling back to the
+## closest available league. Every candidate in the band is an equally likely
+## pick, regardless of league. `target_stars` is a point total on the ladder
+## and each candidate carries its own point total under "stars".
+static func select_from_candidates(candidates: Array, target_stars: int, rng: RandomNumberGenerator) -> Dictionary:
+	return _select_from_candidates_in_league(candidates, _league_for_stars(target_stars), rng)
+
+
+static func _select_from_candidates_in_league(candidates: Array, target_league: int, rng: RandomNumberGenerator) -> Dictionary:
 	var band_candidates: Array = []
 	var candidates_by_gap: Dictionary = {}
+	for candidate in candidates:
+		if not candidate is Dictionary:
+			continue
+		var gap := absi(_league_for_stars(int((candidate as Dictionary).get("stars", 0))) - target_league)
+		if gap <= MATCHMAKING_LEAGUE_TIER_WINDOW:
+			band_candidates.append(candidate)
+			continue
+		var bucket: Array = candidates_by_gap.get(gap, [])
+		bucket.append(candidate)
+		candidates_by_gap[gap] = bucket
+	var selected: Array = band_candidates
+	if selected.is_empty() and not candidates_by_gap.is_empty():
+		selected = candidates_by_gap[_closest_gap(candidates_by_gap)]
+	if selected.is_empty():
+		return {}
+	return (selected[rng.randi_range(0, selected.size() - 1)] as Dictionary).duplicate(true)
+
+## Every bot a human could be matched against right now: ladder lists that are
+## neither quarantined, excluded, nor paused for a trial, plus the trial
+## challenger. Summaries only; callers resolve a deck with get_deck_details().
+func get_matchmaking_candidates() -> Array[Dictionary]:
+	var candidates: Array[Dictionary] = []
+	for god_name in _by_god.keys():
+		var pool: Dictionary = _by_god[god_name]
+		var challenger: Dictionary = pool["challenger"]
+		var lists: Array = pool["lists"].duplicate()
+		if not challenger.is_empty():
+			lists.append(challenger)
+		for list: Dictionary in lists:
+			if _is_available_for_matchmaking(pool, list):
+				candidates.append(_summarize_list(list))
+	return candidates
+
+func _select_quarantined_deck(busy_list_ids: Dictionary, rng: RandomNumberGenerator, target_league: int) -> Dictionary:
+	var available: Array = []
 	for pool: Dictionary in _by_god.values():
 		for list: Dictionary in pool.get("quarantined_lists", []):
 			var list_id := str(list.get("list_id", ""))
 			if bool(list.get("is_community_bot", false)) or bool(list.get("excluded_from_matchmaking", false)) \
 					or busy_list_ids.has(list_id):
 				continue
-			var gap := absi(_league_for_stars(int(list["stars"])) - target_league)
-			if gap <= MATCHMAKING_LEAGUE_TIER_WINDOW:
-				band_candidates.append(list)
-				continue
-			var bucket: Array = candidates_by_gap.get(gap, [])
-			bucket.append(list)
-			candidates_by_gap[gap] = bucket
-	var candidates: Array = band_candidates
-	if candidates.is_empty() and not candidates_by_gap.is_empty():
-		candidates = candidates_by_gap[_closest_gap(candidates_by_gap)]
-	if candidates.is_empty():
-		return {}
-	return (candidates[rng.randi_range(0, candidates.size() - 1)] as Dictionary).duplicate(true)
+			available.append(list)
+	return _select_from_candidates_in_league(available, target_league, rng)
 
 func _is_quarantined_list(pool: Dictionary, list_id: String) -> bool:
 	return list_id in pool.get("quarantined_ids", [])
@@ -1190,7 +1211,7 @@ func _append_to_gap_bucket(buckets: Dictionary, gap: int, pair: Array) -> void:
 	bucket.append(pair)
 	buckets[gap] = bucket
 
-func _closest_gap(buckets: Dictionary) -> int:
+static func _closest_gap(buckets: Dictionary) -> int:
 	var closest_gap := -1
 	for raw_gap in buckets.keys():
 		var gap := int(raw_gap)

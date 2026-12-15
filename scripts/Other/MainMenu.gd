@@ -36,6 +36,7 @@ const BotLadderViewScript = preload("res://scripts/ui/BotLadderView.gd")
 const MatchSessionScript = preload("res://scripts/server/MatchSession.gd")
 const MatchSupervisorScript = preload("res://scripts/server/MatchSupervisor.gd")
 const RankedProgressionScript = preload("res://scripts/server/RankedProgression.gd")
+const RankedBotDeckPoolScript = preload("res://scripts/server/RankedBotDeckPool.gd")
 const MatchRankOutline = preload("res://scripts/ui/MatchRankOutline.gd")
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
 const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
@@ -93,6 +94,19 @@ const SPECTATE_PUNCH_SUBMIT_ATTEMPTS := 6
 const MATCH_PUNCH_WATCH_BOUNCE_INTERVAL_MSEC := 1500
 const MATCH_PUNCH_WATCH_REPORT_INTERVAL_MSEC := 2500
 const ACTIVE_MATCH_AUTO_RESUME_SUPPRESS_SECONDS := 10.0
+# Rated bot seeks that outlive the lobby connection. While signed in the
+# lobby hands over a pack of rank-matched bots that is kept locally; the seek
+# list serves its "Challenge" rows from the pack whenever the lobby is not
+# signed in, and results the lobby never confirmed are submitted later.
+const OFFLINE_BOT_PACK_REQUEST_TIMEOUT_SECONDS := 12.0
+const OFFLINE_BOT_RESULTS_RESPONSE_TIMEOUT_SECONDS := 15.0
+# The game already gives the lobby a moment to confirm a reported result; this
+# is a little longer, so a confirmation that is merely slow still lands.
+const LOCAL_BOT_RESULT_CONFIRM_GRACE_SECONDS := 3.5
+# Nothing retried the lobby once its automatic reconnect budget ran out, so
+# queued results waited for the player to sign in again by hand.
+const OFFLINE_LOBBY_RETRY_INTERVAL_SECONDS := 60.0
+const CACHED_BOT_SEEK_STATUS_TEXT := "Click a seek to join."
 const LEGACY_JOIN_WHILE_IN_ROOM_ERROR := "Leave your current room before joining a new one."
 const STARTUP_MENU_FADE_SECONDS := 0.25
 const CARD_WARM_FRAME_BUDGET_MS := 3
@@ -197,6 +211,28 @@ var tournament_container: PanelContainer
 var tournament_panel = null
 var _current_room_snapshot: Dictionary = {}
 var _open_seek_rooms: Array[Dictionary] = []
+# Rated bot seeks served from the locally kept bot pack while the lobby is
+# not signed in. `_cached_bot_seek_rows` mirrors the lobby's standing
+# "Challenge" seeks (one opponent per rated format, drawn once per pack and
+# queue state so the rows do not flicker between refreshes);
+# `_pending_local_bot_result` is a reported result still waiting for the
+# lobby's confirmation before it counts as delivered; the ranked state is
+# what queued results are previewed against.
+var _cached_bot_pack: Dictionary = {}
+var _cached_bot_pack_profile_id: String = "~none~"
+var _cached_bot_pack_received_msec: int = 0
+var _cached_bot_seek_rows: Array[Dictionary] = []
+var _cached_bot_seek_stamp: String = ""
+var _cached_bot_seek_rng := RandomNumberGenerator.new()
+var _last_cached_bot_list_id: String = ""
+var _known_ranked_state_by_best_of: Dictionary = {}
+var _ranked_state_dirty: bool = true
+var _profile_summary_received_msec: int = 0
+var _pending_local_bot_result: Dictionary = {}
+var _offline_bot_pack_request_msec: int = 0
+var _offline_bot_results_flush_in_flight: bool = false
+var _offline_bot_results_flush_serial: int = 0
+var _offline_lobby_retry_elapsed: float = 0.0
 var _bot_match_live: Array = []
 var _seek_action_row: VBoxContainer
 var _seek_action_rows: Array[HFlowContainer] = []
@@ -1935,6 +1971,7 @@ func _process(delta: float) -> void:
 	elif _is_auto_updating and _update_curl_process_id > 0:
 		_refresh_curl_download_progress()
 	_poll_tutorial_coach()
+	_poll_offline_lobby_retry(delta)
 	if not _should_auto_refresh_seeks():
 		_seek_auto_refresh_elapsed = 0.0
 		return
@@ -3106,7 +3143,9 @@ func _refresh_multiplayer_deck_picker_button() -> void:
 		return
 	var button_tooltip := ""
 	var disabled := false
-	if _is_account_sign_in_required():
+	# The account's decks are mirrored locally, so a profile that kept a bot
+	# pack can still choose one while the lobby is unreachable.
+	if _is_account_sign_in_required() and not _can_use_cached_bot_seeks():
 		button_tooltip = "Sign in to load your account decks."
 		disabled = true
 	elif _multiplayer_deck_entries.is_empty():
@@ -3393,7 +3432,7 @@ func _update_multiplayer_deck_hint() -> void:
 	_refresh_selected_deck_match_record()
 	if deck_hint_label == null:
 		return
-	if _is_account_sign_in_required():
+	if _is_account_sign_in_required() and not _can_use_cached_bot_seeks():
 		deck_hint_label.text = "Sign in to load your account decks."
 		return
 	if selected_entry.is_empty():
@@ -4642,7 +4681,7 @@ func _refresh_seek_list() -> void:
 		return
 	seek_list.clear()
 	# Bot seeks come first, followed by other open seeks and live rooms.
-	for room in _open_seek_rooms:
+	for room in _get_seek_rows_for_display():
 		var host_name := str(room.get("host_name", "Host")).strip_edges()
 		if room.has("match_player_names"):
 			host_name = " vs ".join(room["match_player_names"])
@@ -4995,6 +5034,9 @@ func _on_seek_item_clicked(index: int, _at_position: Vector2, _mouse_button_inde
 	if not (room_entry is Dictionary):
 		return
 	var room_data := room_entry as Dictionary
+	if bool(room_data.get("cached_bot_seek", false)):
+		_on_cached_bot_seek_clicked(room_data)
+		return
 	var room_status := str(room_data.get("status", "")).strip_edges().to_lower()
 	var room_id := str(room_data.get("room_id", "")).strip_edges()
 	if room_id.is_empty():
@@ -10338,6 +10380,10 @@ func _bind_lobby_client_signals() -> void:
 		lobby_client.local_bot_match_assigned.connect(_on_local_bot_match_assigned)
 	if lobby_client.has_signal("local_bot_match_confirmed") and not lobby_client.local_bot_match_confirmed.is_connected(_on_local_bot_match_confirmed):
 		lobby_client.local_bot_match_confirmed.connect(_on_local_bot_match_confirmed)
+	if lobby_client.has_signal("offline_bot_pack_received") and not lobby_client.offline_bot_pack_received.is_connected(_on_offline_bot_pack_received):
+		lobby_client.offline_bot_pack_received.connect(_on_offline_bot_pack_received)
+	if lobby_client.has_signal("offline_bot_results_confirmed") and not lobby_client.offline_bot_results_confirmed.is_connected(_on_offline_bot_results_confirmed):
+		lobby_client.offline_bot_results_confirmed.connect(_on_offline_bot_results_confirmed)
 	if lobby_client.has_signal("match_spectator_approved") and not lobby_client.match_spectator_approved.is_connected(_on_match_spectator_approved):
 		lobby_client.match_spectator_approved.connect(_on_match_spectator_approved)
 	if lobby_client.has_signal("match_spectator_punch_requested") and not lobby_client.match_spectator_punch_requested.is_connected(_on_match_spectator_punch_requested):
@@ -10484,6 +10530,7 @@ func _on_lobby_login_succeeded(session_id: String, reconnect_token: String, play
 		# now; only the remaining lobby/rejoin handling waits for Multiplayer.
 		_capture_logged_in_profile(player_name)
 		_maybe_request_account_decks()
+		_on_lobby_session_restored()
 		_refresh_account_identity_label()
 		_refresh_auth_controls()
 		_update_host_bot_match_button()
@@ -10511,6 +10558,8 @@ func _on_lobby_login_succeeded(session_id: String, reconnect_token: String, play
 	_current_profile_summary.clear()
 	_refresh_profile_summary_label()
 	_maybe_request_account_decks()
+	# Deliver any local bot match results the lobby never confirmed.
+	_on_lobby_session_restored()
 	_maybe_request_profile_summary()
 	_request_bot_ladder()
 	_request_friends_state()
@@ -10596,6 +10645,7 @@ func _on_lobby_reconnect_succeeded(
 		# Restore decks on the main menu too, without waiting for Multiplayer.
 		_capture_logged_in_profile(player_name)
 		_maybe_request_account_decks()
+		_on_lobby_session_restored()
 		_refresh_account_identity_label()
 		_refresh_auth_controls()
 		player_name_line_edit.text = _get_effective_identity_name(player_name)
@@ -10622,6 +10672,8 @@ func _on_lobby_reconnect_succeeded(
 	_current_profile_summary.clear()
 	_refresh_profile_summary_label()
 	_maybe_request_account_decks()
+	# Deliver any local bot match results the lobby never confirmed.
+	_on_lobby_session_restored()
 	_maybe_request_profile_summary()
 	_request_bot_ladder()
 	_request_friends_state()
@@ -10908,16 +10960,642 @@ func _launch_local_bot_match(match_info: Dictionary) -> void:
 	_flush_pending_spectator_approvals()
 	_begin_local_bot_spectate_advertising(local_match_info, mock_game)
 
+## A local bot match ended. A result counts as delivered only once the lobby
+## confirms it: while the lobby is signed in it is reported live and kept
+## until the confirmation arrives; otherwise it is queued for the next time
+## the lobby is reachable. Matches served from the bot pack always queue.
 func _on_local_bot_match_game_ended(result: Dictionary) -> void:
-	if lobby_client == null or not lobby_client.is_authenticated():
+	var mock_game = get_node_or_null("GameContainer/MockGame")
+	var match_info := _get_local_bot_match_info(mock_game)
+	var entry := _build_deferred_bot_result_entry(result, match_info)
+	var can_keep := _can_queue_local_bot_result(entry)
+	if lobby_client != null and lobby_client.is_authenticated() and not bool(match_info.get("offline_bot_match", false)):
+		lobby_client.submit_local_bot_match_result(result)
+		if can_keep:
+			# The report can still fail: the lobby may drop, or restart without
+			# the assignment. Keep the result until the lobby confirms it.
+			_pending_local_bot_result = entry
+			_watch_local_bot_result_confirmation(str(entry.get("match_id", "")))
 		return
-	lobby_client.submit_local_bot_match_result(result)
+	if can_keep:
+		_queue_local_bot_match_result(entry)
+
 
 func _on_local_bot_match_confirmed(success: bool, ranked_result: Dictionary, _message: String) -> void:
+	# The lobby answered, so whatever it said the report is no longer pending.
+	_pending_local_bot_result = {}
 	var mock_game = get_node_or_null("GameContainer/MockGame")
 	if success and mock_game != null and mock_game.has_method("apply_local_ranked_result"):
 		mock_game.apply_local_ranked_result(ranked_result)
 	_maybe_request_profile_summary()
+
+
+## The seek rows to show: the lobby's own list, plus the rated bot seeks
+## served from the bot pack whenever the lobby is not signed in. One rule
+## covers every transition: the cached rows appear when the connection drops,
+## the live rows take over as soon as the lobby is back, and a cached row
+## always yields to the live seek for the same format.
+func _get_seek_rows_for_display() -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	rows.assign(_open_seek_rooms)
+	if _has_active_lobby_connection():
+		return rows
+	if _cached_bot_seek_stamp != _get_cached_bot_seek_stamp():
+		_rebuild_cached_bot_seek_rows()
+	if _cached_bot_seek_rows.is_empty():
+		return rows
+	var insert_at := 0
+	for row in rows:
+		if not bool(row.get("host_is_bot", false)):
+			break
+		insert_at += 1
+	for cached_row in _cached_bot_seek_rows:
+		if _seek_rows_have_format(rows, true, int(cached_row.get("best_of", 1))):
+			continue
+		rows.insert(insert_at, cached_row)
+		insert_at += 1
+	return rows
+
+
+func _seek_rows_have_format(rows: Array[Dictionary], is_ranked: bool, best_of: int) -> bool:
+	for row in rows:
+		if not bool(row.get("host_is_bot", false)):
+			continue
+		if _get_room_is_ranked(row) == is_ranked and _get_room_best_of(row) == best_of:
+			return true
+	return false
+
+## Mirror the lobby's standing rated bot seeks ("Challenge", one per rated
+## format) from the bot pack. The opponent for each row is drawn with the
+## lobby's own league-band rule, once per pack and queue state, so the rows
+## stay stable between refreshes and the last opponent is not repeated.
+func _rebuild_cached_bot_seek_rows() -> void:
+	var pack := _get_cached_bot_pack()
+	_cached_bot_seek_rows.clear()
+	_cached_bot_seek_stamp = _get_cached_bot_seek_stamp()
+	if pack.is_empty() or _local_profile_id.is_empty():
+		return
+	_cached_bot_seek_rng.randomize()
+	var bots: Array = pack.get("bots", [])
+	for best_of in [1, 3]:
+		var candidates: Array = []
+		for raw_bot in bots:
+			if raw_bot is Dictionary and int((raw_bot as Dictionary).get("best_of", 1)) == best_of:
+				candidates.append(raw_bot)
+		if candidates.size() > 1 and not _last_cached_bot_list_id.is_empty():
+			var fresh: Array = candidates.filter(func(bot: Dictionary) -> bool:
+				return str(bot.get("bot_list_id", "")) != _last_cached_bot_list_id
+			)
+			if not fresh.is_empty():
+				candidates = fresh
+		var state := _get_known_ranked_state(best_of)
+		var bot: Dictionary = RankedBotDeckPoolScript.select_from_candidates(candidates, int(state.get("points", 0)), _cached_bot_seek_rng)
+		if bot.is_empty():
+			continue
+		_cached_bot_seek_rows.append({
+			"room_id": "CACHEDBOT%d" % best_of,
+			"cached_bot_seek": true,
+			"host_name": "Challenge",
+			"host_is_bot": true,
+			"is_ranked": true,
+			"best_of": best_of,
+			"member_count": 1,
+			"max_players": 2,
+			"status": LobbyProtocolScript.STATUS_WAITING,
+			"bot_stars": int(bot.get("bot_stars", bot.get("stars", 0))),
+			"bot": bot,
+		})
+
+
+func _get_cached_bot_seek_stamp() -> String:
+	var queued_count := 0
+	if _local_profile_store != null and not _local_profile_id.is_empty():
+		queued_count = _local_profile_store.get_offline_bot_result_count(_local_profile_id)
+	return "%s|%s|%d" % [_local_profile_id, str(_get_cached_bot_pack().get("issued_unix", 0)), queued_count]
+
+## The bot pack kept for the active profile, reloaded when the profile
+## changes. Numbers are cast back to ints on the way out of the store.
+func _get_cached_bot_pack() -> Dictionary:
+	if _cached_bot_pack_profile_id != _local_profile_id:
+		_reload_cached_bot_pack()
+	return _cached_bot_pack
+
+
+func _reload_cached_bot_pack() -> void:
+	_cached_bot_pack_profile_id = _local_profile_id
+	var stored := {}
+	if _local_profile_store != null and not _local_profile_id.is_empty():
+		stored = _local_profile_store.get_offline_bot_pack(_local_profile_id)
+	_cached_bot_pack = _normalize_offline_bot_pack(stored)
+	_cached_bot_pack_received_msec = 0
+	_ranked_state_dirty = true
+	_cached_bot_seek_stamp = ""
+	_rebuild_cached_bot_seek_rows()
+
+
+func _normalize_offline_bot_pack(pack: Dictionary) -> Dictionary:
+	if pack.is_empty():
+		return {}
+	var normalized := pack.duplicate(true)
+	normalized["issued_unix"] = int(normalized.get("issued_unix", 0))
+	normalized["target_league"] = int(normalized.get("target_league", -1))
+	normalized["ranked_state"] = _normalize_ranked_state(normalized.get("ranked_state", {}))
+	normalized["ranked_bo3_state"] = _normalize_ranked_state(normalized.get("ranked_bo3_state", {}))
+	var raw_bots = normalized.get("bots", [])
+	var bots: Array = []
+	if raw_bots is Array:
+		for raw_bot in raw_bots:
+			if raw_bot is Dictionary:
+				var bot := (raw_bot as Dictionary).duplicate(true)
+				for key in ["stars", "bot_stars", "bot_win_streak", "best_of"]:
+					if bot.has(key) and (bot[key] is int or bot[key] is float):
+						bot[key] = int(bot[key])
+				bots.append(bot)
+	normalized["bots"] = bots
+	return normalized
+
+
+func _normalize_ranked_state(raw_state: Variant) -> Dictionary:
+	if not raw_state is Dictionary or (raw_state as Dictionary).is_empty():
+		return {}
+	return RankedProgressionScript.normalize_progress(raw_state)
+
+
+func _can_use_cached_bot_seeks() -> bool:
+	return not _local_profile_id.is_empty() and not _get_cached_bot_pack().is_empty()
+
+## The ladder state queued results are previewed against: the latest state
+## the lobby sent (profile summary or bot pack, whichever came last) with
+## every queued result applied on top, so consecutive queued matches chain
+## their win streaks exactly as the lobby will replay them.
+func _get_known_ranked_state(best_of: int) -> Dictionary:
+	if _ranked_state_dirty:
+		_recompute_known_ranked_state()
+	var state = _known_ranked_state_by_best_of.get(best_of, {})
+	return (state as Dictionary).duplicate(true) if state is Dictionary else {}
+
+
+func _recompute_known_ranked_state() -> void:
+	_ranked_state_dirty = false
+	_known_ranked_state_by_best_of = {}
+	var pack := _get_cached_bot_pack()
+	var summary_is_current := not _current_profile_summary.is_empty() \
+		and str(_current_profile_summary.get("profile_id", "")) == _local_profile_id
+	var prefer_summary := summary_is_current and _profile_summary_received_msec > _cached_bot_pack_received_msec
+	var queued: Array[Dictionary] = []
+	if _local_profile_store != null and not _local_profile_id.is_empty():
+		queued.assign(_local_profile_store.get_offline_bot_results(_local_profile_id))
+	for best_of in [1, 3]:
+		var state_key := "ranked_bo3_state" if best_of == 3 else "ranked_state"
+		var raw_state = _current_profile_summary.get(state_key, {}) if prefer_summary else pack.get(state_key, {})
+		if not raw_state is Dictionary or (raw_state as Dictionary).is_empty():
+			continue
+		var state := RankedProgressionScript.normalize_progress(raw_state)
+		for entry in queued:
+			if not bool(entry.get("is_ranked", false)) or (3 if int(entry.get("best_of", 1)) == 3 else 1) != best_of:
+				continue
+			var outcome := str(entry.get("human_result", ""))
+			if not outcome in LobbyProtocolScript.OFFLINE_BOT_HUMAN_RESULTS:
+				continue
+			RankedProgressionScript.apply_result(
+				state, outcome, int(state.get("season", RankedProgressionScript.FIRST_SEASON)),
+				RankedProgressionScript.star_multiplier_for_format(best_of)
+			)
+		_known_ranked_state_by_best_of[best_of] = state
+
+## Keep the bot pack current: ask the lobby for one when it is missing, a
+## week old, or no longer covers the player's rank.
+func _maybe_refresh_offline_bot_pack() -> void:
+	if not _has_active_lobby_connection() or lobby_client == null:
+		return
+	if not lobby_client.supports_offline_bot_matches or str(lobby_client.current_account_id).strip_edges().is_empty():
+		return
+	if _offline_bot_pack_request_msec > 0 \
+			and Time.get_ticks_msec() - _offline_bot_pack_request_msec < int(OFFLINE_BOT_PACK_REQUEST_TIMEOUT_SECONDS * 1000.0):
+		return
+	var pack := _get_cached_bot_pack()
+	if not pack.is_empty() \
+			and int(Time.get_unix_time_from_system()) - int(pack.get("issued_unix", 0)) < LobbyProtocolScript.OFFLINE_BOT_PACK_MAX_AGE_SECONDS:
+		var pack_league := int(pack.get("target_league", -1))
+		var state := _get_known_ranked_state(1)
+		if pack_league < 0 or state.is_empty():
+			return
+		var league := int(RankedProgressionScript.summarize_bot_stars(int(state.get("points", 0)))["league"])
+		if absi(league - pack_league) < LobbyProtocolScript.OFFLINE_BOT_PACK_LEAGUE_SPAN:
+			return
+	_offline_bot_pack_request_msec = Time.get_ticks_msec()
+	lobby_client.request_offline_bot_pack()
+
+
+func _on_offline_bot_pack_received(pack: Dictionary) -> void:
+	_offline_bot_pack_request_msec = 0
+	if pack.is_empty() or _local_profile_store == null or _local_profile_id.is_empty():
+		return
+	if lobby_client != null and str(pack.get("account_id", "")) != str(lobby_client.current_account_id):
+		return
+	_local_profile_store.remember_offline_bot_pack(_local_profile_id, pack, true)
+	_local_profile_store.request_background_save()
+	_cached_bot_pack = _normalize_offline_bot_pack(pack)
+	_cached_bot_pack_profile_id = _local_profile_id
+	_cached_bot_pack_received_msec = Time.get_ticks_msec()
+	_ranked_state_dirty = true
+	_cached_bot_seek_stamp = ""
+
+## A rated bot seek served from the bot pack. Mirrors _on_join_seek_requested
+## without the lobby: the match runs in this client either way.
+func _on_cached_bot_seek_clicked(room_data: Dictionary) -> void:
+	if _match_launch_queued:
+		return
+	var bot: Dictionary = room_data.get("bot", {}) if room_data.get("bot", {}) is Dictionary else {}
+	if bot.is_empty() or not _can_use_cached_bot_seeks():
+		_cached_bot_seek_stamp = ""
+		_refresh_seek_list()
+		return
+	if not _current_room_snapshot.is_empty():
+		status_label.text = "Leave your current seek before joining another."
+		return
+	if _get_selected_multiplayer_deck().is_empty():
+		status_label.text = "Choose a saved legal deck before joining a seek."
+		return
+	_pending_host_room_creation = false
+	_pending_join_room_id = ""
+	_pending_rejoin_room_id = ""
+	_pending_observe_room_id = ""
+	_pending_seek_switch_join_room_id = ""
+	_pending_local_lobby_launch_on_connect_failure = false
+	_match_launch_queued = true
+	status_label.text = "Joining seek..."
+	_begin_match_loading(true, false)
+	# Paint feedback before the match scene loads.
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if _get_selected_multiplayer_deck().is_empty():
+		_match_launch_queued = false
+		_finish_match_loading()
+		status_label.text = "Choose a saved legal deck before joining a seek."
+		return
+	status_label.text = "Match found. Starting the bot challenge..."
+	# Nothing about this match needs the lobby. Stop its handshakes and
+	# reconnect timers until play returns to the menu, which restores the
+	# lobby session as it does after practice.
+	_suspend_lobby_for_practice()
+	call_deferred("_launch_cached_bot_match", bot.duplicate(true), int(room_data.get("best_of", 1)))
+
+
+func _launch_cached_bot_match(bot: Dictionary, best_of: int) -> void:
+	var pack := _get_cached_bot_pack()
+	var human_deck := _get_selected_multiplayer_deck()
+	if pack.is_empty() or bot.is_empty() or human_deck.is_empty():
+		_match_launch_queued = false
+		_finish_match_loading()
+		_cached_bot_seek_stamp = ""
+		_refresh_seek_list()
+		return
+	var match_info := _build_cached_bot_match_info(pack, bot, best_of, human_deck)
+	# Offer a different opponent the next time this seek is listed.
+	_last_cached_bot_list_id = str(bot.get("bot_list_id", ""))
+	_cached_bot_seek_stamp = ""
+	_write_smoke_trace("cached_bot_seek match=%s" % str(match_info.get("match_id", "")))
+	await _launch_local_bot_match(match_info)
+
+
+## The match info a lobby-assigned bot challenge receives, rebuilt from the
+## bot pack so the client launches both kinds of match the same way.
+func _build_cached_bot_match_info(pack: Dictionary, bot: Dictionary, best_of: int, human_deck: Dictionary) -> Dictionary:
+	var account_id := str(pack.get("account_id", ""))
+	var bot_list_id := str(bot.get("bot_list_id", bot.get("list_id", "")))
+	var human_session_id := "%shuman_%s" % [LobbyProtocolScript.OFFLINE_BOT_MATCH_ID_PREFIX, account_id]
+	var bot_session_id := "%s%sbot_%s" % [MatchSessionScript.BOT_SESSION_PREFIX, LobbyProtocolScript.OFFLINE_BOT_MATCH_ID_PREFIX, bot_list_id]
+	var bot_name := str(bot.get("bot_name", bot.get("deck_name", "Bot")))
+	var human_deck_name := _get_saved_deck_name(human_deck)
+	var human_cards: Dictionary = _copy_dict(human_deck.get("cards", {}))
+	var human_special_setup: Dictionary = _copy_dict(human_deck.get("special_setup", {}))
+	var human_reinforcements: Dictionary = _copy_dict(human_deck.get("reinforcements", {}))
+	var human_rank_badge: Dictionary = _copy_dict(pack.get("rank_badge", {}))
+	var bot_stars := int(bot.get("bot_stars", bot.get("stars", 0)))
+	var player_session_ids: Array[String] = [human_session_id, bot_session_id]
+	return {
+		"match_id": "%s%s" % [LobbyProtocolScript.OFFLINE_BOT_MATCH_ID_PREFIX, Crypto.new().generate_random_bytes(8).hex_encode()],
+		"room_id": "",
+		"is_ranked": true,
+		"best_of": 3 if int(best_of) == 3 else 1,
+		"player_session_ids": player_session_ids,
+		"human_session_id": human_session_id,
+		"bot_session_id": bot_session_id,
+		"decks_by_session": {
+			human_session_id: {
+				"deck_name": human_deck_name,
+				"deck_id": str(human_deck.get("deck_id", "")),
+				"cards": human_cards,
+				"reinforcements": human_reinforcements,
+				"special_setup": human_special_setup,
+				"deck_hash": LobbyProtocolScript.compute_deck_hash(human_deck_name, human_cards, human_special_setup, human_reinforcements),
+				"validation": _get_saved_deck_validation(human_deck),
+				"is_purpose_deck": false,
+			},
+			bot_session_id: bot.duplicate(true),
+		},
+		"identity_by_session": {
+			human_session_id: {
+				"profile_id": _local_profile_id,
+				"account_id": account_id,
+				"username": str(pack.get("username", "")),
+				"player_name": str(pack.get("player_name", "Player")),
+				"is_bot": false,
+				"bot_type": "",
+				"rank_badge": human_rank_badge,
+			},
+			bot_session_id: {
+				"profile_id": "",
+				"account_id": "",
+				"username": bot_name,
+				"player_name": bot_name,
+				"is_bot": true,
+				"bot_type": "practice_fuzz",
+				"rank_badge": {"rank_name": str(RankedProgressionScript.summarize_bot_stars(bot_stars)["name"])},
+			},
+		},
+		"rank_badges": [human_rank_badge, {"rank_name": str(RankedProgressionScript.summarize_bot_stars(bot_stars)["name"])}],
+		"bot_player_stars": [-1, bot_stars],
+		"has_bot": true,
+		"offline_bot_match": true,
+	}
+
+
+static func _copy_dict(value: Variant) -> Dictionary:
+	return (value as Dictionary).duplicate(true) if value is Dictionary else {}
+
+
+func _get_local_bot_match_info(mock_game) -> Dictionary:
+	if mock_game == null:
+		return {}
+	var match_info = mock_game.get("_current_match_info")
+	return match_info if match_info is Dictionary else {}
+
+## Everything the lobby needs to record a result it has no assignment for:
+## the outcome, the challenger's deck, and which bot was faced. Everything
+## else is rebuilt on the server from the signed-in session.
+func _build_deferred_bot_result_entry(result: Dictionary, match_info: Dictionary) -> Dictionary:
+	var session_ids: Array = match_info.get("player_session_ids", [])
+	var human_session_id := str(match_info.get("human_session_id", ""))
+	if human_session_id.is_empty() and not session_ids.is_empty():
+		human_session_id = str(session_ids[0])
+	var bot_session_id := str(match_info.get("bot_session_id", ""))
+	if bot_session_id.is_empty() and session_ids.size() > 1:
+		bot_session_id = str(session_ids[1])
+	var decks_by_session: Dictionary = _copy_dict(match_info.get("decks_by_session", {}))
+	var identities: Dictionary = _copy_dict(match_info.get("identity_by_session", {}))
+	var human_deck: Dictionary = _copy_dict(decks_by_session.get(human_session_id, {}))
+	var bot_deck: Dictionary = _copy_dict(decks_by_session.get(bot_session_id, {}))
+	var human_identity: Dictionary = _copy_dict(identities.get(human_session_id, {}))
+	var from_pack := bool(match_info.get("offline_bot_match", false))
+	var account_id := str(human_identity.get("account_id", ""))
+	if account_id.is_empty() and from_pack:
+		account_id = str(_get_cached_bot_pack().get("account_id", ""))
+	var winner_session_id := str(result.get("winner_session_id", ""))
+	var human_result := "draw"
+	if not winner_session_id.is_empty():
+		human_result = "win" if winner_session_id == human_session_id else "loss"
+	return {
+		"match_id": str(result.get("match_id", match_info.get("match_id", ""))),
+		"played_unix": int(Time.get_unix_time_from_system()),
+		"human_result": human_result,
+		"winner_session_id": winner_session_id,
+		"winner_god_name": str(result.get("winner_god_name", "")),
+		"loser_god_name": str(result.get("loser_god_name", "")),
+		"is_ranked": bool(match_info.get("is_ranked", false)),
+		"best_of": 3 if int(match_info.get("best_of", 1)) == 3 else 1,
+		"bot_list_id": str(bot_deck.get("bot_list_id", bot_deck.get("list_id", ""))),
+		"bot_name": str(bot_deck.get("bot_name", bot_deck.get("deck_name", ""))),
+		"bot_stars": int(bot_deck.get("bot_stars", bot_deck.get("stars", 0))),
+		"human_deck": {
+			"deck_id": str(human_deck.get("deck_id", "")),
+			"deck_name": str(human_deck.get("deck_name", "")),
+			"cards": _copy_dict(human_deck.get("cards", {})),
+			"special_setup": _copy_dict(human_deck.get("special_setup", {})),
+			"reinforcements": _copy_dict(human_deck.get("reinforcements", {})),
+		},
+		"is_purpose_deck": bool(human_deck.get("is_purpose_deck", false)),
+		"account_id": account_id,
+		"server_assigned": not from_pack,
+	}
+
+## Scripted smoke runs and purpose decks (campaign scenarios) never produce
+## rated history, online or not.
+func _can_queue_local_bot_result(entry: Dictionary) -> bool:
+	if entry.is_empty() or not _smoke_config.is_empty():
+		return false
+	if _local_profile_store == null or _local_profile_id.is_empty():
+		return false
+	if bool(entry.get("is_purpose_deck", false)):
+		return false
+	return not str(entry.get("match_id", "")).strip_edges().is_empty()
+
+
+func _watch_local_bot_result_confirmation(match_id: String) -> void:
+	await get_tree().create_timer(LOCAL_BOT_RESULT_CONFIRM_GRACE_SECONDS).timeout
+	var pending := _pending_local_bot_result
+	if pending.is_empty() or str(pending.get("match_id", "")) != match_id:
+		return
+	_pending_local_bot_result = {}
+	_queue_local_bot_match_result(pending)
+
+## Keep a result the lobby has not confirmed. The result screen shows a
+## preview of the rank change, worked out from the cached ladder state with
+## the lobby's own math, until the lobby confirms the real one.
+func _queue_local_bot_match_result(entry: Dictionary) -> void:
+	if not _can_queue_local_bot_result(entry):
+		return
+	var provisional := _build_provisional_ranked_result(entry)
+	if not provisional.is_empty():
+		entry["provisional_result"] = provisional
+	if not _local_profile_store.queue_offline_bot_result(_local_profile_id, entry):
+		push_warning("Could not save a local bot match result for later submission.")
+		return
+	_write_smoke_trace("queued_local_bot_match_result match=%s" % str(entry.get("match_id", "")))
+	_ranked_state_dirty = true
+	_cached_bot_seek_stamp = ""
+	var mock_game = get_node_or_null("GameContainer/MockGame")
+	if not provisional.is_empty() and mock_game != null and mock_game.has_method("apply_local_ranked_result"):
+		# Setting it before the result screen is built also skips its wait
+		# for a lobby confirmation.
+		mock_game.apply_local_ranked_result(provisional)
+	if _has_active_lobby_connection():
+		_flush_offline_bot_results()
+
+
+func _build_provisional_ranked_result(entry: Dictionary) -> Dictionary:
+	if not bool(entry.get("is_ranked", false)):
+		return {}
+	var outcome := str(entry.get("human_result", ""))
+	if not outcome in LobbyProtocolScript.OFFLINE_BOT_HUMAN_RESULTS:
+		return {}
+	var best_of := int(entry.get("best_of", 1))
+	var state := _get_known_ranked_state(best_of)
+	if state.is_empty():
+		# Without a ladder state from the lobby a preview would invent a rank.
+		return {}
+	var provisional := RankedProgressionScript.apply_result_summary(state, outcome, best_of)
+	provisional["pending"] = true
+	provisional["match_id"] = str(entry.get("match_id", ""))
+	return provisional
+
+## Send the queued results the signed-in account played, oldest first, in
+## batches. Results another account played stay queued for that account.
+func _flush_offline_bot_results() -> void:
+	if _offline_bot_results_flush_in_flight or not _has_active_lobby_connection():
+		return
+	if lobby_client == null or not lobby_client.supports_offline_bot_matches:
+		return
+	if _local_profile_store == null or _local_profile_id.is_empty():
+		return
+	var account_id := str(lobby_client.current_account_id).strip_edges()
+	if account_id.is_empty():
+		return
+	var batch: Array = []
+	for entry in _local_profile_store.get_offline_bot_results(_local_profile_id):
+		if str(entry.get("account_id", "")) != account_id:
+			continue
+		batch.append(_make_offline_bot_result_payload(entry))
+		if batch.size() >= LobbyProtocolScript.OFFLINE_BOT_RESULT_BATCH_LIMIT:
+			break
+	if batch.is_empty():
+		return
+	_offline_bot_results_flush_in_flight = true
+	_offline_bot_results_flush_serial += 1
+	lobby_client.submit_offline_bot_results(batch)
+	_watch_offline_bot_results_flush(_offline_bot_results_flush_serial)
+
+
+func _watch_offline_bot_results_flush(serial: int) -> void:
+	# The lobby dedupes by match id, so a batch sent twice is harmless; a
+	# batch never answered must not block the next attempt.
+	await get_tree().create_timer(OFFLINE_BOT_RESULTS_RESPONSE_TIMEOUT_SECONDS).timeout
+	if _offline_bot_results_flush_serial == serial:
+		_offline_bot_results_flush_in_flight = false
+
+
+func _make_offline_bot_result_payload(entry: Dictionary) -> Dictionary:
+	return {
+		"match_id": str(entry.get("match_id", "")),
+		"played_unix": int(entry.get("played_unix", 0)),
+		"human_result": str(entry.get("human_result", "draw")),
+		"winner_session_id": str(entry.get("winner_session_id", "")),
+		"winner_god_name": str(entry.get("winner_god_name", "")),
+		"loser_god_name": str(entry.get("loser_god_name", "")),
+		"is_ranked": bool(entry.get("is_ranked", false)),
+		"best_of": 3 if int(entry.get("best_of", 1)) == 3 else 1,
+		"bot_list_id": str(entry.get("bot_list_id", "")),
+		"bot_name": str(entry.get("bot_name", "")),
+		"bot_stars": int(entry.get("bot_stars", 0)),
+		"human_deck": _copy_dict(entry.get("human_deck", {})),
+	}
+
+## The lobby's verdict on a submitted batch. Recorded results leave the
+## queue. So does one the lobby refused for good, with a note, so a single
+## bad entry can never wedge the queue; one it will take tomorrow stays.
+func _on_offline_bot_results_confirmed(results: Array, _message: String) -> void:
+	_offline_bot_results_flush_in_flight = false
+	if _local_profile_store == null or _local_profile_id.is_empty():
+		return
+	var settled: Array = []
+	var retry_later := false
+	for raw_confirmed in results:
+		if not raw_confirmed is Dictionary:
+			continue
+		var confirmed: Dictionary = raw_confirmed
+		var match_id := str(confirmed.get("match_id", ""))
+		if match_id.is_empty():
+			continue
+		if bool(confirmed.get("success", false)):
+			settled.append(match_id)
+			var ranked_result: Dictionary = confirmed.get("ranked_result", {}) if confirmed.get("ranked_result", {}) is Dictionary else {}
+			_apply_confirmed_result_to_result_screen(match_id, ranked_result)
+		elif bool(confirmed.get("retry", false)):
+			retry_later = true
+		else:
+			settled.append(match_id)
+			var reason := str(confirmed.get("message", "")).strip_edges()
+			if not reason.is_empty():
+				_show_lobby_notice("A saved match result was not recorded. %s" % reason)
+	_local_profile_store.remove_offline_bot_results(_local_profile_id, settled)
+	_ranked_state_dirty = true
+	_cached_bot_seek_stamp = ""
+	if retry_later:
+		_show_lobby_notice("Some saved match results will be submitted tomorrow.")
+	if not settled.is_empty():
+		_write_smoke_trace("offline_bot_results_confirmed recorded=%d" % settled.size())
+		_maybe_request_profile_summary()
+		_refresh_seek_list()
+		if _local_profile_store.get_offline_bot_result_count(_local_profile_id) > 0:
+			call_deferred("_flush_offline_bot_results")
+
+## Swap a previewed rank change for the lobby's confirmed one if the result
+## screen is still showing it.
+func _apply_confirmed_result_to_result_screen(match_id: String, ranked_result: Dictionary) -> void:
+	if ranked_result.is_empty() or not game_container.visible:
+		return
+	var mock_game = get_node_or_null("GameContainer/MockGame")
+	if mock_game == null or not mock_game.has_method("apply_local_ranked_result"):
+		return
+	var shown = mock_game.get("_ranked_match_result")
+	if not shown is Dictionary or str((shown as Dictionary).get("match_id", "")) != match_id:
+		return
+	if not bool((shown as Dictionary).get("pending", false)):
+		return
+	mock_game.apply_local_ranked_result(ranked_result)
+
+## Runs once the lobby has signed an account in: keep the bot pack current
+## and deliver the results that were waiting for the lobby.
+func _on_lobby_session_restored() -> void:
+	_offline_bot_results_flush_in_flight = false
+	_ranked_state_dirty = true
+	_cached_bot_seek_stamp = ""
+	_maybe_refresh_offline_bot_pack()
+	_flush_offline_bot_results()
+
+## While rated bot seeks are served from the bot pack, the multiplayer screen
+## reads like any other seek list. A lost lobby only limits the human-only
+## actions, which explain themselves when used.
+func _apply_cached_bot_seek_status() -> void:
+	_refresh_seek_list()
+	if status_label == null or multiplayer_container == null or not multiplayer_container.visible:
+		return
+	for row in _get_seek_rows_for_display():
+		if bool(row.get("cached_bot_seek", false)):
+			status_label.text = CACHED_BOT_SEEK_STATUS_TEXT
+			return
+
+## After the automatic reconnect budget runs out nothing retried the lobby,
+## so results queued during an outage waited for the player to sign in by
+## hand. Retry at a low frequency while the multiplayer screen is open.
+func _poll_offline_lobby_retry(delta: float) -> void:
+	if not _should_retry_offline_lobby():
+		_offline_lobby_retry_elapsed = 0.0
+		return
+	_offline_lobby_retry_elapsed += delta
+	if _offline_lobby_retry_elapsed < OFFLINE_LOBBY_RETRY_INTERVAL_SECONDS:
+		return
+	_offline_lobby_retry_elapsed = 0.0
+	_maybe_connect_authenticated_lobby("Connecting to lobby...")
+
+
+func _should_retry_offline_lobby() -> bool:
+	if not _smoke_config.is_empty() or _lobby_suspended_for_practice or _match_launch_queued:
+		return false
+	if multiplayer_container == null or not multiplayer_container.visible or _get_active_embedded_game() != null:
+		return false
+	if _has_active_lobby_connection() or _has_connected_lobby_transport():
+		return false
+	if lobby_client != null and lobby_client.is_auto_reconnecting():
+		return false
+	if _local_profile_store == null or _local_profile_id.is_empty():
+		return false
+	if not _get_lobby_auth_input_error().is_empty():
+		return false
+	if _local_profile_store.get_offline_bot_result_count(_local_profile_id) > 0:
+		return true
+	return _can_use_cached_bot_seeks()
 
 func _on_match_spectator_approved(match_id: String, observer_session_id: String, observer_match_token: String, visible_player_indices: Array) -> void:
 	_spectate_breadcrumb("host", "approval_received", {
@@ -12207,6 +12885,13 @@ func _uses_dedicated_match_server(match_info: Dictionary) -> bool:
 func _on_lobby_room_error(message: String) -> void:
 	_finish_match_loading()
 	_write_smoke_trace("lobby_room_error %s" % message)
+	# A local bot match result the lobby would not take is not lost. Queue it
+	# and send it through the deferred path, which can also record a match
+	# whose assignment the lobby no longer holds.
+	if not _pending_local_bot_result.is_empty() and message.contains("match result"):
+		var unconfirmed_result := _pending_local_bot_result
+		_pending_local_bot_result = {}
+		_queue_local_bot_match_result(unconfirmed_result)
 	var rejected_room_id := _observe_room_in_flight
 	_observe_room_in_flight = ""
 	if not rejected_room_id.is_empty() and message == LobbyProtocolScript.OBSERVE_ROOM_AUTH_ERROR:
@@ -12293,6 +12978,7 @@ func _on_lobby_connection_failed(message: String) -> void:
 	if _is_lobby_auto_reconnecting():
 		if status_label != null:
 			_set_lobby_connection_status("Connection lost. Reconnecting to the lobby...")
+		_apply_cached_bot_seek_status()
 		return
 	if _should_retry_host_lobby_connect():
 		_queue_host_lobby_retry(message)
@@ -12307,6 +12993,7 @@ func _on_lobby_connection_failed(message: String) -> void:
 	if restore_auth_prompt or manual_auth_prompt or _should_prompt_for_account_recovery(message):
 		_show_auth_recovery_prompt(message)
 	_maybe_check_for_update_after_lobby_failure(message)
+	_apply_cached_bot_seek_status()
 	if _should_ignore_lobby_failure_for_smoke():
 		return
 	_fail_smoke_if_enabled("CONNECTION_FAILED:%s" % message)
@@ -12331,6 +13018,7 @@ func _on_lobby_disconnected() -> void:
 	_seek_auto_refresh_elapsed = 0.0
 	_clear_players_online()
 	if _is_lobby_auto_reconnecting():
+		_apply_cached_bot_seek_status()
 		return
 	if _should_retry_host_lobby_connect():
 		_queue_host_lobby_retry("Dedicated lobby disconnected before room setup completed.")
@@ -12346,6 +13034,7 @@ func _on_lobby_disconnected() -> void:
 	if restore_auth_prompt:
 		_show_auth_recovery_prompt(message)
 	_maybe_check_for_update_after_lobby_failure(message)
+	_apply_cached_bot_seek_status()
 	if _should_ignore_lobby_failure_for_smoke():
 		return
 	_fail_smoke_if_enabled("DISCONNECTED_FROM_LOBBY")
@@ -13271,6 +13960,11 @@ func _on_profile_summary_received(summary) -> void:
 	if not (summary is Dictionary):
 		return
 	_current_profile_summary = (summary as Dictionary).duplicate(true)
+	# The summary carries the lobby's ladder state; previews of queued local
+	# bot match results are recomputed from it.
+	_profile_summary_received_msec = Time.get_ticks_msec()
+	_ranked_state_dirty = true
+	_cached_bot_seek_stamp = ""
 	_refresh_profile_summary_label()
 	_maybe_show_ranked_season_welcome()
 	_request_recent_match_activity()

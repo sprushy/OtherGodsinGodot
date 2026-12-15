@@ -697,6 +697,17 @@ func get_current_ranked_progress(account_id: String, best_of: int) -> Dictionary
 		_load_dedicated_results()
 	return _get_ranked_progress(account_id, best_of, _ranked_season_for_time(Time.get_unix_time_from_system()))
 
+## The replayed ladder progress itself (the dict RankedProgression.apply_result
+## mutates, not a summarize() view). Clients keep a copy so they can preview a
+## result they have not delivered yet with the same math the lobby uses.
+func get_ranked_progress_state(account_id: String, best_of: int) -> Dictionary:
+	if account_id.is_empty():
+		return {}
+	_ensure_loaded()
+	if _uses_dedicated_results:
+		_load_dedicated_results()
+	return _get_replayed_ranked_progress(account_id, best_of).duplicate(true)
+
 func _get_ranked_progress(account_id: String, best_of: int, season: int) -> Dictionary:
 	if account_id.is_empty():
 		return {}

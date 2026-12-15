@@ -8,7 +8,7 @@ func _init() -> void:
 	linked_god_name = "Aphrodite"
 	card_name = "Aphrodite, Active Goddess"
 	card_types = ["Active God", "Divine Manifestation", "God", "Love", "Sex", "War"]
-	mana_cost = 9
+	mana_cost = 10
 	strength = 17
 	resilience = 17
 	speed = 2

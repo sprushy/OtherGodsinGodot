@@ -488,6 +488,7 @@ var _hand_render_signature: String = ""
 var _hand_animation_player_index: int = -1
 var _hand_animation_uids: Dictionary = {}
 var _pending_hand_arrivals: Dictionary = {}
+var _pending_enemy_hand_returns: Dictionary = {}
 var _draw_arrival_uids: Dictionary = {}
 var _card_draw_animations: Dictionary = {}
 var _card_shelve_animations: Dictionary = {}
@@ -1337,7 +1338,7 @@ func _load_user_settings() -> void:
 			config,
 			CARD_SPECIFIC_SETTINGS_SECTION,
 			GameSettingsTabsScript.card_auto_pass_without_opposing_target_config_key(setting_key),
-			true
+			card_name != "The Deluge"
 		)
 
 func _get_saved_bool_setting(section: String, key: String, default_value: bool) -> bool:
@@ -1731,14 +1732,14 @@ func _get_card_auto_pass_without_opposing_target_payload() -> Dictionary:
 		var card_name := str(card_entry.get("card_name", ""))
 		if card_name.is_empty():
 			continue
-		payload[card_name] = bool(_card_auto_pass_without_opposing_target.get(card_name, true))
+		payload[card_name] = bool(_card_auto_pass_without_opposing_target.get(card_name, card_name != "The Deluge"))
 	return payload
 
 func _get_card_auto_pass_preferences_signature() -> String:
 	var parts: Array[String] = []
 	var payload := _get_card_auto_pass_without_opposing_target_payload()
 	for card_name in payload.keys():
-		parts.append("%s=%s" % [card_name, str(payload.get(card_name, true))])
+		parts.append("%s=%s" % [card_name, str(payload.get(card_name, card_name != "The Deluge"))])
 	parts.sort()
 	return ",".join(parts)
 
@@ -1776,7 +1777,7 @@ func _get_settings_menu_value(section: String, key: String, default_value: bool)
 	if section == CARD_SPECIFIC_SETTINGS_SECTION:
 		var card_name := GameSettingsTabsScript.card_auto_pass_without_opposing_target_card_name(key)
 		if not card_name.is_empty():
-			return bool(_card_auto_pass_without_opposing_target.get(card_name, true))
+			return bool(_card_auto_pass_without_opposing_target.get(card_name, card_name != "The Deluge"))
 	match [section, key]:
 		[AUDIO_SETTINGS_SECTION, MUSIC_MUTED_KEY]:
 			return _is_music_muted()
@@ -8128,6 +8129,7 @@ func _do_update_ui(expected_generation: int = -1) -> void:
 	draw_enemy_board()
 	_refresh_move_indicators()
 	draw_enemy_hand_overlay()
+	_play_pending_enemy_hand_returns()
 	_sync_follower_casualty_overlay()
 	_sync_board_drag_followers_highlight()
 	_refresh_visible_mana_globes()
@@ -11966,6 +11968,22 @@ func _get_hand_arrival_source(from_zone: Zone) -> Dictionary:
 		"reveal_from_back": false,
 	}
 
+func _get_hand_return_source(from_zone: Zone) -> Dictionary:
+	if from_zone == null:
+		return {}
+	var source: Dictionary = {}
+	if from_zone.zone_type == Zone.ZoneType.GRAVEYARD:
+		source = _get_gravesite_geometry(game_manager.players.find(from_zone.zone_owner))
+	elif from_zone.is_in_play_zone():
+		var zone_ui := _get_zone_ui_for_zone(from_zone)
+		if is_instance_valid(zone_ui) and zone_ui.is_visible_in_tree():
+			var rect := get_global_transform().affine_inverse() * zone_ui.get_card_visual_global_rect()
+			source = {"center": rect.get_center(), "size": rect.size, "rotation": 0.0}
+	if not source.is_empty():
+		source["return_to_hand"] = true
+		source["reveal_from_back"] = false
+	return source
+
 func _capture_hand_arrival_sources() -> Dictionary:
 	var sources: Dictionary = {}
 	var hand_player := _get_visible_hand_player()
@@ -11975,10 +11993,18 @@ func _capture_hand_arrival_sources() -> Dictionary:
 		for zone in _get_all_player_zones(player):
 			if zone == hand_player.hand_zone or zone.cards.is_empty():
 				continue
-			var source := _get_hand_arrival_source(zone)
+			var source := _get_hand_return_source(zone)
+			if source.is_empty():
+				source = _get_hand_arrival_source(zone)
 			for card in zone.cards:
-				if card != null:
-					sources[card.uid] = source
+				if card == null:
+					continue
+				var card_source := source
+				if card.card_owner != hand_player and source.get("return_to_hand", false) \
+						and (zone.zone_type == Zone.ZoneType.GRAVEYARD or not card.is_hidden_from_viewer(hand_player)):
+					card_source = source.duplicate()
+					card_source["public_card"] = card
+				sources[card.uid] = card_source
 	return sources
 
 func _sync_card_draw_animation(hand_player: Player) -> void:
@@ -11993,13 +12019,15 @@ func _sync_card_draw_animation(hand_player: Player) -> void:
 		if card == null:
 			continue
 		current_uids[card.uid] = true
+		var source: Dictionary = _pending_hand_arrivals.get(card.uid, {})
 		if not initialize and not _game_finished and not _is_observer_mode \
-				and not _hand_animation_uids.has(card.uid) and not _card_draw_animations.has(card.uid):
+				and (not _hand_animation_uids.has(card.uid) or source.get("return_to_hand", false)) \
+				and not _card_draw_animations.has(card.uid):
 			arrivals.append(card)
 	_hand_animation_uids = current_uids
 	for uid in _card_draw_animations.keys():
-		if not current_uids.has(uid):
-			var animation := _card_draw_animations[uid] as Control
+		var animation := _card_draw_animations[uid] as CardDrawAnimationScript
+		if not current_uids.has(uid) and (not is_instance_valid(animation) or not animation.opponent_hand):
 			_card_draw_animations.erase(uid)
 			_draw_arrival_uids.erase(uid)
 			if is_instance_valid(animation):
@@ -12017,26 +12045,69 @@ func _sync_card_draw_animation(hand_player: Player) -> void:
 			if vc.card_data != null and _draw_arrival_uids.has(vc.card_data.uid):
 				vc.modulate.a = 0.45
 
-func _start_card_draw_animation(card: Card, source: Dictionary, delay: float = 0.0) -> void:
-	_draw_arrival_uids[card.uid] = true
+func _play_pending_enemy_hand_returns() -> void:
+	if _pending_enemy_hand_returns.is_empty():
+		return
+	var enemy := _get_display_opponent()
+	var delay := 0.0
+	if enemy != null and not _game_finished and not _is_observer_mode:
+		for card in enemy.hand_zone.cards:
+			if card != null and _pending_enemy_hand_returns.has(card.uid) and not _card_draw_animations.has(card.uid):
+				_start_card_draw_animation(card, _pending_enemy_hand_returns[card.uid], delay, true)
+				delay += 0.16
+	_pending_enemy_hand_returns.clear()
+
+func _start_card_draw_animation(card: Card, source: Dictionary, delay: float = 0.0, opponent_hand: bool = false) -> void:
 	var animation := CardDrawAnimationScript.new()
 	animation.name = "CardDrawAnimation"
+	animation.return_to_hand = bool(source.get("return_to_hand", false))
+	animation.opponent_hand = opponent_hand
+	if animation.return_to_hand:
+		var grave_animation := _card_grave_animations.get(card.uid) as CardGraveAnimationScript
+		if is_instance_valid(grave_animation):
+			grave_animation.hide()
+			grave_animation.cancel()
 	add_child(animation)
 	_promote_transient_ui(animation, HAND_OVERLAY_Z_INDEX + 10)
 	_card_draw_animations[card.uid] = animation
-	animation.landed.connect(_on_draw_card_landed.bind(card.uid))
 	animation.tree_exited.connect(_release_card_draw_animation.bind(card.uid, animation), CONNECT_ONE_SHOT)
+	var flight_card := card
+	var target_geometry := _get_draw_arrival_geometry.bind(card.uid)
+	var display_mana_cost := -1
+	var cost_lines: Array[String] = []
+	if opponent_hand:
+		if not card.is_revealed_in_hand():
+			flight_card = source.get("public_card") as Card
+		target_geometry = _get_enemy_hand_return_geometry.bind(card.uid)
+	else:
+		_draw_arrival_uids[card.uid] = true
+		animation.landed.connect(_on_draw_card_landed.bind(card.uid))
+		display_mana_cost = _get_hand_card_display_mana_cost(card)
+		cost_lines = _get_hand_card_cost_adjustment_lines(card)
 	animation.play(
-		card,
+		flight_card,
 		source["center"],
 		source["size"],
 		float(source["rotation"]),
-		_get_draw_arrival_geometry.bind(card.uid),
-		_get_hand_card_display_mana_cost(card),
-		_get_hand_card_cost_adjustment_lines(card),
+		target_geometry,
+		display_mana_cost,
+		cost_lines,
 		bool(source.get("reveal_from_back", true)),
 		delay
 	)
+
+func _get_enemy_hand_return_geometry(card_uid: String) -> Dictionary:
+	var enemy := _get_display_opponent()
+	if enemy != null and is_instance_valid(_enemy_hand_overlay):
+		for card in enemy.hand_zone.cards:
+			if card != null and card.uid == card_uid:
+				var dock := _get_enemy_hand_overlay_rect()
+				return {
+					"center": dock.get_center(),
+					"size": Vector2(ENEMY_HAND_CARD_WIDTH, ENEMY_HAND_CARD_WIDTH * 1.4) * 0.55,
+					"rotation": 0.0,
+				}
+	return {}
 
 func _get_draw_arrival_geometry(card_uid: String) -> Dictionary:
 	for vc in _hand_visual_cards:
@@ -12066,6 +12137,7 @@ func _release_card_draw_animation(card_uid: String, animation: Control) -> void:
 
 func _clear_card_draw_animation() -> void:
 	_pending_hand_arrivals.clear()
+	_pending_enemy_hand_returns.clear()
 	_hand_animation_uids.clear()
 	_hand_animation_player_index = -1
 	for animation in _card_draw_animations.values():
@@ -12294,7 +12366,7 @@ func _get_grave_resolution_source_uid() -> String:
 	var action: CardAction = actions.back()
 	return action.card.uid if action != null and action.card != null else ""
 
-func _get_grave_arrival_geometry(owner_index: int) -> Dictionary:
+func _get_gravesite_geometry(owner_index: int) -> Dictionary:
 	if game_manager == null or owner_index < 0 or owner_index >= game_manager.players.size():
 		return {}
 	var owner_player: Player = game_manager.players[owner_index]
@@ -12314,7 +12386,7 @@ func _start_card_grave_animation(card: Card, source: Dictionary) -> void:
 			or _card_grave_animations.has(card.uid) or _game_finished:
 		return
 	var owner_index := game_manager.players.find(card.current_zone.zone_owner)
-	if _get_grave_arrival_geometry(owner_index).is_empty():
+	if _get_gravesite_geometry(owner_index).is_empty():
 		return
 	var visual := source.get("visual", null) as Control
 	# Field zones also contain the slab and other cards; let the normal refresh
@@ -12353,7 +12425,7 @@ func _start_card_grave_animation(card: Card, source: Dictionary) -> void:
 		_next_mill_flight_msec[owner_index] = launch_at + 220
 	# Hold the art until the effect's destruction cue. Consumed sources wait
 	# for the complete effect and all resulting grave flights.
-	animation.play_grave(card, source, _get_grave_arrival_geometry.bind(owner_index), delay, true)
+	animation.play_grave(card, source, _get_gravesite_geometry.bind(owner_index), delay, true)
 	for effect_index in range(_active_board_effects.size() - 1, -1, -1):
 		var effect := _active_board_effects[effect_index]
 		if is_instance_valid(effect) and effect.get_script() == RagnarokSerpentEffectScript \
@@ -18137,11 +18209,19 @@ func _on_local_player_card_moved(card: Card, from_zone: Zone, to_zone: Zone) -> 
 			and to_zone != null and to_zone.zone_type == Zone.ZoneType.ABYSS:
 		_play_card_void_effect(_get_card_void_source(card, from_zone), card.uid == _banishment_chains_target_uid or card.uid == _spell_demolition_target_uid)
 		_pulse_abyss_gateway_activity(to_zone)
-	var hand_player := _get_visible_hand_player()
-	if not _is_networked_client and hand_player != null and to_zone == hand_player.hand_zone \
+	if not _is_networked_client and to_zone != null and to_zone.zone_type == Zone.ZoneType.HAND \
 			and from_zone != to_zone and card.current_zone == to_zone:
-		_pending_hand_arrivals[card.uid] = _get_hand_arrival_source(from_zone)
-		_schedule_local_ui_refresh()
+		var hand_player := _get_visible_hand_player()
+		var source := _get_hand_return_source(from_zone)
+		if hand_player != null and to_zone == hand_player.hand_zone:
+			_pending_hand_arrivals[card.uid] = _get_hand_arrival_source(from_zone) if source.is_empty() else source
+			_schedule_local_ui_refresh()
+		elif not _is_observer_mode and not source.is_empty():
+			# The move signal fires before the board's face-down state is cleared.
+			if from_zone.zone_type == Zone.ZoneType.GRAVEYARD or not card.is_hidden_from_viewer(hand_player):
+				source["public_card"] = card
+			_pending_enemy_hand_returns[card.uid] = source
+			_schedule_local_ui_refresh()
 	if from_zone == null:
 		return
 	if not _is_networked_client and to_zone != null \
@@ -26152,6 +26232,8 @@ func _should_ignore_handled_priority_prompt(player_index: int, data: Dictionary)
 func _auto_pass_priority_prompt(player_index: int, data: Dictionary) -> bool:
 	if not auto_priority or _is_full_control_active():
 		return false
+	if bool(data.get("force_priority_window", false)) and _priority_auto_mode != PRIORITY_AUTO_MODE_FAST_FORWARD:
+		return false
 	if game_manager == null:
 		return false
 	if player_index < 0 or player_index >= game_manager.players.size():
@@ -30759,16 +30841,6 @@ func _on_match_move_validated(move: Dictionary) -> void:
 			if feedback != "":
 				_set_action_label_text(feedback)
 			update_ui()
-		"en_hedu_anna_exaltation":
-			var card := game_manager.get_card_by_uid(str(move.get("source_uid", ""))) as EnHeduAnna
-			var option: Dictionary = move.get("option", {})
-			if card != null:
-				_set_action_label_text("%s gains %s and cannot attack, be destroyed, or be targeted until the end of the next turn." % [
-					card.card_name,
-					card.get_exaltation_option_label(option)
-				])
-			else:
-				_set_action_label_text("En-hedu-anna resolved Exaltation.")
 		"hati_moon_hunt":
 			_set_action_label_text("Moon Hunt resolved. Hati was summoned.")
 		"attack":
@@ -30841,7 +30913,7 @@ func _on_match_move_validated(move: Dictionary) -> void:
 				_set_action_label_text(_get_queued_stack_activation_label(queued_charm, _get_target_card_from_command(move)))
 			if not _is_networked_client:
 				_schedule_priority_recovery_check()
-		"activate_card_ability":
+		"activate_card_ability", "en_hedu_anna_exaltation":
 			var queued_ability_card := game_manager.get_card_by_uid(str(move.get("source_uid", "")))
 			var queued_ability_target := _get_target_card_from_command(move)
 			if queued_ability_target == null:
@@ -34047,6 +34119,13 @@ func _apply_full_state(data: Dictionary) -> void:
 			for card in hand_player.hand_zone.cards:
 				if card != null and not previous_hand_uids.has(card.uid):
 					_pending_hand_arrivals[card.uid] = hand_sources.get(card.uid, _get_hand_arrival_source(null))
+			var enemy := _get_display_opponent()
+			if enemy != null:
+				for card in enemy.hand_zone.cards:
+					if card != null:
+						var source: Dictionary = hand_sources.get(card.uid, {})
+						if source.get("return_to_hand", false):
+							_pending_enemy_hand_returns[card.uid] = source
 		for source in shelve_sources:
 			var shelved_card := game_manager.get_card_by_uid(str(source["card_uid"]))
 			if shelved_card != null and shelved_card.card_owner != null:
@@ -34749,13 +34828,17 @@ func _show_intercept_prompt(interceptor_uids: Array, prompt_signature: Dictionar
 	vbox.add_theme_constant_override("separation", 6)
 	panel.add_child(vbox)
 
+	var attacker := game_manager.get_card_by_uid(str(prompt_signature.get("attacker_uid", "")))
+	var attacker_name := attacker.get_log_display_name(game_manager.get_feedback_viewer(), "this attack") \
+		if attacker != null else "this attack"
 	var lbl := Label.new()
-	lbl.text = "Intercept?"
+	lbl.text = "Intercept %s?" % attacker_name
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl.add_theme_font_size_override("font_size", 13)
 	vbox.add_child(lbl)
 
 	var no_btn := Button.new()
-	no_btn.text = "No Intercept"
+	no_btn.text = "Allow attack"
 	no_btn.pressed.connect(func() -> void:
 		_submit_visible_intercept_choice("")
 	)
@@ -35709,7 +35792,8 @@ func _wait_for_local_ranked_result_confirmation() -> void:
 		await get_tree().process_frame
 
 ## MainMenu calls this when the lobby confirms the reported result so the
-## result overlay's ranked panel reflects the recorded ladder change.
+## result overlay's ranked panel reflects the recorded ladder change. A
+## result that arrives after the recap is shown replaces the preview in place.
 func apply_local_ranked_result(ranked_result: Dictionary) -> void:
 	if not (ranked_result is Dictionary) or (ranked_result as Dictionary).is_empty():
 		return
@@ -35724,6 +35808,9 @@ func apply_local_ranked_result(ranked_result: Dictionary) -> void:
 				break
 	if resolved.has("star_delta"):
 		_ranked_match_result = resolved.duplicate(true)
+		if _game_result_overlay != null and is_instance_valid(_game_result_overlay) \
+				and _game_result_overlay.has_method("update_ranked_result"):
+			_game_result_overlay.update_ranked_result(_ranked_match_result)
 
 func _request_ui_refresh() -> void:
 	if _post_game_board_refresh_locked:

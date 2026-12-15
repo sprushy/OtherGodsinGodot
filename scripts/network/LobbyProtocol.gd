@@ -115,6 +115,30 @@ const LOCAL_BOT_MATCH_ASSIGNED := "local_bot_match_assigned"
 const LOCAL_BOT_MATCH_RESULT := "local_bot_match_result"
 const LOCAL_BOT_MATCH_CONFIRMED := "local_bot_match_confirmed"
 const LOCAL_BOT_MATCH_SPECTATE_INFO := "local_bot_match_spectate_info"
+# Rated bot seeks that outlive the lobby connection. While signed in, the
+# lobby hands the client a pack of rank-matched ladder bots to keep locally so
+# its seek list still offers rated bot matches when the lobby is unreachable.
+# Local bot match results the lobby never confirmed come back later through
+# SUBMIT_OFFLINE_BOT_RESULTS, whether the match came from the pack or from an
+# assignment the lobby lost to a restart.
+const REQUEST_OFFLINE_BOT_PACK := "request_offline_bot_pack"
+const OFFLINE_BOT_PACK := "offline_bot_pack"
+const SUBMIT_OFFLINE_BOT_RESULTS := "submit_offline_bot_results"
+const OFFLINE_BOT_RESULTS_CONFIRMED := "offline_bot_results_confirmed"
+const OFFLINE_BOT_MATCH_ID_PREFIX := "offline_"
+const OFFLINE_BOT_HUMAN_RESULTS := ["win", "loss", "draw"]
+# A result the lobby has never seen is only recorded this long after it was
+# played, and only up to this many per account per day. Results for matches
+# the lobby itself assigned are not subject to either limit.
+const OFFLINE_BOT_RESULT_MAX_AGE_SECONDS := 7 * 24 * 60 * 60
+const OFFLINE_BOT_RESULT_MAX_CLOCK_SKEW_SECONDS := 10 * 60
+const OFFLINE_BOT_RESULTS_PER_DAY := 15
+const OFFLINE_BOT_RESULT_BATCH_LIMIT := 20
+# The client asks for a fresh pack once its rank leaves the band the cached
+# pack covers, or this long after the last one. The band is this many leagues
+# on either side of the player's rank, one more than matchmaking pairs within.
+const OFFLINE_BOT_PACK_MAX_AGE_SECONDS := 7 * 24 * 60 * 60
+const OFFLINE_BOT_PACK_LEAGUE_SPAN := 2
 const MATCH_SPECTATOR_APPROVED := "match_spectator_approved"
 const MATCH_SPECTATOR_ACK := "match_spectator_ack"
 const LOCAL_BOT_MATCH_PUNCH_READY := "local_bot_match_punch_ready"
@@ -207,6 +231,31 @@ static func compute_deck_hash(
 		"|".join(special_rows)
 	]
 
+## Shape check for one deferred local bot match result. The lobby rebuilds
+## everything it records from the authenticated session and its own bot pool,
+## so this only guards the payload's structure.
+static func validate_offline_bot_result(raw_result: Variant) -> String:
+	if not raw_result is Dictionary:
+		return "Invalid offline bot match result."
+	var result: Dictionary = raw_result
+	var match_id := str(result.get("match_id", ""))
+	if match_id.strip_edges().is_empty() or match_id.length() > 64:
+		return "Invalid match id."
+	if not str(result.get("human_result", "")) in OFFLINE_BOT_HUMAN_RESULTS:
+		return "Invalid match outcome."
+	# JSON round trips turn ints into floats, so accept either.
+	var played_unix = result.get("played_unix", 0)
+	if not (played_unix is int or played_unix is float) or int(played_unix) <= 0:
+		return "Invalid match time."
+	if str(result.get("bot_list_id", "")).length() > 64:
+		return "Invalid bot list id."
+	if str(result.get("bot_name", "")).length() > 160:
+		return "Invalid bot name."
+	var human_deck = result.get("human_deck", {})
+	if not human_deck is Dictionary or not (human_deck as Dictionary).get("cards", {}) is Dictionary:
+		return "Invalid match deck."
+	return ""
+
 static func make_message(message_type: String, payload: Dictionary = {}) -> Dictionary:
 	return {
 		"type": message_type,
@@ -284,6 +333,16 @@ static func validate_request(message: Dictionary) -> String:
 			var match_id = payload.get("match_id", "")
 			if not match_id is String or match_id.strip_edges().is_empty() or match_id.length() > 64:
 				return "Invalid match id."
+		REQUEST_OFFLINE_BOT_PACK:
+			pass
+		SUBMIT_OFFLINE_BOT_RESULTS:
+			var results = payload.get("results", [])
+			if not results is Array or (results as Array).is_empty() or (results as Array).size() > OFFLINE_BOT_RESULT_BATCH_LIMIT:
+				return "Invalid offline bot match results."
+			for raw_result in results:
+				var result_error := validate_offline_bot_result(raw_result)
+				if not result_error.is_empty():
+					return result_error
 		MATCH_SPECTATOR_ACK:
 			var match_id = payload.get("match_id", "")
 			if not match_id is String or match_id.strip_edges().is_empty() or match_id.length() > 64:

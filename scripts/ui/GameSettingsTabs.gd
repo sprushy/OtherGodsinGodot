@@ -180,7 +180,7 @@ static func build_card_tab(get_value: Callable, set_value: Callable, created_tog
 			"%s: auto-pass without opposing target" % card_name,
 			CARD_SPECIFIC_SETTINGS_SECTION,
 			card_auto_pass_without_opposing_target_config_key(setting_key),
-			true,
+			card_name != "The Deluge",
 			get_value,
 			set_value,
 			created_toggles

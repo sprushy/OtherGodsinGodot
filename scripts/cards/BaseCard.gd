@@ -385,6 +385,7 @@ func should_trigger_impact_from_zone(from_zone: Zone) -> bool:
 		return true
 	return from_zone != null and from_zone.zone_type == Zone.ZoneType.HAND
 
+# A read-only query also used before committing a combat destruction.
 func get_self_graveyard_replacement_zone(
 	_game_manager: GameManager,
 	_combat_death: bool,

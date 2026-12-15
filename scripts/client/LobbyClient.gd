@@ -45,6 +45,13 @@ signal room_error(message: String)
 signal match_assigned(match_info: Dictionary)
 signal local_bot_match_assigned(match_info: Dictionary)
 signal local_bot_match_confirmed(success: bool, ranked_result: Dictionary, message: String)
+## The lobby's snapshot of rank-matched ladder bots for this account, kept
+## locally so rated bot seeks survive a lost lobby connection.
+signal offline_bot_pack_received(pack: Dictionary)
+## Per-result answers for SUBMIT_OFFLINE_BOT_RESULTS, in the order submitted:
+## {match_id, success, message, retry, ranked_result}. `retry` marks a result
+## the lobby would not take today but will accept later.
+signal offline_bot_results_confirmed(results: Array, message: String)
 signal match_spectator_approved(match_id: String, observer_session_id: String, observer_match_token: String, visible_player_indices: Array)
 signal match_spectator_punch_requested(match_id: String, observer_session_id: String, punch_ip: String, punch_port: int)
 signal match_spectator_punch_relayed(match_id: String)
@@ -110,6 +117,7 @@ var can_host_below_top_50_bot_matches: bool = false
 var can_view_quarantined_bots: bool = false
 var can_run_tournaments: bool = false
 var supports_tournament_expansion: bool = false
+var supports_offline_bot_matches: bool = false
 var has_active_tournament: bool = false
 var current_tournament_list: Array = []
 var current_tournament_snapshot: Dictionary = {}
@@ -659,6 +667,18 @@ func submit_deck(
 func submit_local_bot_match_result(payload: Dictionary) -> void:
 	_send_request(LobbyProtocolScript.LOCAL_BOT_MATCH_RESULT, payload.duplicate(true))
 
+## Ask the lobby for a fresh pack of rank-matched ladder bots to keep locally.
+func request_offline_bot_pack() -> void:
+	_send_request(LobbyProtocolScript.REQUEST_OFFLINE_BOT_PACK)
+
+## Local bot match results the lobby never confirmed, oldest first. Each entry
+## is LobbyProtocol.validate_offline_bot_result shaped; the lobby rebuilds
+## everything it records from the signed-in session and its own bot pool.
+func submit_offline_bot_results(results: Array) -> void:
+	if results.is_empty():
+		return
+	_send_request(LobbyProtocolScript.SUBMIT_OFFLINE_BOT_RESULTS, {"results": results.duplicate(true)})
+
 func submit_local_bot_match_spectate_info(match_id: String, viable: bool, spectate_ip: String, spectate_port: int, via_punch: bool = false, lan_ip: String = "", lan_port: int = 0, relay_enabled: bool = false) -> void:
 	_send_request(LobbyProtocolScript.LOCAL_BOT_MATCH_SPECTATE_INFO, {
 		"match_id": match_id.strip_edges(),
@@ -969,6 +989,7 @@ func lobby_event(message: Dictionary) -> void:
 			supports_bot_ladder = bool(payload.get("supports_bot_ladder", false))
 			supports_ladder_pages = bool(payload.get("supports_ladder_pages", false))
 			supports_ladder_filter = bool(payload.get("supports_ladder_filter", false))
+			supports_offline_bot_matches = bool(payload.get("supports_offline_bot_matches", false))
 			can_see_players_online = bool(payload.get("can_see_players_online", false))
 			can_host_top_50_bot_matches = bool(payload.get("can_host_top_50_bot_matches", false))
 			can_host_below_top_50_bot_matches = bool(payload.get("can_host_below_top_50_bot_matches", false))
@@ -1003,6 +1024,7 @@ func lobby_event(message: Dictionary) -> void:
 			supports_bot_ladder = bool(payload.get("supports_bot_ladder", false))
 			supports_ladder_pages = bool(payload.get("supports_ladder_pages", false))
 			supports_ladder_filter = bool(payload.get("supports_ladder_filter", false))
+			supports_offline_bot_matches = bool(payload.get("supports_offline_bot_matches", false))
 			can_see_players_online = bool(payload.get("can_see_players_online", false))
 			can_host_top_50_bot_matches = bool(payload.get("can_host_top_50_bot_matches", false))
 			can_host_below_top_50_bot_matches = bool(payload.get("can_host_below_top_50_bot_matches", false))
@@ -1084,6 +1106,15 @@ func lobby_event(message: Dictionary) -> void:
 			if not bool(assignment.get("observer_mode", false)):
 				current_active_match_info = assignment
 			match_assigned.emit(assignment)
+		LobbyProtocolScript.OFFLINE_BOT_PACK:
+			if is_authenticated():
+				offline_bot_pack_received.emit(payload.duplicate(true))
+		LobbyProtocolScript.OFFLINE_BOT_RESULTS_CONFIRMED:
+			if is_authenticated():
+				offline_bot_results_confirmed.emit(
+					payload.get("results", []) if payload.get("results", []) is Array else [],
+					str(payload.get("message", ""))
+				)
 		LobbyProtocolScript.LOCAL_BOT_MATCH_ASSIGNED:
 			if is_authenticated():
 				current_active_match_info = _prepare_match_info(payload)
@@ -1461,6 +1492,7 @@ func _clear_session_fields() -> void:
 	can_view_quarantined_bots = false
 	can_run_tournaments = false
 	supports_tournament_expansion = false
+	supports_offline_bot_matches = false
 	current_session_id = ""
 	current_reconnect_token = ""
 	current_profile_id = ""

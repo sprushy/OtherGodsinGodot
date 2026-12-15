@@ -56,6 +56,11 @@ const BOT_SELF_PLAY_BLOCK_LOG_INTERVAL_SECONDS := 60.0
 ## reported result. This bounds how long an unreported match may hold its room.
 const LOCAL_BOT_MATCH_RESULT_TIMEOUT_SECONDS := 3 * 60 * 60
 const LOCAL_BOT_MATCH_RESULT_RELAY_GRACE_SECONDS := 5.0
+# The bot pack a client keeps for rated seeks that outlive its lobby
+# connection spans OFFLINE_BOT_PACK_LEAGUE_SPAN leagues (LobbyProtocol) on
+# either side of the player's rank and carries this many bots per league for
+# each rated format.
+const OFFLINE_BOT_PACK_BOTS_PER_LEAGUE := 3
 # Server-update maintenance window: the update script flags downtime, the
 # lobby notifies every connected player, and live lobby state (sessions and
 # rooms) is snapshotted so the replacement lobby can restore it seamlessly.
@@ -598,6 +603,8 @@ const _HISTORY_WARMING_REQUEST_TYPES: Dictionary = {
 	LobbyProtocolScript.SET_RANK_BADGE: true,
 	LobbyProtocolScript.REQUEST_BOT_WORK: true,
 	LobbyProtocolScript.SUBMIT_BOT_WORK_RESULT: true,
+	LobbyProtocolScript.REQUEST_OFFLINE_BOT_PACK: true,
+	LobbyProtocolScript.SUBMIT_OFFLINE_BOT_RESULTS: true,
 }
 var _warming_requests_by_peer: Dictionary = {}
 
@@ -771,6 +778,10 @@ func _handle_request(peer_id: int, message: Dictionary) -> void:
 			_set_ready_for_session(str(ready_session.get("session_id", "")), bool(payload.get("is_ready", false)))
 		LobbyProtocolScript.LOCAL_BOT_MATCH_RESULT:
 			_handle_local_bot_match_result(peer_id, payload)
+		LobbyProtocolScript.REQUEST_OFFLINE_BOT_PACK:
+			_handle_request_offline_bot_pack(peer_id)
+		LobbyProtocolScript.SUBMIT_OFFLINE_BOT_RESULTS:
+			_handle_offline_bot_match_results(peer_id, payload)
 		LobbyProtocolScript.LOCAL_BOT_MATCH_SPECTATE_INFO:
 			_handle_local_bot_match_spectate_info(peer_id, payload)
 		LobbyProtocolScript.MATCH_SPECTATOR_ACK:
@@ -1179,6 +1190,7 @@ func _complete_login_for_peer(
 		"ranked_season": 2 if _ranked_season_cutover_unix > 0.0 else 1,
 		"supports_ladder_pages": true,
 		"supports_ladder_filter": true,
+		"supports_offline_bot_matches": true,
 		"can_see_players_online": OS.is_debug_build() or Engine.is_editor_hint() or bool(existing.get("is_admin", false)),
 		"can_host_top_50_bot_matches": _is_admin_account(existing),
 		"can_host_below_top_50_bot_matches": _can_host_below_top_50_bot_matches(existing),
@@ -1256,6 +1268,7 @@ func _handle_reconnect_request(peer_id: int, payload: Dictionary) -> void:
 		"ranked_season": 2 if _ranked_season_cutover_unix > 0.0 else 1,
 		"supports_ladder_pages": true,
 		"supports_ladder_filter": true,
+		"supports_offline_bot_matches": true,
 		"can_see_players_online": OS.is_debug_build() or Engine.is_editor_hint() or bool(session.get("is_admin", false)),
 		"can_host_top_50_bot_matches": _is_admin_account(session),
 		"can_host_below_top_50_bot_matches": _can_host_below_top_50_bot_matches(session),
@@ -1484,6 +1497,10 @@ func _handle_request_profile_summary(peer_id: int) -> void:
 				if portrait.is_empty() and league == RankedProgressionScript.DIVINE:
 					portrait = {"card": _get_most_played_ranked_god(account_id)}
 				progress["portrait"] = portrait
+		# The replayed ladder state behind those summaries, so the client can
+		# preview a local bot match result it has not delivered yet.
+		summary["ranked_state"] = match_history_store.get_ranked_progress_state(account_id, 1)
+		summary["ranked_bo3_state"] = match_history_store.get_ranked_progress_state(account_id, 3)
 	_send_to_peer(peer_id, LobbyProtocolScript.PROFILE_SUMMARY, summary)
 
 func _handle_ack_ranked_season(peer_id: int) -> void:
@@ -5379,47 +5396,91 @@ func _handle_local_bot_match_result(peer_id: int, payload: Dictionary) -> void:
 		_send_error_to_peer(peer_id, "This match result was already reported.")
 		return
 
-	var bot_session_id := str(entry.get("bot_session_id", ""))
-	var winner_session_id := str(payload.get("winner_session_id", "")).strip_edges()
-	var winner_index := -1
-	var loser_index := -1
-	if not winner_session_id.is_empty():
-		var session_ids: Array[String] = [human_session_id, bot_session_id]
-		var found_winner := session_ids.find(winner_session_id)
-		if found_winner < 0:
-			_send_error_to_peer(peer_id, "Invalid match winner session.")
-			return
-		winner_index = found_winner
-		loser_index = 1 - found_winner
+	var winner_index := _local_bot_match_winner_index(payload, [human_session_id, str(entry.get("bot_session_id", ""))])
+	if winner_index == -2:
+		_send_error_to_peer(peer_id, "Invalid match winner session.")
+		return
 	entry["reported"] = true
-
-	var match_session = MatchSessionScript.new(
+	var outcome := _commit_local_bot_match_result(
+		session,
 		match_id,
+		entry,
+		_build_local_bot_match_session(entry),
+		winner_index,
+		_local_bot_match_loser_index(winner_index),
+		str(payload.get("winner_god_name", "")).strip_edges(),
+		str(payload.get("loser_god_name", "")).strip_edges()
+	)
+	if not bool(outcome.get("success", false)):
+		entry["reported"] = false
+		_send_error_to_peer(peer_id, str(outcome.get("message", "Could not record the match result.")))
+		return
+	_send_to_session(human_session_id, LobbyProtocolScript.LOCAL_BOT_MATCH_CONFIRMED, {
+		"match_id": match_id,
+		"success": true,
+		"ranked_result": outcome.get("ranked_result", {}),
+	})
+	_trace("recorded local bot match result for %s (winner_index=%d)" % [match_id, winner_index])
+
+## Winner seat of a local bot match report: -1 for a draw and -2 when the
+## reported winner is not one of the match's two seats.
+func _local_bot_match_winner_index(payload: Dictionary, session_ids: Array) -> int:
+	var winner_session_id := str(payload.get("winner_session_id", "")).strip_edges()
+	if winner_session_id.is_empty():
+		return -1
+	var found_winner := session_ids.find(winner_session_id)
+	return found_winner if found_winner >= 0 else -2
+
+
+func _local_bot_match_loser_index(winner_index: int) -> int:
+	return 1 - winner_index if winner_index >= 0 else -1
+
+## The finished MatchSession for a local bot match, built from what the lobby
+## knows about it: the assignment it made, or what it rebuilt for a result
+## that arrived after the assignment was gone.
+func _build_local_bot_match_session(entry: Dictionary) -> MatchSession:
+	var match_session = MatchSessionScript.new(
+		str(entry.get("match_id", "")),
 		str(entry.get("room_id", "")),
 		"127.0.0.1",
 		0,
-		[human_session_id, bot_session_id] as Array[String],
-		(entry.get("decks_by_session", {}) as Dictionary).duplicate(true),
-		(entry.get("identity_by_session", {}) as Dictionary).duplicate(true)
+		[str(entry.get("human_session_id", "")), str(entry.get("bot_session_id", ""))] as Array[String],
+		_duplicate_dictionary(entry.get("decks_by_session", {})),
+		_duplicate_dictionary(entry.get("identity_by_session", {}))
 	)
 	match_session.is_ranked = bool(entry.get("is_ranked", false))
 	match_session.configure_series_format(int(entry.get("best_of", 1)))
 	match_session.mark_finished()
+	return match_session
+
+## Shared tail of every local bot match result, whether it arrived on time or
+## through SUBMIT_OFFLINE_BOT_RESULTS: record it through the normal history
+## pipeline, release the lobby's assignment, and compute the challenger's
+## ranked result for the confirmation. `entry` is empty when the lobby no
+## longer holds the assignment (it restarted, or the assignment expired).
+func _commit_local_bot_match_result(
+	session: Dictionary,
+	match_id: String,
+	entry: Dictionary,
+	match_session,
+	winner_index: int,
+	loser_index: int,
+	winner_god_name: String,
+	loser_god_name: String
+) -> Dictionary:
 	_ensure_match_history_store()
 	var record_result: Dictionary = match_history_store.record_completed_match(
 		match_session,
 		winner_index,
 		loser_index,
-		str(payload.get("winner_god_name", "")).strip_edges(),
-		str(payload.get("loser_god_name", "")).strip_edges()
+		winner_god_name,
+		loser_god_name
 	)
 	if not bool(record_result.get("success", false)):
-		entry["reported"] = false
 		var record_message := str(record_result.get("message", "")).strip_edges()
 		if record_message.is_empty():
 			record_message = "Could not record the match result."
-		_send_error_to_peer(peer_id, record_message)
-		return
+		return {"success": false, "message": record_message, "ranked_result": {}}
 	_invalidate_ladder_cache()
 	# If a human Iron/Bronze challenger lost, serve them a quarantined bad bot on
 	# their next ranked match, exactly once per loss. Skip while the history is
@@ -5432,28 +5493,421 @@ func _handle_local_bot_match_result(peer_id: int, payload: Dictionary) -> void:
 			var loser_rank_name := str(loser_progress.get("rank_name", ""))
 			if loser_rank_name.begins_with("Iron") or loser_rank_name.begins_with("Bronze"):
 				match_history_store.set_serve_quarantined_next(loser_account_id, true)
-	# The host reports through the lobby independently of its ENet result broadcast.
-	_cleanup_local_bot_spectate_state(match_id, entry, LOCAL_BOT_MATCH_RESULT_RELAY_GRACE_SECONDS)
-	_local_bot_matches_by_id.erase(match_id)
-	var room_id := str(entry.get("room_id", ""))
-	if not room_id.is_empty() and rooms_by_id.has(room_id):
-		_close_room(room_id)
-	call_deferred("_ensure_server_bot_seeks")
-	_broadcast_room_lists()
-	# The result screen wants a single player's ranked result dict, so send the
-	# challenger's entry (player index 0) rather than a per-session map. While
-	# the history warms, omit it instead of blocking the lobby on the loader.
+	if not entry.is_empty():
+		# The host reports through the lobby independently of its ENet result broadcast.
+		_cleanup_local_bot_spectate_state(match_id, entry, LOCAL_BOT_MATCH_RESULT_RELAY_GRACE_SECONDS)
+		_local_bot_matches_by_id.erase(match_id)
+		var room_id := str(entry.get("room_id", ""))
+		if not room_id.is_empty() and rooms_by_id.has(room_id):
+			_close_room(room_id)
+		call_deferred("_ensure_server_bot_seeks")
+		_broadcast_room_lists()
+	# The result screen wants a single player's ranked result dict. While the
+	# history warms, omit it instead of blocking the lobby on the loader.
 	var ranked_result := {}
-	if not _is_history_warming() and record_result.get("entry", {}) is Dictionary and not (record_result["entry"] as Dictionary).is_empty():
-		var by_index: Dictionary = match_history_store.get_ranked_match_results(record_result["entry"])
-		if by_index.get(0, {}) is Dictionary:
-			ranked_result = by_index[0]
-	_send_to_session(human_session_id, LobbyProtocolScript.LOCAL_BOT_MATCH_CONFIRMED, {
+	var recorded_entry: Dictionary = record_result.get("entry", {}) if record_result.get("entry", {}) is Dictionary else {}
+	if not _is_history_warming() and not recorded_entry.is_empty():
+		ranked_result = _get_ranked_result_for_account(recorded_entry, str(session.get("account_id", "")).strip_edges())
+	return {"success": true, "message": "", "ranked_result": ranked_result, "entry": recorded_entry}
+
+## The one player's ranked result the result screen expects. Resolved by
+## account rather than by seat, because a result recorded without the lobby's
+## assignment has no session ids to match; falls back to seat 0, which local
+## bot matches reserve for the challenger.
+func _get_ranked_result_for_account(entry: Dictionary, account_id: String) -> Dictionary:
+	var by_index: Dictionary = match_history_store.get_ranked_match_results(entry)
+	if by_index.is_empty():
+		return {}
+	var player_index := 0
+	if not account_id.is_empty():
+		for raw_player_entry in entry.get("players", []):
+			if raw_player_entry is Dictionary and str((raw_player_entry as Dictionary).get("account_id", "")) == account_id:
+				player_index = int((raw_player_entry as Dictionary).get("player_index", 0))
+				break
+	var result = by_index.get(player_index, {})
+	return (result as Dictionary).duplicate(true) if result is Dictionary else {}
+
+## A snapshot of the ranked bot ladder around one player's rank, in the deck
+## shape LOCAL_BOT_MATCH_ASSIGNED delivers, so a client whose lobby connection
+## drops keeps offering rated bot seeks. Reads the pool as it stands and the
+## player's cached progress; it never triggers a history replay.
+func _handle_request_offline_bot_pack(peer_id: int) -> void:
+	var session: Dictionary = _get_session_for_peer(peer_id)
+	if session.is_empty():
+		_send_error_to_peer(peer_id, "Join the lobby before requesting a bot pack.")
+		return
+	var account_id := str(session.get("account_id", "")).strip_edges()
+	if account_id.is_empty():
+		_send_error_to_peer(peer_id, "Sign in to an account to keep rated bots available.")
+		return
+	_send_to_peer(peer_id, LobbyProtocolScript.OFFLINE_BOT_PACK, _build_offline_bot_pack(session))
+
+
+func _build_offline_bot_pack(session: Dictionary) -> Dictionary:
+	_ensure_match_history_store()
+	_ensure_server_bot_deck_factory()
+	_ensure_deck_validator()
+	var account_id := str(session.get("account_id", "")).strip_edges()
+	var ranked_state: Dictionary = match_history_store.get_ranked_progress_state(account_id, 1)
+	var ranked_bo3_state: Dictionary = match_history_store.get_ranked_progress_state(account_id, 3)
+	if ranked_state.is_empty() or ranked_bo3_state.is_empty():
+		# An account with no rated history yet still needs a starting state for
+		# the client's previews.
+		var season := RankedProgressionScript.season_for_time(Time.get_unix_time_from_system())
+		if ranked_state.is_empty():
+			RankedProgressionScript.advance_to_season(ranked_state, season)
+		if ranked_bo3_state.is_empty():
+			RankedProgressionScript.advance_to_season(ranked_bo3_state, season)
+	var target_league := int(RankedProgressionScript.summarize_bot_stars(int(ranked_state.get("points", 0)))["league"])
+	var first_league := maxi(0, target_league - LobbyProtocolScript.OFFLINE_BOT_PACK_LEAGUE_SPAN)
+	var last_league := mini(RankedProgressionScript.DIVINE, target_league + LobbyProtocolScript.OFFLINE_BOT_PACK_LEAGUE_SPAN)
+	var bots: Array = []
+	for best_of in [1, 3]:
+		var bot_pool := _bot_pool(best_of)
+		var by_league: Dictionary = {}
+		for candidate in bot_pool.get_matchmaking_candidates():
+			var league := int(RankedProgressionScript.summarize_bot_stars(int(candidate.get("stars", 0)))["league"])
+			if league < first_league or league > last_league:
+				continue
+			var bucket: Array = by_league.get_or_add(league, [])
+			bucket.append(candidate)
+		for league in range(first_league, last_league + 1):
+			var bucket: Array = by_league.get(league, [])
+			var picks := mini(OFFLINE_BOT_PACK_BOTS_PER_LEAGUE, bucket.size())
+			for _pick in range(picks):
+				var candidate: Dictionary = bucket[_bot_deck_rng.randi_range(0, bucket.size() - 1)]
+				bucket.erase(candidate)
+				var bot := _build_offline_pack_bot(bot_pool.get_deck_details(str(candidate.get("list_id", ""))), best_of)
+				if not bot.is_empty():
+					bots.append(bot)
+	return {
+		"issued_unix": int(Time.get_unix_time_from_system()),
+		"account_id": account_id,
+		"username": str(session.get("username", "")),
+		"profile_id": str(session.get("profile_id", "")),
+		"player_name": str(session.get("player_name", "Guest")),
+		"rank_badge": _get_match_rank_badge(account_id, 1, -1),
+		"target_league": target_league,
+		"ranked_state": ranked_state,
+		"ranked_bo3_state": ranked_bo3_state,
+		"bots": bots,
+	}
+
+## One pack bot in the exact deck-submission shape a lobby-assigned local bot
+## match receives, so the client launches both kinds of match the same way.
+## Returns {} when the list no longer yields a legal deck.
+func _build_offline_pack_bot(deck_details: Dictionary, best_of: int) -> Dictionary:
+	var submission := _validate_server_bot_deck(deck_details)
+	if submission.is_empty():
+		return {}
+	var list_id := str(submission.get("bot_list_id", submission.get("list_id", "")))
+	var deck_name := str(submission.get("deck_name", ""))
+	var bot_name := str(submission.get("bot_name", "")).strip_edges()
+	if bot_name.is_empty():
+		bot_name = deck_name
+	var cards: Dictionary = _duplicate_dictionary(submission.get("cards", {}))
+	var special_setup: Dictionary = _duplicate_dictionary(submission.get("special_setup", {}))
+	var reinforcements: Dictionary = _duplicate_dictionary(submission.get("reinforcements", {}))
+	return {
+		"deck_name": deck_name,
+		"deck_id": list_id,
+		"cards": cards,
+		"reinforcements": reinforcements,
+		"special_setup": special_setup,
+		"deck_hash": LobbyRoomScript.compute_deck_hash(deck_name, cards, special_setup, reinforcements),
+		"validation": _duplicate_dictionary(submission.get("validation", {})),
+		"is_purpose_deck": false,
+		"bot_list_id": list_id,
+		"bot_god_name": str(submission.get("bot_god_name", "")),
+		"bot_stars": int(submission.get("stars", 0)),
+		"bot_win_streak": int(submission.get("win_streak", 0)),
+		"bot_name": bot_name,
+		"owner_name": str(submission.get("owner_name", "")).strip_edges(),
+		"is_community_bot": bool(submission.get("is_community_bot", false)),
+		"god_name": str(submission.get("god_name", "")),
+		"stars": int(submission.get("stars", 0)),
+		"best_of": 3 if int(best_of) == 3 else 1,
+	}
+
+# Deferred results the lobby has never seen are limited per account per day.
+# In-memory on purpose: a lobby restart forgiving a few results is fine, and
+# this path must not add another history-backed store.
+var _offline_bot_result_counts_by_account: Dictionary = {}
+
+func _handle_offline_bot_match_results(peer_id: int, payload: Dictionary) -> void:
+	var session: Dictionary = _get_session_for_peer(peer_id)
+	if session.is_empty():
+		_send_error_to_peer(peer_id, "Sign in before reporting match results.")
+		return
+	var account_id := str(session.get("account_id", "")).strip_edges()
+	if account_id.is_empty():
+		_send_error_to_peer(peer_id, "Rated results can only be submitted from an account.")
+		return
+	_ensure_match_history_store()
+	# Record the whole batch before reading anything back, so the results
+	# directory is rescanned once for the batch instead of once per entry.
+	var outcomes: Array = []
+	for raw_result in payload.get("results", []):
+		outcomes.append(_record_deferred_bot_match_result(session, raw_result))
+	var recorded := 0
+	var confirmed: Array = []
+	for outcome_variant in outcomes:
+		var outcome: Dictionary = outcome_variant
+		if bool(outcome.get("success", false)):
+			recorded += 1
+			outcome["ranked_result"] = _get_ranked_result_for_account(_duplicate_dictionary(outcome.get("entry", {})), account_id)
+		outcome.erase("entry")
+		confirmed.append(outcome)
+	_send_to_peer(peer_id, LobbyProtocolScript.OFFLINE_BOT_RESULTS_CONFIRMED, {"results": confirmed})
+	_trace("deferred local bot match results: %d recorded, %d rejected" % [recorded, confirmed.size() - recorded])
+
+## Resolve one deferred result, in order of decreasing trust. An assignment
+## this lobby still holds is a normal report that arrived late. A match
+## already in history means the report landed and only the confirmation was
+## lost, so it is answered rather than recorded twice. Anything else is
+## recorded from what the client kept, within the offline limits.
+func _record_deferred_bot_match_result(session: Dictionary, raw_result: Variant) -> Dictionary:
+	var outcome := {"match_id": "", "success": false, "message": "", "retry": false, "entry": {}}
+	if not raw_result is Dictionary:
+		outcome["message"] = "Invalid match result."
+		return outcome
+	var result: Dictionary = raw_result
+	var match_id := str(result.get("match_id", "")).strip_edges()
+	var account_id := str(session.get("account_id", "")).strip_edges()
+	var winner_god_name := str(result.get("winner_god_name", "")).strip_edges()
+	var loser_god_name := str(result.get("loser_god_name", "")).strip_edges()
+	outcome["match_id"] = match_id
+	if match_id.is_empty():
+		outcome["message"] = "Invalid match id."
+		return outcome
+	var entry_variant = _local_bot_matches_by_id.get(match_id, null)
+	if entry_variant is Dictionary:
+		var entry: Dictionary = entry_variant
+		if not _session_owns_local_bot_match(session, entry):
+			outcome["message"] = "Only the challenger may report this match result."
+			return outcome
+		if bool(entry.get("reported", false)):
+			outcome["message"] = "This match result was already reported."
+			return outcome
+		var winner_index := _local_bot_match_winner_index(result, [str(entry.get("human_session_id", "")), str(entry.get("bot_session_id", ""))])
+		if winner_index == -2:
+			outcome["message"] = "Invalid match winner session."
+			return outcome
+		entry["reported"] = true
+		var committed := _commit_local_bot_match_result(
+			session,
+			match_id,
+			entry,
+			_build_local_bot_match_session(entry),
+			winner_index,
+			_local_bot_match_loser_index(winner_index),
+			winner_god_name,
+			loser_god_name
+		)
+		if not bool(committed.get("success", false)):
+			entry["reported"] = false
+		outcome["success"] = bool(committed.get("success", false))
+		outcome["message"] = str(committed.get("message", ""))
+		outcome["entry"] = _duplicate_dictionary(committed.get("entry", {}))
+		return outcome
+	var existing: Dictionary = match_history_store.get_match_entry(match_id)
+	if not existing.is_empty():
+		if not _match_entry_belongs_to_account(existing, account_id):
+			outcome["message"] = "That match belongs to a different account."
+			return outcome
+		outcome["success"] = true
+		outcome["entry"] = existing
+		return outcome
+	return _record_unassigned_bot_match_result(session, result, winner_god_name, loser_god_name)
+
+## The report may come back on a fresh session after a reconnect, so the
+## challenger is matched by account as well as by the original session.
+func _session_owns_local_bot_match(session: Dictionary, entry: Dictionary) -> bool:
+	var entry_human_session_id := str(entry.get("human_session_id", ""))
+	if entry_human_session_id == str(session.get("session_id", "")):
+		return true
+	var account_id := str(session.get("account_id", "")).strip_edges()
+	if account_id.is_empty():
+		return false
+	var identities: Dictionary = entry.get("identity_by_session", {}) if entry.get("identity_by_session", {}) is Dictionary else {}
+	var human_identity: Dictionary = identities.get(entry_human_session_id, {}) if identities.get(entry_human_session_id, {}) is Dictionary else {}
+	return str(human_identity.get("account_id", "")) == account_id
+
+
+func _match_entry_belongs_to_account(entry: Dictionary, account_id: String) -> bool:
+	if account_id.is_empty():
+		return false
+	for raw_player_entry in entry.get("players", []):
+		if raw_player_entry is Dictionary and str((raw_player_entry as Dictionary).get("account_id", "")) == account_id:
+			return true
+	return false
+
+## Record a result the lobby has no assignment for: it restarted (every
+## managed update drops the in-memory assignments), the assignment expired,
+## or the match came from the client's bot pack. Everything recorded is
+## rebuilt here from the signed-in session and the lobby's own stores; the
+## client supplies only the outcome, its deck, and which bot it faced.
+func _record_unassigned_bot_match_result(
+	session: Dictionary,
+	result: Dictionary,
+	winner_god_name: String,
+	loser_god_name: String
+) -> Dictionary:
+	var match_id := str(result.get("match_id", "")).strip_edges()
+	var account_id := str(session.get("account_id", "")).strip_edges()
+	var outcome := {"match_id": match_id, "success": false, "message": "", "retry": false, "entry": {}}
+	var now_unix := int(Time.get_unix_time_from_system())
+	var played_unix := int(result.get("played_unix", 0))
+	if played_unix <= now_unix - LobbyProtocolScript.OFFLINE_BOT_RESULT_MAX_AGE_SECONDS \
+			or played_unix > now_unix + LobbyProtocolScript.OFFLINE_BOT_RESULT_MAX_CLOCK_SKEW_SECONDS:
+		outcome["message"] = "That match is too old to record."
+		return outcome
+	var human_result := str(result.get("human_result", "")).strip_edges().to_lower()
+	if not human_result in LobbyProtocolScript.OFFLINE_BOT_HUMAN_RESULTS:
+		outcome["message"] = "Invalid match outcome."
+		return outcome
+	var best_of := 3 if int(result.get("best_of", 1)) == 3 else 1
+	var human_deck := _build_deferred_human_deck(account_id, result.get("human_deck", {}))
+	if human_deck.is_empty():
+		outcome["message"] = "The deck from that match is not a legal deck."
+		return outcome
+	if not _try_consume_offline_bot_result_budget(account_id, now_unix):
+		outcome["message"] = "The rest of your saved matches will be submitted tomorrow."
+		outcome["retry"] = true
+		return outcome
+	var bot_list_id := str(result.get("bot_list_id", "")).strip_edges()
+	var bot_name := str(result.get("bot_name", "")).strip_edges()
+	var bot_stars := int(result.get("bot_stars", 0))
+	var human_session_id := "%shuman_%s" % [LobbyProtocolScript.OFFLINE_BOT_MATCH_ID_PREFIX, account_id]
+	var bot_session_id := "%s%sbot_%s" % [
+		BOT_SESSION_PREFIX, LobbyProtocolScript.OFFLINE_BOT_MATCH_ID_PREFIX,
+		bot_list_id if not bot_list_id.is_empty() else "unknown",
+	]
+	# Only a bot still on the ladder gets its record updated. A result against
+	# a list the pool has retired since must not bring it back.
+	var bot_deck := {"deck_name": bot_name, "deck_id": bot_list_id, "cards": {}, "bot_stars": bot_stars}
+	if not bot_list_id.is_empty():
+		var bot := _build_offline_pack_bot(_bot_pool(best_of).get_deck_details(bot_list_id), best_of)
+		if not bot.is_empty():
+			bot_deck = bot
+			bot_name = str(bot.get("bot_name", bot_name))
+	if bot_name.is_empty():
+		bot_name = "Bot"
+	var winner_index := -1
+	var loser_index := -1
+	if human_result == "win":
+		winner_index = 0
+		loser_index = 1
+	elif human_result == "loss":
+		winner_index = 1
+		loser_index = 0
+	var entry := {
 		"match_id": match_id,
-		"success": true,
-		"ranked_result": ranked_result,
-	})
-	_trace("recorded local bot match result for %s (winner_index=%d)" % [match_id, winner_index])
+		"room_id": "",
+		"human_session_id": human_session_id,
+		"bot_session_id": bot_session_id,
+		"decks_by_session": {human_session_id: human_deck, bot_session_id: bot_deck},
+		"identity_by_session": {
+			human_session_id: {
+				"profile_id": str(session.get("profile_id", "")),
+				"account_id": account_id,
+				"username": str(session.get("username", "")),
+				"player_name": str(session.get("player_name", "Guest")),
+				"is_bot": false,
+				"bot_type": "",
+				"rank_badge": _get_match_rank_badge(account_id, best_of, -1),
+			},
+			bot_session_id: {
+				"profile_id": "",
+				"account_id": "",
+				"username": bot_name,
+				"player_name": bot_name,
+				"is_bot": true,
+				"bot_type": SERVER_BOT_TYPE_FUZZ,
+				"rank_badge": {"rank_name": str(RankedProgressionScript.summarize_bot_stars(bot_stars)["name"])},
+			},
+		},
+		"is_ranked": bool(result.get("is_ranked", true)),
+		"best_of": best_of,
+	}
+	var committed := _commit_local_bot_match_result(
+		session,
+		match_id,
+		{},
+		_build_local_bot_match_session(entry),
+		winner_index,
+		loser_index,
+		winner_god_name,
+		loser_god_name
+	)
+	if not bool(committed.get("success", false)):
+		_restore_offline_bot_result_budget(account_id)
+	outcome["success"] = bool(committed.get("success", false))
+	outcome["message"] = str(committed.get("message", ""))
+	outcome["entry"] = _duplicate_dictionary(committed.get("entry", {}))
+	return outcome
+
+## The challenger's deck for a result the lobby has no assignment for, in the
+## shape a room submission stores. A deck saved on the account is taken from
+## the server's copy, exactly as a live seek would; anything else is the
+## deck the client kept, validated here. Returns {} for an illegal deck, whose
+## results are never recorded.
+func _build_deferred_human_deck(account_id: String, raw_deck: Variant) -> Dictionary:
+	if not raw_deck is Dictionary:
+		return {}
+	var deck: Dictionary = raw_deck
+	var deck_id := str(deck.get("deck_id", "")).strip_edges()
+	if not account_id.is_empty() and not deck_id.is_empty():
+		var resolved := _resolve_account_deck_submission(account_id, deck_id, false)
+		if bool(resolved.get("found", false)):
+			if not bool(resolved.get("valid", false)):
+				return {}
+			var saved_deck: Dictionary = resolved.get("deck", {}) if resolved.get("deck", {}) is Dictionary else {}
+			return saved_deck.duplicate(true) if not saved_deck.is_empty() else {}
+	var cards = deck.get("cards", {})
+	if not cards is Dictionary or (cards as Dictionary).is_empty():
+		return {}
+	_ensure_deck_validator()
+	if deck_validator == null:
+		return {}
+	var special_setup: Dictionary = _duplicate_dictionary(deck.get("special_setup", {}))
+	var reinforcements: Dictionary = _duplicate_dictionary(deck.get("reinforcements", {}))
+	var validation: Dictionary = deck_validator.validate_deck((cards as Dictionary).duplicate(true), special_setup, reinforcements)
+	if not bool(validation.get("is_valid", false)):
+		return {}
+	var validation_cards := _duplicate_dictionary(validation.get("cards", {}))
+	if validation_cards.is_empty():
+		return {}
+	var deck_name := str(deck.get("deck_name", "")).strip_edges()
+	return {
+		"deck_name": deck_name,
+		"deck_id": deck_id,
+		"cards": validation_cards,
+		"special_setup": _duplicate_dictionary(validation.get("special_setup", special_setup)),
+		"reinforcements": _duplicate_dictionary(validation.get("reinforcements", reinforcements)),
+		"validation": validation.duplicate(true),
+		"is_purpose_deck": false,
+		"deck_hash": LobbyRoomScript.compute_deck_hash(deck_name, validation_cards, special_setup, reinforcements),
+	}
+
+func _try_consume_offline_bot_result_budget(account_id: String, now_unix: int) -> bool:
+	@warning_ignore("integer_division")
+	var day := now_unix / 86400
+	var counts_variant = _offline_bot_result_counts_by_account.get(account_id, {})
+	var counts: Dictionary = counts_variant if counts_variant is Dictionary else {"day": day, "count": 0}
+	if int(counts.get("day", -1)) != day:
+		counts = {"day": day, "count": 0}
+	_offline_bot_result_counts_by_account[account_id] = counts
+	if int(counts.get("count", 0)) >= LobbyProtocolScript.OFFLINE_BOT_RESULTS_PER_DAY:
+		return false
+	counts["count"] = int(counts.get("count", 0)) + 1
+	return true
+
+
+func _restore_offline_bot_result_budget(account_id: String) -> void:
+	var counts_variant = _offline_bot_result_counts_by_account.get(account_id, {})
+	if counts_variant is Dictionary:
+		(counts_variant as Dictionary)["count"] = maxi(0, int((counts_variant as Dictionary).get("count", 0)) - 1)
 
 ## A room waiting on its challenger's client must not hold the bot list and
 ## seek slots forever if the client quit or crashed without reporting.
