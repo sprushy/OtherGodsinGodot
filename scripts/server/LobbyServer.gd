@@ -60,6 +60,11 @@ const LOCAL_BOT_MATCH_RESULT_RELAY_GRACE_SECONDS := 5.0
 # lobby notifies every connected player, and live lobby state (sessions and
 # rooms) is snapshotted so the replacement lobby can restore it seamlessly.
 const MAINTENANCE_POLL_INTERVAL_SECONDS := 1.0
+## A maintenance notice that stays active this long while the lobby is
+## listening may mean the updater failed to write its ended tombstone;
+## the lobby stays paused (no seeks, no self-play) until it clears, so make
+## that state loud instead of silent.
+const MAINTENANCE_STUCK_WARN_MSEC := 10 * 60 * 1000
 const LIVE_STATE_FILE_NAME := "lobby_live_state.json"
 const LIVE_STATE_MAX_AGE_SECONDS := 30 * 60
 ## A tournament bot-vs-bot job is held briefly before it is offered to a local
@@ -157,6 +162,8 @@ var _spectator_acks_by_key: Dictionary = {}
 var _issue_report_last_submit_by_peer: Dictionary = {}
 var _bot_proposal_last_submit_by_account: Dictionary = {}
 var _maintenance_active := false
+var _maintenance_stuck_warned := false
+var _maintenance_active_since_msec: int = 0
 var _maintenance_notice_state: Dictionary = {}
 var _maintenance_poll_elapsed := 0.0
 
@@ -343,6 +350,14 @@ func _process(delta: float) -> void:
 	if _maintenance_poll_elapsed >= MAINTENANCE_POLL_INTERVAL_SECONDS:
 		_maintenance_poll_elapsed = 0.0
 		_poll_maintenance_state()
+	if match_history_store != null and match_history_store.is_dedicated_results_loaded() \
+			and not _dedicated_results_load_was_loaded:
+		# Checked every frame and before the maintenance gate: the load can
+		# finish during a maintenance window, and its completion still has to
+		# warm the ladder/pool state and replay deferred requests.
+		_dedicated_results_load_was_loaded = true
+		_invalidate_ladder_cache()
+		call_deferred("_on_history_load_complete")
 	_seek_timeout_check_elapsed += delta
 	if _seek_timeout_check_elapsed < SEEK_TIMEOUT_CHECK_INTERVAL_SECONDS:
 		return
@@ -357,10 +372,6 @@ func _process(delta: float) -> void:
 	_expire_disconnected_room_members()
 	_expire_abandoned_player_host_matches()
 	_expire_stale_local_bot_matches()
-	if match_history_store != null and match_history_store.is_dedicated_results_loaded() \
-			and not _dedicated_results_load_was_loaded:
-		_dedicated_results_load_was_loaded = true
-		_invalidate_ladder_cache()
 	_ensure_server_bot_seeks()
 	_maintain_bot_self_play()
 
@@ -417,7 +428,9 @@ func start_server(p_advertised_host: String = "127.0.0.1", port: int = LobbyProt
 	_recover_from_maintenance_restart()
 	_trace("listening on %s:%d" % [advertised_host, lobby_port])
 	status_changed.emit("Lobby server listening on %s:%d" % [advertised_host, lobby_port])
-	# Bot seeks are rebuilt by _process once the async history load finishes.
+	# Unranked bot seeks appear from the first seek tick; ranked seeks and bot
+	# self-play wait for the pools to sync from loaded results (see
+	# _ensure_server_bot_seeks and _maintain_bot_self_play).
 	return OK
 
 ## UDP bounce endpoint for NAT hole punching. Failure never blocks the lobby:
@@ -494,8 +507,11 @@ func stop_server() -> void:
 	_bot_history_broadcast_last_msec = 0
 	_next_bot_self_play_msec = 0
 	_maintenance_active = false
+	_maintenance_active_since_msec = 0
+	_maintenance_stuck_warned = false
 	_maintenance_notice_state = {}
 	_maintenance_poll_elapsed = 0.0
+	_warming_requests_by_peer.clear()
 	sessions_by_id.clear()
 	session_id_by_peer.clear()
 	rooms_by_id.clear()
@@ -567,6 +583,24 @@ func discard_stale_match_session(match_id: String) -> void:
 		return
 	match_supervisor.discard_stale_match(match_id)
 
+# Cold start: history-dependent requests that arrive while the dedicated
+# results load is still running are queued (latest per peer and message type)
+# and replayed when the load lands, so the first client after an update can
+# never freeze the lobby's main thread on the loader. Clients see the same
+# wait they see today for these pages, but the lobby keeps serving everyone.
+const _HISTORY_WARMING_REQUEST_TYPES: Dictionary = {
+	LobbyProtocolScript.REQUEST_BOT_MATCH_HISTORY: true,
+	LobbyProtocolScript.REQUEST_PROFILE_SUMMARY: true,
+	LobbyProtocolScript.REQUEST_BOT_LADDER: true,
+	LobbyProtocolScript.REQUEST_BOT_DECK: true,
+	LobbyProtocolScript.REQUEST_BOT_RECORD: true,
+	LobbyProtocolScript.REQUEST_RANKED_GOD_RECORDS: true,
+	LobbyProtocolScript.SET_RANK_BADGE: true,
+	LobbyProtocolScript.REQUEST_BOT_WORK: true,
+	LobbyProtocolScript.SUBMIT_BOT_WORK_RESULT: true,
+}
+var _warming_requests_by_peer: Dictionary = {}
+
 func _handle_request(peer_id: int, message: Dictionary) -> void:
 	var validation_error: String = LobbyProtocolScript.validate_request(message)
 	if not validation_error.is_empty():
@@ -577,6 +611,10 @@ func _handle_request(peer_id: int, message: Dictionary) -> void:
 
 	var message_type: String = LobbyProtocolScript.get_type(message)
 	var payload: Dictionary = LobbyProtocolScript.get_payload(message)
+
+	if _HISTORY_WARMING_REQUEST_TYPES.has(message_type) and _is_history_warming():
+		_queue_history_warming_request(peer_id, message)
+		return
 
 	match message_type:
 		LobbyProtocolScript.REQUEST_PASSWORD_RESET:
@@ -3400,7 +3438,7 @@ func _create_room_for_session(session_id: String, is_ranked: bool = true, best_o
 	return room
 
 func _ensure_server_bot_seeks() -> void:
-	if not is_listening or not server_bots_enabled or not use_dedicated_match_processes:
+	if not is_listening or _maintenance_active or not server_bots_enabled or not use_dedicated_match_processes:
 		return
 	var open_formats := {}
 	for room_variant in rooms_by_id.values():
@@ -3410,6 +3448,12 @@ func _ensure_server_bot_seeks() -> void:
 	for ranked in [true, false]:
 		for best_of in [1, 3]:
 			var format_key := "%s|%d" % [ranked, best_of]
+			if ranked and not _pools_synced_from_results:
+				# Ranked seeks pair players against current pool standings.
+				# Until the results load lands, the pools still hold their
+				# season-opening state, so hold ranked seeks instead of seating
+				# opponents at stale star levels.
+				continue
 			if not open_formats.has(format_key):
 				_create_server_bot_seek(ranked, best_of)
 
@@ -3485,6 +3529,8 @@ func _create_server_bot_session() -> String:
 	return session_id
 
 func _match_server_bot_to_player(room: LobbyRoom) -> bool:
+	if room.is_ranked and _is_history_warming():
+		return false
 	var opponent_id := room.members[1]
 	var account_id := str(sessions_by_id.get(opponent_id, {}).get("account_id", ""))
 	if not account_id.is_empty():
@@ -3504,6 +3550,11 @@ func _match_server_bot_to_player(room: LobbyRoom) -> bool:
 	return true
 
 func _find_rank_matched_bot_deck(best_of: int, account_id: String, is_ranked: bool = true) -> Dictionary:
+	if _is_history_warming():
+		# Progress comes from the loaded result stream; answering from a
+		# half-loaded store would pair the player far off their rank, and
+		# waiting here would freeze the lobby on the loader thread.
+		return {}
 	_ensure_match_history_store()
 	_refresh_ranked_bot_deck_pool()
 	var progress: Dictionary = match_history_store.get_current_ranked_progress(account_id, best_of)
@@ -4141,6 +4192,11 @@ func _maintain_bot_self_play() -> void:
 	var capacity_blocker: String = match_supervisor.get_background_worker_capacity_blocker()
 	if not capacity_blocker.is_empty():
 		_log_bot_self_play_block(capacity_blocker)
+		return
+	if not _pools_synced_from_results:
+		# Self-play pairs come from the pools; until they sync from loaded
+		# results they hold season-opening standings, and the loader thread
+		# needs the idle CPU more than unrepresentative warm-up matches do.
 		return
 	# Alternate background self-play between the two bot ladders so both stay populated.
 	var next_best_of := 3 if _bot_self_play_format_index % 2 == 1 else 1
@@ -4936,7 +4992,10 @@ func _assign_match(room: LobbyRoom) -> void:
 		return
 	if not room.is_bot_self_play and _is_server_bot_session(room.host_session_id):
 		if not _match_server_bot_to_player(room):
-			_close_room(room.room_id, "Could not prepare a bot deck. Join a new bot challenge.")
+			var close_reason := "Could not prepare a bot deck. Join a new bot challenge."
+			if room.is_ranked and _is_history_warming():
+				close_reason = "Ranked bot matchmaking is warming up after a server update. Try again in a moment."
+			_close_room(room.room_id, close_reason)
 			_broadcast_room_lists()
 			return
 
@@ -5363,8 +5422,10 @@ func _handle_local_bot_match_result(peer_id: int, payload: Dictionary) -> void:
 		return
 	_invalidate_ladder_cache()
 	# If a human Iron/Bronze challenger lost, serve them a quarantined bad bot on
-	# their next ranked match, exactly once per loss.
-	if match_session.is_ranked and winner_index == 1:
+	# their next ranked match, exactly once per loss. Skip while the history is
+	# still warming: the decision is persisted, so it must not come from a
+	# half-loaded store, and waiting here would freeze the lobby on the loader.
+	if match_session.is_ranked and winner_index == 1 and not _is_history_warming():
 		var loser_account_id := str(session.get("account_id", "")).strip_edges()
 		if not loser_account_id.is_empty():
 			var loser_progress: Dictionary = match_history_store.get_current_ranked_progress(loser_account_id, int(match_session.series_best_of))
@@ -5380,9 +5441,10 @@ func _handle_local_bot_match_result(peer_id: int, payload: Dictionary) -> void:
 	call_deferred("_ensure_server_bot_seeks")
 	_broadcast_room_lists()
 	# The result screen wants a single player's ranked result dict, so send the
-	# challenger's entry (player index 0) rather than a per-session map.
+	# challenger's entry (player index 0) rather than a per-session map. While
+	# the history warms, omit it instead of blocking the lobby on the loader.
 	var ranked_result := {}
-	if record_result.get("entry", {}) is Dictionary and not (record_result["entry"] as Dictionary).is_empty():
+	if not _is_history_warming() and record_result.get("entry", {}) is Dictionary and not (record_result["entry"] as Dictionary).is_empty():
 		var by_index: Dictionary = match_history_store.get_ranked_match_results(record_result["entry"])
 		if by_index.get(0, {}) is Dictionary:
 			ranked_result = by_index[0]
@@ -5434,6 +5496,8 @@ func _get_match_rank_badge(account_id: String, best_of: int, bot_stars: int) -> 
 		var rank := RankedProgressionScript.summarize_bot_stars(bot_stars)
 		return {"rank_name": rank["name"]}
 	if account_id.is_empty() or match_history_store == null:
+		return {}
+	if _is_history_warming():
 		return {}
 	var progress: Dictionary = match_history_store.get_current_ranked_progress(account_id, best_of)
 	var rank_name := str(progress.get("rank_name", ""))
@@ -6417,6 +6481,75 @@ func _send_error_to_session(session_id: String, message: String) -> void:
 func _send_error_to_peer(peer_id: int, message: String) -> void:
 	_send_to_peer(peer_id, LobbyProtocolScript.ROOM_ERROR, {"message": message})
 
+func _is_history_warming() -> bool:
+	return match_history_store != null and match_history_store.has_method("is_dedicated_results_loading") \
+		and match_history_store.is_dedicated_results_loading()
+
+func _queue_history_warming_request(peer_id: int, message: Dictionary) -> void:
+	var message_type := LobbyProtocolScript.get_type(message)
+	var peer_requests: Dictionary = _warming_requests_by_peer.get_or_add(peer_id, {})
+	peer_requests[message_type] = message
+	_trace("deferring %s from peer %d until the match history load completes" % [message_type, peer_id])
+
+func _replay_warming_requests() -> void:
+	if _warming_requests_by_peer.is_empty():
+		return
+	var queued := _warming_requests_by_peer
+	_warming_requests_by_peer = {}
+	for raw_peer_id in queued.keys():
+		var peer_id := int(raw_peer_id)
+		if not session_id_by_peer.has(peer_id):
+			continue
+		for message in (queued[raw_peer_id] as Dictionary).values():
+			_handle_request(peer_id, message)
+
+func _append_warmup_log_line(line: String) -> void:
+	var log_path := ServerPathsScript.get_server_data_file_path("lobby_warmup.log")
+	var open_mode := FileAccess.READ_WRITE if FileAccess.file_exists(log_path) else FileAccess.WRITE
+	var file := FileAccess.open(log_path, open_mode)
+	if file == null:
+		push_warning("LobbyServer: could not append to %s." % log_path)
+		return
+	file.seek_end()
+	file.store_line("%s %s %s" % [
+		Time.get_datetime_string_from_system(true),
+		str(ProjectSettings.get_setting("config/version", "")),
+		line,
+	])
+	file.close()
+
+## Runs once, deferred, when the dedicated results load lands: refresh the
+## pools, rebuild both ladders so the first replayed request is cheap, log the
+## measured cold-start cost, and answer every request that waited out the load.
+func _on_history_load_complete() -> void:
+	var load_stats: Dictionary = {}
+	if match_history_store != null and match_history_store.has_method("get_last_load_stats"):
+		load_stats = match_history_store.get_last_load_stats()
+	_trace("dedicated results loaded; refreshing ranked bot pools")
+	var pool_started_msec := Time.get_ticks_msec()
+	_refresh_ranked_bot_deck_pool()
+	var pool_msec := Time.get_ticks_msec() - pool_started_msec
+	_trace("ranked bot pools refreshed; building ladders")
+	var ladder_started_msec := Time.get_ticks_msec()
+	_get_cached_ladder()
+	_get_cached_ladder(3)
+	var ladder_msec := Time.get_ticks_msec() - ladder_started_msec
+	var warmup_line := "history warm files=%d cached=%d parsed=%d cache_ms=%d list_ms=%d parse_ms=%d apply_ms=%d total_ms=%d pool_ms=%d ladder_ms=%d" % [
+		int(load_stats.get("files", 0)),
+		int(load_stats.get("cached", 0)),
+		int(load_stats.get("parsed", 0)),
+		int(load_stats.get("cache_msec", 0)),
+		int(load_stats.get("list_msec", 0)),
+		int(load_stats.get("parse_msec", 0)),
+		int(load_stats.get("apply_msec", 0)),
+		int(load_stats.get("total_msec", 0)),
+		pool_msec,
+		ladder_msec,
+	]
+	print("LobbyServer: %s" % warmup_line)
+	_append_warmup_log_line(warmup_line)
+	_replay_warming_requests()
+
 func _get_session_for_peer(peer_id: int) -> Dictionary:
 	var session_id: String = str(session_id_by_peer.get(peer_id, ""))
 	if session_id.is_empty():
@@ -6429,6 +6562,7 @@ func _get_local_session() -> Dictionary:
 	return sessions_by_id.get(local_session_id, {})
 
 func _on_peer_disconnected(peer_id: int) -> void:
+	_warming_requests_by_peer.erase(peer_id)
 	var session_id: String = str(session_id_by_peer.get(peer_id, ""))
 	if session_id.is_empty():
 		return
@@ -6539,9 +6673,14 @@ func _poll_maintenance_state() -> void:
 	if now_active == _maintenance_active:
 		if not now_active:
 			MaintenanceStateScript.cleanup_stale_state()
+		elif is_listening and not _maintenance_stuck_warned \
+				and Time.get_ticks_msec() - _maintenance_active_since_msec >= MAINTENANCE_STUCK_WARN_MSEC:
+			_maintenance_stuck_warned = true
+			push_warning("LobbyServer: maintenance has stayed active for %d minutes while listening; the update may not have cleared its maintenance notice. Seeks and bot self-play stay paused until it clears." % int(MAINTENANCE_STUCK_WARN_MSEC / 60000))
 		return
 	_maintenance_active = now_active
 	if now_active:
+		_maintenance_active_since_msec = Time.get_ticks_msec()
 		_maintenance_notice_state = state.duplicate(true)
 		var message := MaintenanceStateScript.format_player_message(state)
 		print("LobbyServer: maintenance began — %s" % message)
@@ -6552,6 +6691,8 @@ func _poll_maintenance_state() -> void:
 		_broadcast_maintenance_notice(true, state)
 	else:
 		_maintenance_notice_state = {}
+		_maintenance_active_since_msec = 0
+		_maintenance_stuck_warned = false
 		print("LobbyServer: maintenance ended.")
 		status_changed.emit(MaintenanceStateScript.format_ended_message())
 		_broadcast_maintenance_notice(false, state)
@@ -6632,6 +6773,7 @@ func _recover_from_maintenance_restart() -> void:
 	var boot_state := MaintenanceStateScript.load_state()
 	_maintenance_active = MaintenanceStateScript.is_active(boot_state)
 	if _maintenance_active:
+		_maintenance_active_since_msec = Time.get_ticks_msec()
 		_maintenance_notice_state = boot_state.duplicate(true)
 		print("LobbyServer: booting during an active server-update maintenance window.")
 	var restored := false

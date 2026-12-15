@@ -713,7 +713,7 @@ func _is_stale_ui_interaction_for_current_turn(entry: Dictionary, current_turn: 
 func _is_stale_priority_ui_interaction(entry: Dictionary) -> bool:
 	if game_manager == null:
 		return false
-	if game_manager.action_stack.is_empty():
+	if game_manager.is_game_over or game_manager.action_stack.is_empty():
 		return true
 	var player := entry.get("player", null) as Player
 	if player == null:
@@ -1112,6 +1112,8 @@ func _discard_dead_intercept_prompt(entry: Dictionary) -> void:
 
 func _resume_authoritative_flow_after_prompt_command() -> void:
 	_prune_stale_ui_interactions_for_current_turn()
+	if game_manager == null or game_manager.is_game_over:
+		return
 	if not _pending_ui_interactions.is_empty():
 		# The authoritative prompt queue is strictly serial. If the active
 		# selector was missed or replaced by a state refresh, reissue that same
@@ -1122,8 +1124,6 @@ func _resume_authoritative_flow_after_prompt_command() -> void:
 		return
 	if pending_blot_spell != null:
 		_try_queue_pending_authoritative_blot_action()
-		return
-	if game_manager == null:
 		return
 	if _continue_active_authoritative_turn_start_sequence():
 		return
@@ -3519,7 +3519,7 @@ func _linger_then_finish(action: CardAction, force_resolve: bool, generation: in
 
 func _finish_authoritative_stack_resolution(action: CardAction, force_resolve: bool = false) -> void:
 	_authoritative_stack_resolution_pending = false
-	if game_manager == null or action == null:
+	if game_manager == null or game_manager.is_game_over or action == null:
 		return
 	if not game_manager.action_stack.has(action):
 		if not game_manager.action_stack.is_empty():
@@ -4022,6 +4022,10 @@ func advance_priority() -> void:
 	_advance_authoritative_priority()
 
 func _advance_authoritative_priority() -> void:
+	# A lethal effect can end the game with an action still on the stack.
+	# Passing no longer advances priority, so offering another prompt would loop.
+	if game_manager == null or game_manager.is_game_over:
+		return
 	if _advance_priority_depth >= MAX_SYNCHRONOUS_PROMPT_FLOW_DEPTH:
 		push_warning("[OG server flow] deferred deep priority advance (depth %d)" % _advance_priority_depth)
 		call_deferred("_advance_authoritative_priority")
@@ -4101,7 +4105,7 @@ func _advance_authoritative_priority_impl() -> void:
 	_emit_ui_interaction_for_player(player, "priority", prompt_data)
 
 func queue_or_resolve_priority_event(action: CardAction, defer_authoritative_priority: bool = false) -> bool:
-	if action == null:
+	if action == null or game_manager == null or game_manager.is_game_over:
 		return false
 	game_manager.push_to_stack(action)
 	var first_player: Player = game_manager.priority_player

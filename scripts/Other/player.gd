@@ -224,9 +224,8 @@ func move_card(card: Card, to_zone: Zone, deck_placement: Zone.DeckPlacement = Z
 			and not game_manager.can_player_add_to_hand_now(self):
 		game_manager.note_player_feedback("Laws of Civilization prevents cards from being added to hand outside upkeep.")
 		return
-	var creature_left_board := (
-		card.is_creature_card()
-		and from_zone != null
+	var left_board := (
+		from_zone != null
 		and from_zone.is_board_zone()
 		and destination_zone != null
 		and not destination_zone.is_board_zone()
@@ -241,7 +240,8 @@ func move_card(card: Card, to_zone: Zone, deck_placement: Zone.DeckPlacement = Z
 	if leaving_play:
 		card.process_board_leave_hooks(game_manager)
 	
-	if creature_left_board:
+	# A petrified bearer is a Structure but can still have attached equipment.
+	if left_board:
 		detached_equipment.assign(card.equipment.duplicate())
 		for equip in detached_equipment:
 			if equip == null:
@@ -299,7 +299,7 @@ func move_card(card: Card, to_zone: Zone, deck_placement: Zone.DeckPlacement = Z
 	if leaving_play:
 		card.clear_board_leave_state()
 
-	if creature_left_board and from_zone != null:
+	if left_board:
 		_reposition_detached_equipment(from_zone, detached_equipment)
 	
 	if card.is_creature_card() and destination_zone != null and destination_zone.is_board_zone():

@@ -248,13 +248,14 @@ class CrowdedPlanningBudget:
 
 var _crowded_budget: CrowdedPlanningBudget
 var _planning_deadline: int = 0
-# Opt-in decision tracing for summon planning. Set OTHERGODS_BOT_DECISION_LOG=1
-# on the bot's process (practice window or headless server) to print every
-# evaluated summon plan with its score components, so a chosen chump blocker
-# can be diffed against the rejected alternative on the same turn.
+# Set OTHERGODS_BOT_DECISION_LOG=1 on the bot's process to trace turn and summon
+# planning, plus priority in debug builds. For priority alone, use the user arg
+# --bot-priority-log or set debug/othergods/log_bot_priority in override.cfg.
 var _decision_log_env := OS.get_environment("OTHERGODS_BOT_DECISION_LOG").strip_edges().to_lower()
 var _decision_log_enabled: bool = not _decision_log_env.is_empty() \
 		and _decision_log_env != "0" and _decision_log_env != "false"
+var _priority_log_requested := bool(ProjectSettings.get_setting("debug/othergods/log_bot_priority", false)) \
+		or "--bot-priority-log" in OS.get_cmdline_user_args()
 
 func attach(
 	p_game_manager: GameManager,
@@ -923,7 +924,7 @@ func _upkeep_mana_enables_manifestation(mana_gain: int) -> bool:
 	return false
 
 func _handle_priority() -> void:
-	if game_manager.priority_player != bot_player:
+	if game_manager == null or game_manager.is_game_over or game_manager.priority_player != bot_player:
 		return
 	# Ananke's Binding is a deck-search power: there is never a worthwhile
 	# reactive response to its activation, so always pass instead of spending
@@ -935,9 +936,15 @@ func _handle_priority() -> void:
 		return
 	_crumb("priority:choose")
 	var chosen_response := _choose_priority_response()
-	if chosen_response != null and _submit_priority_response(chosen_response):
-		return
+	if chosen_response != null:
+		if _submit_priority_response(chosen_response):
+			return
+		if _is_priority_log_enabled():
+			print("[BOT PRIORITY] ", bot_player.player_name, " could not submit ", chosen_response.card_name, "; passing")
 	_submit_action({"type": "priority_pass"})
+
+func _is_priority_log_enabled() -> bool:
+	return OS.is_debug_build() and (_decision_log_enabled or _priority_log_requested)
 
 func _find_player_god() -> GodCard:
 	if bot_player == null or bot_player.god_zone == null or bot_player.god_zone.cards.is_empty():
@@ -953,14 +960,31 @@ func _choose_priority_response() -> Card:
 	var wheel := _find_best_priority_wheel_response(responses, top_action)
 	var best_card: Card = wheel.get("card", null)
 	var best_score := maxi(0, int(wheel.get("score", 0))) # Passing preserves the current stack outcome.
+	var trace := _is_priority_log_enabled() and not responses.is_empty()
+	if trace:
+		var source := top_action.source_player
+		var source_card := top_action.attacker if top_action.attacker != null else top_action.card
+		print("[BOT PRIORITY] turn=", game_manager.turn_number, " bot=", bot_player.player_name,
+				" action=", CardAction.Type.keys()[top_action.type],
+				" actor=", source.player_name if source != null else "-",
+				" card=", source_card.get_target_log_display_name(bot_player) if source_card != null else "-",
+				" event=", top_action.event_name, " forecast_follower_loss=", danger, " pass_score=0")
+		if best_card != null:
+			var wheel_target: Card = wheel["target"]
+			print("[BOT PRIORITY] ", best_card.card_name, " target=", wheel_target.get_target_log_display_name(bot_player),
+					" score=", best_score)
 	for response_card in responses:
-		var score := _score_priority_response_line(response_card, top_action, danger)
+		var score := _score_priority_response_line(response_card, top_action, danger, trace)
+		if trace and not response_card is WheelOfFire:
+			print("[BOT PRIORITY] ", response_card.card_name, " score=", score if score > CardStrategy.BAD else "rejected")
 		if score > best_score:
 			best_card = response_card
 			best_score = score
+	if trace:
+		print("[BOT PRIORITY] selected=", best_card.card_name if best_card != null else "pass", " score=", best_score)
 	return best_card
 
-func _score_priority_response_line(card: Card, action: CardAction, danger: int) -> int:
+func _score_priority_response_line(card: Card, action: CardAction, danger: int, trace: bool) -> int:
 	if card is JiangZiyaFisherOfKings:
 		if action.type == CardAction.Type.ATTACK and action.source_player == opponent \
 				and (_target_includes_card(action.target, card) or action.interceptor == card):
@@ -973,10 +997,10 @@ func _score_priority_response_line(card: Card, action: CardAction, danger: int) 
 			return CardStrategy.mana_gain_value(self, MeadOfPoetry.MANA_GAIN)
 		return 0
 	if CardStrategy.supported(card) or card is E2Abzu or card is RavenStorm:
-		return int(_score_priority_card(card, action, danger)["score"])
+		return int(_score_priority_card(card, action, danger, trace)["score"])
 	return 0
 
-func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictionary:
+func _score_priority_card(card: Card, action: CardAction, danger: int, trace: bool = false) -> Dictionary:
 	if card is RavenStorm:
 		# Sighting summons this card from hand for free; the body is pure gain.
 		return {"score": 2000, "target": null}
@@ -988,13 +1012,17 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 				dodge_best = {"score": score, "target": target}
 		return dodge_best
 	var targets := CardStrategy.targets(self, card, action)
-	if (card is VoidShield or card is Smite) and action != null:
+	var targets_attacker := card is VoidShield or card is Smite
+	var trace_attack_hex := trace and targets_attacker and action != null
+	if targets_attacker and action != null:
 		# These hexes pick their victim automatically in MatchManager. Score
 		# that trade, including Hex immunity, before comparing it with Sap Strength.
 		var automatic_targets := game_manager.get_attack_hex_targets(action, card as HexCard)
 		var victim: Card = automatic_targets[0] if automatic_targets.size() == 1 else action.attacker
 		if victim == null or victim not in automatic_targets or victim not in targets \
 				or (CardStrategy.visible(self, victim) and game_manager._is_hex_immune(victim, card)):
+			if trace_attack_hex:
+				print("[BOT PRIORITY] ", card.card_name, " has no usable automatic target")
 			return {"score": CardStrategy.BAD, "target": null}
 		targets = [victim]
 	if card is ObsidianReflection:
@@ -1021,6 +1049,7 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 		if not followups.is_empty() and target != null:
 			score = maxi(score, _score_combat_buff_sequence(card, target, action, followups))
 		var removed := CardStrategy.removal_targets(self, card, target, action)
+		var follower_safety := 0
 		if score <= CardStrategy.BAD and removed.is_empty():
 			continue
 		if not removed.is_empty():
@@ -1035,7 +1064,8 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 				score = _combat_response_removal_gain(action, removed) - ECON_CARD_VALUE \
 					- CardStrategy.mana_penalty(self, CardStrategy.activation_cost(self, card))
 				score -= CardStrategy.value(self, removed[0])
-			score += _follower_safety_gain(danger, {"removed": removed}, bot_player.mana - CardStrategy.activation_cost(self, card) + refund_gain)
+			follower_safety = _follower_safety_gain(danger, {"removed": removed}, bot_player.mana - CardStrategy.activation_cost(self, card) + refund_gain)
+			score += follower_safety
 			if action.type == CardAction.Type.EVENT:
 				score -= _single_creature_removal_discount(card, removed)
 				if game_manager.current_player == opponent:
@@ -1043,7 +1073,8 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 		elif (card is Dromi or card is Gleipnir) and target != null and score > CardStrategy.BAD \
 				and CardStrategy.adds_attack_lock_next_turn(self, target):
 			score += _follower_safety_gain(danger, {"disable_attacker": target}, bot_player.mana - CardStrategy.activation_cost(self, card) + refund_gain)
-		score -= maxi(CardStrategy.sweeper_hold_value(card), _inferno_hold_charge(card, action))
+		var hold_penalty := maxi(CardStrategy.sweeper_hold_value(card), _inferno_hold_charge(card, action))
+		score -= hold_penalty
 		# Attack-punishing replies are worth the most against the biggest
 		# prospective attacker still to come this turn; charge the
 		# hold-for-bigger-fish trade into the fire-now decision.
@@ -1051,7 +1082,14 @@ func _score_priority_card(card: Card, action: CardAction, danger: int) -> Dictio
 				and CardStrategy.combat_visible(self, action) \
 				and (card is Smite or card is VoidShield \
 					or (card is DivineLightning and target == action.attacker)):
-			score -= _attack_punish_hold_charge(card, action, score)
+			var attack_hold_penalty := _attack_punish_hold_charge(card, action, score)
+			score -= attack_hold_penalty
+			hold_penalty += attack_hold_penalty
+		if trace_attack_hex:
+			print("[BOT PRIORITY] ", card.card_name, " target=", target.get_target_log_display_name(bot_player),
+					" friendly=", target.get_controller() == bot_player,
+					" before_safety_and_hold=", score - follower_safety + hold_penalty,
+					" follower_safety=", follower_safety, " hold_penalty=", hold_penalty, " total=", score)
 		if score > int(best["score"]):
 			best = {"score": score, "target": target}
 	if card is Hermes:

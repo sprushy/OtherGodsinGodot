@@ -4718,10 +4718,9 @@ func remove_card_from_game_with_hook(card: Card) -> void:
 	var from_zone := card.current_zone
 	if from_zone == null:
 		return
-	if card.current_zone.is_board_zone():
-		card.last_board_zone_type = card.current_zone.zone_type
-		card.last_board_zone_index = card.current_zone.zone_index
-	if card.is_creature_card() and from_zone.is_board_zone():
+	if from_zone.is_board_zone():
+		card.last_board_zone_type = from_zone.zone_type
+		card.last_board_zone_index = from_zone.zone_index
 		for equip in card.equipment.duplicate():
 			if equip == null:
 				continue

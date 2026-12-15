@@ -10,6 +10,7 @@ const DefaultMatchSetupScript = preload("res://scripts/server/DefaultMatchSetup.
 const JsonStoreScript = preload("res://scripts/server/JsonStore.gd")
 const LobbyServerScript = preload("res://scripts/server/LobbyServer.gd")
 const LobbyProtocolScript = preload("res://scripts/network/LobbyProtocol.gd")
+const LobbyRoomScript = preload("res://scripts/server/LobbyRoom.gd")
 const MatchCommandRegistryScript = preload("res://scripts/Other/MatchCommandRegistry.gd")
 const MatchHistoryStoreScript = preload("res://scripts/server/MatchHistoryStore.gd")
 const MatchSessionScript = preload("res://scripts/server/MatchSession.gd")
@@ -34,6 +35,26 @@ class RecordingLobby extends LobbyServerScript:
 
 	func _send_to_peer(peer_id: int, message_type: String, payload: Dictionary) -> void:
 		events.append({"peer": peer_id, "type": message_type, "payload": payload})
+
+## Stands in for MatchHistoryStore while the dedicated results load runs;
+## only the load-state surface the lobby checks is needed.
+class WarmingHistoryStore extends RefCounted:
+	var warming: bool = true
+
+	func is_dedicated_results_loading() -> bool:
+		return warming
+
+	func is_dedicated_results_loaded() -> bool:
+		return not warming
+
+## Suppresses deferred cache writes after the probe has cleaned up its files.
+class CachelessHistoryStore extends MatchHistoryStoreScript:
+	func _save_dedicated_results_cache(_cache_path: String, _cache_data: Dictionary) -> void:
+		pass
+
+class BotMatchmakingHistoryStore extends MatchHistoryStoreScript:
+	func _serve_quarantined_path() -> String:
+		return _get_storage_path().get_basename() + "_quarantine.json"
 
 class RecordingMatchNetwork extends NetworkManagerScript:
 	var events: Array[Dictionary] = []
@@ -77,6 +98,7 @@ func run() -> bool:
 	_check_anankes_binding_timing(failures)
 	_check_match_command_registry_coverage(failures)
 	_check_command_authority(failures)
+	_check_lethal_follower_loss_stops_priority(failures)
 	_check_combat_rounding(failures)
 	_check_aphrodite_loving_presence(failures)
 	_check_heroic_stand_combat_count(failures)
@@ -106,6 +128,8 @@ func run() -> bool:
 	_check_ranked_season_rollover(failures)
 	_check_rank_badges(failures)
 	_check_dedicated_ranked_history(failures)
+	_check_dedicated_results_warm_load(failures)
+	_check_warming_request_queue(failures)
 	_check_ranked_bot_pool(failures)
 	_check_quarantined_bot_release(failures)
 	_check_legacy_quarantine_recheck(failures)
@@ -1708,6 +1732,98 @@ func _check_dedicated_ranked_history(failures: PackedStringArray) -> void:
 		DirAccess.remove_absolute(result_dir.path_join("%s.json" % match_id.sha256_text()))
 	DirAccess.remove_absolute(result_dir)
 	DirAccess.remove_absolute(storage_path)
+
+func _check_dedicated_results_warm_load(failures: PackedStringArray) -> void:
+	var storage_file := "preflight_warm_%d.json" % OS.get_process_id()
+	var storage_path := ServerPathsScript.get_server_data_file_path(storage_file)
+	var result_dir := storage_path.get_basename() + "_results"
+	var writer := MatchHistoryStoreScript.new(storage_file, true)
+	var session := MatchSessionScript.new("warm_a", "preflight_room", "127.0.0.1", 12345, ["session_a", "session_b"], {}, {
+		"session_a": {"profile_id": "profile_a", "account_id": "account_a"},
+		"session_b": {"profile_id": "profile_b", "account_id": "account_b"},
+	})
+	session.match_id = "warm_a"
+	writer.record_completed_match(session, 0, 1, "Thor", "Odin")
+	session.match_id = "warm_b"
+	writer.record_completed_match(session, 0, 1, "Thor", "Odin")
+	var reader := CachelessHistoryStore.new(storage_file, true)
+	if reader.is_dedicated_results_loaded():
+		failures.append("A fresh store reported dedicated results loaded before any load began")
+	reader.begin_load_dedicated_results_async()
+	if not reader.is_dedicated_results_loading():
+		failures.append("The dedicated results load did not report loading while it ran")
+	# A caller that must see committed results drains the async load and its
+	# batched apply synchronously instead of observing a partial store.
+	var summary: Dictionary = reader.get_profile_summary("profile_a", 5, "account_a")
+	if int(summary.get("total_wins", 0)) != 2:
+		failures.append("Waiting on the async results load did not commit every recorded match")
+	if not reader.is_dedicated_results_loaded() or reader.is_dedicated_results_loading():
+		failures.append("The async results load did not finish after a synchronous wait")
+	var stats: Dictionary = reader.get_last_load_stats()
+	if int(stats.get("files", 0)) != 2 or int(stats.get("parsed", 0)) != 2 or int(stats.get("total_msec", -1)) < 0:
+		failures.append("The results load stats did not report the scanned files and total time")
+	# A later cold start must serve the same history without the first store.
+	var reopened := CachelessHistoryStore.new(storage_file, true)
+	var reopened_summary: Dictionary = reopened.get_profile_summary("profile_a", 5, "account_a")
+	if int(reopened_summary.get("total_wins", 0)) != 2:
+		failures.append("A second cold start of the dedicated results lost recorded matches")
+	for match_id in ["warm_a", "warm_b"]:
+		DirAccess.remove_absolute(result_dir.path_join("%s.json" % match_id.sha256_text()))
+		DirAccess.remove_absolute(result_dir.path_join("%s.json.bak" % match_id.sha256_text()))
+	DirAccess.remove_absolute(result_dir)
+	DirAccess.remove_absolute(storage_path)
+	DirAccess.remove_absolute(storage_path + ".bak")
+
+func _check_warming_request_queue(failures: PackedStringArray) -> void:
+	var lobby := RecordingLobby.new()
+	var store := WarmingHistoryStore.new()
+	lobby.match_history_store = store
+	lobby._create_session("Guest", 7, false)
+	var command: Dictionary = LobbyProtocolScript.make_message(LobbyProtocolScript.REQUEST_BOT_LADDER, {})
+	if not lobby._is_history_warming():
+		failures.append("The lobby did not report the history as warming while the results load ran")
+	lobby._handle_request(7, command)
+	if not lobby.events.is_empty():
+		failures.append("A history-dependent request was answered while the results load was still warming")
+	if lobby._warming_requests_by_peer.get(7, {}).get(LobbyProtocolScript.REQUEST_BOT_LADDER, null) == null:
+		failures.append("A history-dependent request was not queued while the results load was still warming")
+	lobby._on_peer_disconnected(7)
+	if not lobby._warming_requests_by_peer.is_empty():
+		failures.append("A disconnect did not drop the peer's queued warming requests")
+	lobby._create_session("Guest", 8, false)
+	lobby._handle_request(8, command)
+	lobby._handle_request(8, command)
+	store.warming = false
+	if lobby._is_history_warming():
+		failures.append("The lobby still reported the history as warming after the results load landed")
+	lobby._replay_warming_requests()
+	lobby._replay_warming_requests()
+	if lobby.events.size() != 1 or lobby.events[0]["peer"] != 8 \
+			or lobby.events[0]["type"] != LobbyProtocolScript.ROOM_ERROR:
+		failures.append("A queued warming request was not answered once after the results load landed")
+	lobby.free()
+	# Ranked bot seeks wait for the pools to sync from loaded results; only
+	# unranked formats may be seated while the history is still warming.
+	var seek_lobby := RecordingLobby.new()
+	seek_lobby.match_history_store = WarmingHistoryStore.new()
+	seek_lobby.is_listening = true
+	if not seek_lobby._find_rank_matched_bot_deck(1, "warm_account").is_empty():
+		failures.append("Ranked matchmaking returned a bot while the history was warming")
+	seek_lobby._ensure_server_bot_seeks()
+	var seek_room_count := seek_lobby.rooms_by_id.size()
+	if seek_room_count != 2:
+		failures.append("Seek creation while the history warms produced %d seeks instead of the 2 unranked formats" % seek_room_count)
+	for room_variant in seek_lobby.rooms_by_id.values():
+		if (room_variant as LobbyRoomScript).is_ranked:
+			failures.append("A ranked seek was created while the bot pools were still unsynced")
+			break
+	seek_lobby.match_history_store = CachelessHistoryStore.new("preflight_warming_seeks_%d.json" % OS.get_process_id(), true)
+	seek_lobby._refresh_ranked_bot_deck_pool()
+	seek_lobby._ensure_server_bot_seeks()
+	if seek_lobby.rooms_by_id.size() != 4:
+		failures.append("Synced pools did not restore all four seek formats")
+	seek_lobby.free()
+
 
 func _check_bot_sideboarding(failures: PackedStringArray) -> void:
 	var validator := DeckValidatorScript.new()
@@ -5794,6 +5910,37 @@ func _check_bot_summon_and_removal_order(failures: PackedStringArray) -> void:
 			failures.append("Bot missed the two attacks opened by the setup or spent the spell unnecessarily")
 		bot.detach()
 
+func _check_lethal_follower_loss_stops_priority(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.setup_game()
+	game.turn_number = 43
+	var manager := _new_fixture_match(game)
+	var offered: Array[String] = []
+	manager.request_ui_interaction.connect(func(_seat: int, type: String, _data: Dictionary) -> void:
+		offered.append(type)
+	)
+	var turn_start := CardAction.new()
+	turn_start.type = CardAction.Type.EVENT
+	turn_start.event_name = "start_turn"
+	turn_start.source_player = player
+	turn_start.event_data["force_priority_window"] = true
+	manager.queue_or_resolve_priority_event(turn_start)
+	if offered != ["priority"] or manager.get_pending_ui_interaction_entries().is_empty():
+		failures.append("Lethal follower loss test did not open a turn-start priority prompt")
+		return
+	player.lose_followers(player.followers)
+	game._resolve_pending_defeats()
+	if not game.is_game_over:
+		failures.append("Lethal follower loss did not end the game")
+		return
+	manager._resume_authoritative_flow_after_prompt_command()
+	manager.advance_priority()
+	if offered != ["priority"] or not manager.get_pending_ui_interaction_entries().is_empty():
+		failures.append("A turn-start priority prompt survived lethal follower loss")
+
 func _check_bot_removal_threat_priority(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
@@ -9525,6 +9672,7 @@ func _check_request_next(failures: PackedStringArray) -> void:
 
 func _check_tournament_void_retry(failures: PackedStringArray) -> void:
 	var lobby := RecordingLobby.new()
+	lobby.match_history_store = CachelessHistoryStore.new("preflight_tournament_retry_%d.json" % OS.get_process_id(), true)
 	lobby._ensure_deck_validator()
 	lobby._ensure_match_supervisor()
 	lobby._ensure_tournament_runner()
@@ -10012,7 +10160,7 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 		failures.append("An established Thor bot changed its name when a new generic list arrived")
 	var storage_file := "preflight_bot_pool_%d.json" % OS.get_process_id()
 	var writer := MatchHistoryStoreScript.new(storage_file, true)
-	var reader := MatchHistoryStoreScript.new(storage_file, true)
+	var reader := BotMatchmakingHistoryStore.new(storage_file, true)
 	var session := MatchSessionScript.new("bot_win", "preflight_room", "127.0.0.1", 12345, ["BOT_A", "human"], {
 		"BOT_A": {"bot_god_name": "Thor", "bot_name": "Thor: Challenger", "cards": _known_good_deck_counts()},
 	}, {"human": {"account_id": "human_account", "profile_id": "human_profile"}})
@@ -10051,6 +10199,10 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 			"opponent": {"account_id": "opponent_account"},
 		})
 		writer.record_completed_match(human_win, 0, 1, "Thor", "Odin")
+	# A second store may see the same directory timestamp for several writes.
+	# Read the last match by ID to force discovery before testing matchmaking.
+	if reader.get_match_entry(human_win_ids.back()).is_empty():
+		failures.append("The ranked bot fixture could not read the recorded human wins")
 	var matched_after := lobby._match_server_bot_to_player(seek)
 	var after_win := seek.get_deck_submission(seek.host_session_id)
 	if not matched_before or before_win.get("bot_list_id") != held_id \
@@ -10061,6 +10213,8 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 			or lobby._find_rank_matched_bot_deck(1, "human_account").get("bot_list_id") != held_id \
 			or lobby._find_rank_matched_bot_deck(1, "human_account").get("bot_list_id") != "bot_win":
 		failures.append("Post-loss quarantine did not apply once to the next ranked bot challenge")
+	DirAccess.remove_absolute(reader._serve_quarantined_path())
+	DirAccess.remove_absolute(reader._serve_quarantined_path() + ".bak")
 	lobby.free()
 	var self_play := MatchSessionScript.new("bot_self_play", "preflight_room", "127.0.0.1", 12345, ["BOT_A", "BOT_B"], {
 		"BOT_A": {"bot_god_name": "Thor", "bot_list_id": "bot_win", "bot_stars": 1, "cards": {"Thor": 1, "Berserker": 3}},
@@ -10069,6 +10223,8 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	if not self_play.to_spectator_match_info("observer").get("has_bot", false):
 		failures.append("Self-play spectator assignment did not identify the bots")
 	var self_play_saved := writer.record_completed_match(self_play, 1, 0, "Odin", "Thor", {"turns": 9})
+	if reader.get_match_entry(self_play.match_id).is_empty():
+		failures.append("The ranked bot fixture could not read the recorded self-play match")
 	var recent := reader.get_recent_bot_matches(1)
 	var first_page := reader.get_ranked_bot_record_page("bot_win", 1, 1, "")
 	var last_page := reader.get_ranked_bot_record_page("bot_win", 1, 1, first_page["next_cursor"])

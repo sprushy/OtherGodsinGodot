@@ -67,7 +67,6 @@ function Write-MaintenanceActive {
 }
 
 function Write-MaintenanceEnded {
-    New-Item -ItemType Directory -Force -Path $ServerDataDir | Out-Null
     $state = [ordered]@{}
     if (Test-Path -LiteralPath $MaintenanceFile) {
         try {
@@ -84,11 +83,27 @@ function Write-MaintenanceEnded {
     if (-not $state.Contains("reason")) { $state["reason"] = "Server update" }
     if (-not $state.Contains("began_unix")) { $state["began_unix"] = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
     if (-not $state.Contains("eta_seconds")) { $state["eta_seconds"] = [Math]::Max(0, $MaintenanceEtaSeconds) }
+    # Retry a failed write, replacement, or read-back. The lobby pauses
+    # seek creation and self-play until the notice clears or expires.
     $json = [pscustomobject]$state | ConvertTo-Json -Compress
     $tmp = "$MaintenanceFile.tmp"
-    [System.IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
-    Move-Item -LiteralPath $tmp -Destination $MaintenanceFile -Force
-    Write-Log "Wrote maintenance ended tombstone to $MaintenanceFile"
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            New-Item -ItemType Directory -Force -Path $ServerDataDir | Out-Null
+            [System.IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
+            Move-Item -LiteralPath $tmp -Destination $MaintenanceFile -Force
+            $verified = Get-Content -LiteralPath $MaintenanceFile -Raw | ConvertFrom-Json
+            if ($verified.active -is [bool] -and -not $verified.active) {
+                Write-Log "Wrote maintenance ended tombstone to $MaintenanceFile"
+                return
+            }
+            Write-Log "Maintenance read-back did not confirm an ended notice (attempt $attempt of 3)."
+        } catch {
+            Write-Log "Could not write or verify the maintenance notice (attempt $attempt of 3): $($_.Exception.Message)"
+        }
+        if ($attempt -lt 3) { Start-Sleep -Milliseconds 500 }
+    }
+    Write-Log "WARNING: could not verify an ended maintenance notice after 3 attempts. An active notice pauses seeks and bot self-play until it clears or expires."
 }
 
 function Normalize-Version {
