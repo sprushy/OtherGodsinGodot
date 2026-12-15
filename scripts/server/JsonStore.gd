@@ -3,6 +3,10 @@ class_name JsonStore
 
 const MAX_JSON_STORE_BYTES := 16777216
 
+static func load_primary_dictionary(storage_path: String) -> Dictionary:
+	var result := _read_dictionary_result(_globalize_path(storage_path))
+	return result.get("data", {})
+
 static func load_dictionary(storage_path: String, fallback: Dictionary = {}, label: String = "JsonStore", warn_on_recovery: bool = true) -> Dictionary:
 	var resolved_path := _globalize_path(storage_path)
 	var primary := _read_dictionary_result(resolved_path)

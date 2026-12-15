@@ -913,6 +913,31 @@ func queue_offline_bot_result(profile_id: String, result: Dictionary) -> bool:
 	_data["offline_bot_results_by_profile"] = queues
 	return _save()
 
+## Merge `changes` into the queued result with this match id. Used to note that
+## the lobby will take a result later, so it is not offered again at once.
+## Returns false when no queued result has that match id.
+func update_offline_bot_result(profile_id: String, match_id: String, changes: Dictionary) -> bool:
+	_ensure_loaded()
+	var resolved_profile_id := _resolve_profile_id(profile_id)
+	var resolved_match_id := match_id.strip_edges()
+	if resolved_profile_id.is_empty() or resolved_match_id.is_empty():
+		return false
+	var queues = _data.get("offline_bot_results_by_profile", {})
+	if not queues is Dictionary:
+		return false
+	var queue: Array = (queues as Dictionary).get(resolved_profile_id, [])
+	for index in range(queue.size()):
+		var raw_entry = queue[index]
+		if not raw_entry is Dictionary or str((raw_entry as Dictionary).get("match_id", "")) != resolved_match_id:
+			continue
+		var updated: Dictionary = (raw_entry as Dictionary).duplicate(true)
+		updated.merge(changes, true)
+		queue[index] = updated
+		(queues as Dictionary)[resolved_profile_id] = queue
+		_data["offline_bot_results_by_profile"] = queues
+		return _save()
+	return false
+
 ## Drops the queued results whose match id is in `match_ids` (recorded, or
 ## rejected for good) and returns how many were removed.
 func remove_offline_bot_results(profile_id: String, match_ids: Array) -> int:

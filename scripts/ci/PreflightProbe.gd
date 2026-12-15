@@ -130,6 +130,7 @@ func run() -> bool:
 	_check_rank_badges(failures)
 	_check_dedicated_ranked_history(failures)
 	_check_dedicated_results_warm_load(failures)
+	_check_dedicated_results_archive(failures)
 	_check_warming_request_queue(failures)
 	_check_startup_bot_pool_refresh(failures)
 	_check_ranked_bot_pool(failures)
@@ -1530,10 +1531,10 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 		qualifying_result["best_of"] = format
 		capped_pool.refresh([qualifying_result])
 		var capped_summary: Dictionary = capped_pool.get_ladder_summary()["gods"][0]
-		if capped_summary["lists"].size() != 10 or capped_summary["challenger"].get("list_id") != seeded[10]["list_id"] \
-				or capped_summary["challenger"].get("trial_length") != 8 \
+		if capped_summary["lists"].size() != 10 or not capped_summary["challenger"].is_empty() \
+				or capped_pool.can_play_list("Thor", seeded[10]["list_id"]) \
 				or capped_pool.can_play_list("Thor", seeded[11]["list_id"]):
-			failures.append("Ten qualified bots did not turn the oversized opening roster into one trial and a queue")
+			failures.append("Ten qualified bots did not close the surplus slots in the opening roster")
 		var state_path := "user://preflight_challenger_%d_%d.json" % [OS.get_process_id(), format]
 		var legacy_pool := RankedBotDeckPoolScript.new(format)
 		legacy_pool.start_ranked_season(larger_roster)
@@ -1544,10 +1545,10 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 			failures.append("Could not reload the oversized bot pool fixture")
 		else:
 			var restored: Dictionary = reloaded_pool.get_ladder_summary()["gods"][0]
-			if restored["lists"].size() != 10 or restored["challenger"].get("list_id") != seeded[10]["list_id"] \
-					or int(restored["challenger"].get("trial_length", 0)) != 8 \
+			if restored["lists"].size() != 10 or not restored["challenger"].is_empty() \
+					or reloaded_pool.can_play_list("Thor", seeded[10]["list_id"]) \
 					or reloaded_pool.can_play_list("Thor", seeded[11]["list_id"]) or not reloaded_pool.needs_save():
-				failures.append("Loading an oversized bot pool did not restore the cap and the challenger trial")
+				failures.append("Loading an oversized bot pool did not restore the cap")
 		DirAccess.remove_absolute(state_path)
 		var shard_dir := store_dir.path_join(rollover.ROSTER_DIRECTORY).path_join(str(format))
 		DirAccess.remove_absolute(shard_dir.path_join("Thor".sha256_text() + ".json"))
@@ -1753,7 +1754,7 @@ func _check_dedicated_results_warm_load(failures: PackedStringArray) -> void:
 	writer.record_completed_match(session, 0, 1, "Thor", "Odin")
 	session.match_id = "warm_b"
 	writer.record_completed_match(session, 0, 1, "Thor", "Odin")
-	var reader := CachelessHistoryStore.new(storage_file, true)
+	var reader := CachelessHistoryStore.new(storage_file, true, true)
 	if reader.is_dedicated_results_loaded():
 		failures.append("A fresh store reported dedicated results loaded before any load began")
 	reader.begin_load_dedicated_results_async()
@@ -1780,6 +1781,62 @@ func _check_dedicated_results_warm_load(failures: PackedStringArray) -> void:
 	DirAccess.remove_absolute(result_dir)
 	DirAccess.remove_absolute(storage_path)
 	DirAccess.remove_absolute(storage_path + ".bak")
+
+func _check_dedicated_results_archive(failures: PackedStringArray) -> void:
+	var store := MatchHistoryStoreScript.new("preflight_history_archive_%d.json" % OS.get_process_id(), true, true)
+	var result_dir := store._get_dedicated_results_dir()
+	var archive_dir := store._get_dedicated_results_cache_path()
+	var first_name := MatchHistoryStoreScript.dedicated_result_file_name("archive_a")
+	var second_name := MatchHistoryStoreScript.dedicated_result_file_name("archive_b")
+	var first_path := result_dir.path_join(first_name)
+	var second_path := result_dir.path_join(second_name)
+	var first := {"match_id": "archive_a", "players": [], "bot_deck_results": [], "bot_battle": {"turns": 9}}
+	var second := {"match_id": "archive_b", "players": [], "played_unix": 42}
+	if not JsonStoreScript.save_json(first_path, first) or not JsonStoreScript.save_json(second_path, second):
+		failures.append("Could not prepare dedicated results for the archive fixture")
+		return
+	store.begin_load_dedicated_results_async()
+	store.wait_for_async_load()
+	store.wait_for_archive_save()
+	var reopened := CachelessHistoryStore.new(store.get_storage_file_name(), true, true)
+	reopened.begin_load_dedicated_results_async()
+	reopened.wait_for_async_load()
+	if int(reopened.get_last_load_stats().get("cached", 0)) != 2 \
+			or int(reopened.get_last_load_stats().get("parsed", -1)) != 0 \
+			or int(reopened.get_recorded_match_entry("archive_a").get("bot_battle", {}).get("turns", 0)) != 9:
+		failures.append("The cold-start archive did not supply the complete parsed results")
+	var session := MatchSessionScript.new("archive_direct", "preflight_room", "127.0.0.1", 12345,
+		["session_a", "session_b"], {}, {"session_a": {"profile_id": "archive_profile"}})
+	if not store.record_completed_match(session, 0, 1, "Thor", "Odin").get("success", false):
+		failures.append("Could not record a live result for the archive fixture")
+	store.wait_for_archive_save()
+	var direct_name := MatchHistoryStoreScript.dedicated_result_file_name(session.match_id)
+	var updated := MatchHistoryStoreScript._scan_dedicated_results_worker(result_dir, archive_dir, {}, false)
+	if int(updated["stats"]["cached"]) != 3 or int(updated["stats"]["parsed"]) != 0:
+		failures.append("The archive did not persist a newly committed result before restart")
+	DirAccess.remove_absolute(result_dir.path_join(direct_name))
+	first["bot_battle"]["turns"] = 12
+	if not JsonStoreScript.save_json(first_path, first):
+		failures.append("Could not rewrite the archived result fixture")
+	var rewritten := MatchHistoryStoreScript._scan_dedicated_results_worker(result_dir, archive_dir, {}, true)
+	if int(rewritten["stats"]["parsed"]) != 1 or int(rewritten["cache_data"].get(first_name, {}).get("entry", {}).get("bot_battle", {}).get("turns", 0)) != 12:
+		failures.append("The archive hid a rewrite to a durable result")
+	var first_shard := archive_dir.path_join(MatchHistoryStoreScript._archive_shard_name(first_name))
+	var file := FileAccess.open(first_shard, FileAccess.WRITE)
+	if file != null:
+		file.store_buffer(var_to_bytes({"version": -1}))
+		file.close()
+	DirAccess.remove_absolute(second_path)
+	var recovered := MatchHistoryStoreScript._scan_dedicated_results_worker(result_dir, archive_dir, {}, true)
+	if int(recovered["stats"]["parsed"]) != 1 or (recovered["loaded_entries"] as Array).size() != 1:
+		failures.append("An unusable archive shard blocked recovery from the durable files")
+	for path: String in [first_path, first_path + ".bak", first_shard,
+		archive_dir.path_join(MatchHistoryStoreScript._archive_shard_name(second_name)),
+		archive_dir.path_join(MatchHistoryStoreScript._archive_shard_name(direct_name))]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+	DirAccess.remove_absolute(result_dir)
+	DirAccess.remove_absolute(archive_dir)
 
 func _check_warming_request_queue(failures: PackedStringArray) -> void:
 	var lobby := RecordingLobby.new()
@@ -2474,6 +2531,28 @@ func _check_ranked_bot_manifestations(failures: PackedStringArray) -> void:
 					or shelve.current_zone != player.hand_zone or player.mana != mana_before:
 				failures.append("Champion's Call did not reject a spent normal summon before payment")
 			player.has_summoned_this_turn = false
+			var trap: Smite = null
+			if god is Thor:
+				for _index in range(5):
+					var hidden := BrownBear.new()
+					hidden.card_owner = opponent
+					opponent.hand_zone.add_card(hidden)
+				if not bot._plan_god_manifestation().is_empty():
+					failures.append("Thor called into a full opposing hand for opening follower damage")
+				trap = Smite.new()
+				trap.card_owner = opponent
+				trap.is_face_down = true
+				trap.is_prepared = true
+				opponent.reserve_zones[0].add_card(trap)
+				game_manager.prepared_hexes[trap] = game_manager.turn_number - 1
+				if not bot._plan_god_manifestation().is_empty():
+					failures.append("Thor used Champion's Call for opening follower damage into an unidentified trap")
+				for hidden in opponent.hand_zone.cards.duplicate():
+					opponent.hand_zone.remove_card(hidden)
+				if not bot._plan_god_manifestation().is_empty():
+					failures.append("Thor used Champion's Call for follower damage into an unidentified trap with an empty opposing hand")
+				game_manager.prepared_hexes.erase(trap)
+				opponent.reserve_zones[0].remove_card(trap)
 			bot._submit_strategy_plan(bot._plan_god_manifestation())
 			for _step in range(8):
 				match_manager.advance_priority()
@@ -2489,6 +2568,26 @@ func _check_ranked_bot_manifestations(failures: PackedStringArray) -> void:
 				var active_copy := GameState.deserialize_embedded_card(GameState.serialize_embedded_card(active_god)) as ActiveGodCard
 				if active_copy == null or not active_copy.summoned_by_champions_call:
 					failures.append("Champion's Call summon provenance was lost during serialization")
+				if trap != null:
+					if bot._plan_combat(bot._get_combat_candidates()).is_empty():
+						failures.append("Active Thor passed up a clear follower attack")
+					opponent.reserve_zones[0].add_card(trap)
+					game_manager.prepared_hexes[trap] = game_manager.turn_number
+					if bot._plan_combat(bot._get_combat_candidates()).is_empty():
+						failures.append("Active Thor passed up a follower attack into a trap prepared this turn")
+					game_manager.prepared_hexes[trap] = game_manager.turn_number - 1
+					if not bot._plan_combat(bot._get_combat_candidates()).is_empty() \
+							or not bot._get_best_safe_followers_attack([active_god]).is_empty():
+						failures.append("Active Thor risked God Death for follower damage into an unidentified trap")
+					opponent.followers = 8
+					var lethal := bot._plan_combat(bot._get_combat_candidates())
+					if not lethal.get("lethal", false) or not lethal.get("risky_lethal", false):
+						failures.append("Active Thor did not keep a possible winning attack as risky lethal")
+					trap.add_status_effect("publicly_revealed", "Preflight")
+					if not bot._plan_combat(bot._get_combat_candidates()).is_empty():
+						failures.append("Active Thor attacked into a known Smite")
+					game_manager.prepared_hexes.erase(trap)
+					opponent.reserve_zones[0].remove_card(trap)
 				active_god.strength = 31
 				opponent.followers = 50
 				opponent.guard = 2
@@ -9200,8 +9299,8 @@ func _check_bot_mummu_entropic_force_economy(failures: PackedStringArray) -> voi
 # next draw, so a non-answer burns a fresh topdeck (worst against a thin
 # hand), while a stolen body recovers on top of the bot's own deck. Shelve
 # wins only when the victim's return would threaten Mummu in combat.
-# Combat projections price both sides of the choice, and Mummu's own death
-# never starts God Death because its removal reactivates the stored god.
+# Combat projections price both sides of the choice and account for a God
+# restored when Mummu leaves the field.
 func _check_bot_mummu_active_entropy(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
@@ -9217,9 +9316,7 @@ func _check_bot_mummu_active_entropy(failures: PackedStringArray) -> void:
 	var manager := _new_fixture_match(game)
 	var bot := _new_fixture_bot()
 	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
-	# God Death pricing first, while no Active God shares the board: a
-	# stored-god manifestation death still bleeds followers, Mummu Active's
-	# does not because its removal reactivates the stored normal god.
+	# Check God Death pricing with one Active God on the board at a time.
 	var thor := ThorActive.new()
 	thor.card_owner = player
 	player.frontline_zones[0].add_card(thor)
@@ -9229,8 +9326,20 @@ func _check_bot_mummu_active_entropy(failures: PackedStringArray) -> void:
 	var mummu := MummuActive.new()
 	mummu.card_owner = player
 	player.frontline_zones[0].add_card(mummu)
+	var tiamat := TiamatThePrimordial.new()
+	tiamat.card_owner = player
+	player.god_zone.add_card(tiamat)
 	if bot._combat_god_death_cost(player, [mummu], 0) != 0:
-		failures.append("Killing Mummu Active was priced as God Death")
+		failures.append("Losing main-deck Mummu was priced as God Death while Tiamat was still awake")
+	player.god_zone.remove_card(tiamat)
+	if bot._combat_god_death_cost(player, [mummu], 0) <= 0:
+		failures.append("Losing main-deck Mummu without another awake God was not priced as God Death")
+	var original := Mummu.new()
+	original.card_owner = player
+	mummu.set_stored_normal_god(original)
+	if bot._combat_god_death_cost(player, [mummu], 0) != 0:
+		failures.append("Losing Mummu with a God to restore was priced as God Death")
+	mummu.set_stored_normal_god(null)
 	# A non-answer body against a draw-starved opponent is pure lock fuel:
 	# prime it even though it is worthless, because the lock denies the
 	# fresh draw the answer would have been.
@@ -10703,15 +10812,40 @@ func _check_ranked_bot_pool(failures: PackedStringArray) -> void:
 	early_retirement_pool.refresh(early_retirement_results)
 	var early_summary: Dictionary = early_retirement_pool.get_ladder_summary()["gods"][0]
 	if early_summary["challenger"].get("list_id") != "early_candidate" \
-			or early_retirement_pool.can_play_list("Thor", "next_candidate"):
-		failures.append("More than one challenger played at a time")
+			or not early_retirement_pool.get_deck_details("next_candidate", true).is_empty() \
+			or early_retirement_pool._by_god["Thor"].has("pending") \
+			or not early_retirement_pool.rank_underrepresented_gods(["Thor"], RandomNumberGenerator.new(), {}, true).is_empty():
+		failures.append("A full trial slot retained or sought another candidate")
+	var checkpoint_gods := early_retirement_pool._by_god.duplicate(true)
+	var old_candidate: Dictionary = checkpoint_gods["Thor"]["challenger"].duplicate(true)
+	old_candidate["list_id"] = "legacy_pending"
+	checkpoint_gods["Thor"]["pending"] = [old_candidate]
+	var checkpoint_path := "user://preflight_legacy_pending_%d.json" % OS.get_process_id()
+	var checkpoint_saved := JsonStoreScript.save_json(checkpoint_path, {
+		"by_god": checkpoint_gods,
+		"star_rules_version": RankedBotDeckPoolScript.STAR_RULES_VERSION,
+		"assigned_names_version": RankedBotDeckPoolScript.ASSIGNED_NAMES_VERSION,
+		"replayed_match_count": early_retirement_results.size(), "last_replayed_id": "next_candidate",
+	}, "PreflightProbe")
+	var restored_trial_pool := RankedBotDeckPoolScript.new()
+	if not checkpoint_saved or not restored_trial_pool.load_state(checkpoint_path) or not restored_trial_pool.needs_save() \
+			or restored_trial_pool._by_god["Thor"].has("pending") or not restored_trial_pool.can_play_list("Thor", "early_candidate") \
+			or restored_trial_pool._replayed_match_count != early_retirement_results.size() \
+			or restored_trial_pool._last_replayed_id != "next_candidate":
+		failures.append("Loading a checkpoint did not discard its legacy queue while preserving its active trial and replay position")
+	DirAccess.remove_absolute(checkpoint_path)
 	early_retirement_results.append(_bot_pool_result("early_loss", "early_candidate", {}, "loss", true))
 	early_retirement_pool.refresh(early_retirement_results)
 	early_summary = early_retirement_pool.get_ladder_summary()["gods"][0]
-	if early_summary["challenger"].get("list_id") != "next_candidate" \
+	if not early_summary["challenger"].is_empty() \
 			or early_retirement_pool.can_play_list("Thor", "early_candidate") \
-			or early_retirement_pool.get_deck_details("early_candidate", true).get("losses") != 1:
-		failures.append("An eliminated challenger did not retain its record and yield to the next entrant")
+			or early_retirement_pool.get_deck_details("early_candidate", true).get("losses") != 1 \
+			or early_retirement_pool.rank_underrepresented_gods(["Thor"], RandomNumberGenerator.new(), {}, true) != ["Thor"]:
+		failures.append("An eliminated challenger did not keep its record and free its trial slot for exploration")
+	early_retirement_results.append(_bot_pool_result("fresh_candidate", "", {"Thor": 1, "Fresh Challenger": 40}, "win", true))
+	early_retirement_pool.refresh(early_retirement_results)
+	if not early_retirement_pool.can_play_list("Thor", "fresh_candidate"):
+		failures.append("A fresh exploration deck did not fill the open trial slot")
 
 	# A draw keeps the challenger in reach of 7-0-1 only if an all-win finish
 	# can also match its stars. The same record can project differently in Bo3.

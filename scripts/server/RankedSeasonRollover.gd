@@ -102,6 +102,11 @@ static func requalify(rosters: Dictionary, bo1: BotPool, bo3: BotPool, cutover_u
 					god_pool["challenger"] = {}
 					god_pool["quarantined_id"] = ""
 					god_pool["inactive_lists"].append(deck)
+		# Legacy opening rosters kept some qualified starters in the old queue.
+		# They are part of the opening roster, so save them as regular entries.
+		for god_pool: Dictionary in opening_pool._by_god.values():
+			(god_pool["lists"] as Array).append_array(god_pool.get("pending", []))
+			god_pool.erase("pending")
 	return {"cutover_unix": cutover_unix, "rosters": corrected, "roster_version": ROSTER_VERSION}
 
 static func save(path: String, season: Dictionary) -> bool:

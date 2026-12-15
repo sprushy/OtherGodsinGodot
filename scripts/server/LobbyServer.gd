@@ -347,6 +347,8 @@ func _exit_tree() -> void:
 		_startup_pool_thread = null
 	if match_history_store != null and match_history_store.has_method("wait_for_async_load"):
 		match_history_store.wait_for_async_load()
+	if match_history_store != null and match_history_store.has_method("wait_for_archive_save"):
+		match_history_store.wait_for_archive_save()
 
 func _process(delta: float) -> void:
 	if tournament_runner != null:
@@ -5614,7 +5616,8 @@ func _commit_local_bot_match_result(
 	winner_index: int,
 	loser_index: int,
 	winner_god_name: String,
-	loser_god_name: String
+	loser_god_name: String,
+	check_post_loss: bool = true
 ) -> Dictionary:
 	_ensure_match_history_store()
 	var record_result: Dictionary = match_history_store.record_completed_match(
@@ -5630,17 +5633,8 @@ func _commit_local_bot_match_result(
 			record_message = "Could not record the match result."
 		return {"success": false, "message": record_message, "ranked_result": {}}
 	_invalidate_ladder_cache()
-	# If a human Iron/Bronze challenger lost, serve them a quarantined bad bot on
-	# their next ranked match, exactly once per loss. Skip while the history is
-	# still warming: the decision is persisted, so it must not come from a
-	# half-loaded store, and waiting here would freeze the lobby on the loader.
-	if match_session.is_ranked and winner_index == 1 and not _is_dedicated_history_loading():
-		var loser_account_id := str(session.get("account_id", "")).strip_edges()
-		if not loser_account_id.is_empty():
-			var loser_progress: Dictionary = match_history_store.get_current_ranked_progress(loser_account_id, int(match_session.series_best_of))
-			var loser_rank_name := str(loser_progress.get("rank_name", ""))
-			if loser_rank_name.begins_with("Iron") or loser_rank_name.begins_with("Bronze"):
-				match_history_store.set_serve_quarantined_next(loser_account_id, true)
+	if check_post_loss and match_session.is_ranked and winner_index == 1:
+		_serve_quarantined_after_ranked_loss(session, int(match_session.series_best_of))
 	if not entry.is_empty():
 		# The host reports through the lobby independently of its ENet result broadcast.
 		_cleanup_local_bot_spectate_state(match_id, entry, LOCAL_BOT_MATCH_RESULT_RELAY_GRACE_SECONDS)
@@ -5657,6 +5651,22 @@ func _commit_local_bot_match_result(
 	if not _is_dedicated_history_loading() and not recorded_entry.is_empty():
 		ranked_result = _get_ranked_result_for_account(recorded_entry, str(session.get("account_id", "")).strip_edges())
 	return {"success": true, "message": "", "ranked_result": ranked_result, "entry": recorded_entry}
+
+## If a human Iron/Bronze challenger lost a rated match, serve them a
+## quarantined bad bot on their next rated match, exactly once per loss. Skip
+## while the history is still loading: the decision is persisted, so it must
+## not come from a half-loaded store, and waiting here would freeze the lobby
+## on the loader.
+func _serve_quarantined_after_ranked_loss(session: Dictionary, best_of: int) -> void:
+	if _is_dedicated_history_loading():
+		return
+	var loser_account_id := str(session.get("account_id", "")).strip_edges()
+	if loser_account_id.is_empty():
+		return
+	var loser_progress: Dictionary = match_history_store.get_current_ranked_progress(loser_account_id, best_of)
+	var loser_rank_name := str(loser_progress.get("rank_name", ""))
+	if loser_rank_name.begins_with("Iron") or loser_rank_name.begins_with("Bronze"):
+		match_history_store.set_serve_quarantined_next(loser_account_id, true)
 
 ## The one player's ranked result the result screen expects. Resolved by
 ## account rather than by seat, because a result recorded without the lobby's
@@ -5792,20 +5802,29 @@ func _handle_offline_bot_match_results(peer_id: int, payload: Dictionary) -> voi
 		_send_error_to_peer(peer_id, "Rated results can only be submitted from an account.")
 		return
 	_ensure_match_history_store()
-	# Record the whole batch before reading anything back, so the results
-	# directory is rescanned once for the batch instead of once per entry.
+	# Record the whole batch before reading anything back, and make the one
+	# history read that notices a loss once for the batch: every read after a
+	# write rescans the results directory, which must not happen per result
+	# just as the lobby becomes ready after a restart.
 	var outcomes: Array = []
 	for raw_result in payload.get("results", []):
 		outcomes.append(_record_deferred_bot_match_result(session, raw_result))
 	var recorded := 0
+	var post_loss_best_of := 0
 	var confirmed: Array = []
 	for outcome_variant in outcomes:
 		var outcome: Dictionary = outcome_variant
 		if bool(outcome.get("success", false)):
 			recorded += 1
+			if bool(outcome.get("ranked_loss", false)):
+				post_loss_best_of = int(outcome.get("best_of", 1))
 			outcome["ranked_result"] = _get_ranked_result_for_account(_duplicate_dictionary(outcome.get("entry", {})), account_id)
 		outcome.erase("entry")
+		outcome.erase("ranked_loss")
+		outcome.erase("best_of")
 		confirmed.append(outcome)
+	if post_loss_best_of > 0:
+		_serve_quarantined_after_ranked_loss(session, post_loss_best_of)
 	_send_to_peer(peer_id, LobbyProtocolScript.OFFLINE_BOT_RESULTS_CONFIRMED, {"results": confirmed})
 	_trace("deferred local bot match results: %d recorded, %d rejected" % [recorded, confirmed.size() - recorded])
 
@@ -5850,15 +5869,19 @@ func _record_deferred_bot_match_result(session: Dictionary, raw_result: Variant)
 			winner_index,
 			_local_bot_match_loser_index(winner_index),
 			winner_god_name,
-			loser_god_name
+			loser_god_name,
+			false
 		)
 		if not bool(committed.get("success", false)):
 			entry["reported"] = false
 		outcome["success"] = bool(committed.get("success", false))
 		outcome["message"] = str(committed.get("message", ""))
 		outcome["entry"] = _duplicate_dictionary(committed.get("entry", {}))
+		outcome["ranked_loss"] = bool(entry.get("is_ranked", false)) and winner_index == 1
+		outcome["best_of"] = int(entry.get("best_of", 1))
 		return outcome
-	var existing: Dictionary = match_history_store.get_match_entry(match_id)
+	# Settled by the one file named after this match id, never by a scan.
+	var existing: Dictionary = match_history_store.get_recorded_match_entry(match_id)
 	if not existing.is_empty():
 		if not _match_entry_belongs_to_account(existing, account_id):
 			outcome["message"] = "That match belongs to a different account."
@@ -5922,6 +5945,8 @@ func _record_unassigned_bot_match_result(
 	if not _try_consume_offline_bot_result_budget(account_id, now_unix):
 		outcome["message"] = "The rest of your saved matches will be submitted tomorrow."
 		outcome["retry"] = true
+		# The lobby's clock decides when its day rolls over, not the client's.
+		outcome["retry_after_unix"] = _offline_bot_budget_resets_unix(now_unix)
 		return outcome
 	var bot_list_id := str(result.get("bot_list_id", "")).strip_edges()
 	var bot_name := str(result.get("bot_name", "")).strip_edges()
@@ -5986,13 +6011,16 @@ func _record_unassigned_bot_match_result(
 		winner_index,
 		loser_index,
 		winner_god_name,
-		loser_god_name
+		loser_god_name,
+		false
 	)
 	if not bool(committed.get("success", false)):
 		_restore_offline_bot_result_budget(account_id)
 	outcome["success"] = bool(committed.get("success", false))
 	outcome["message"] = str(committed.get("message", ""))
 	outcome["entry"] = _duplicate_dictionary(committed.get("entry", {}))
+	outcome["ranked_loss"] = bool(entry.get("is_ranked", false)) and winner_index == 1
+	outcome["best_of"] = best_of
 	return outcome
 
 ## The challenger's deck for a result the lobby has no assignment for, in the
@@ -6039,8 +6067,7 @@ func _build_deferred_human_deck(account_id: String, raw_deck: Variant) -> Dictio
 	}
 
 func _try_consume_offline_bot_result_budget(account_id: String, now_unix: int) -> bool:
-	@warning_ignore("integer_division")
-	var day := now_unix / 86400
+	var day := _offline_bot_budget_day(now_unix)
 	var counts_variant = _offline_bot_result_counts_by_account.get(account_id, {})
 	var counts: Dictionary = counts_variant if counts_variant is Dictionary else {"day": day, "count": 0}
 	if int(counts.get("day", -1)) != day:
@@ -6050,6 +6077,17 @@ func _try_consume_offline_bot_result_budget(account_id: String, now_unix: int) -
 		return false
 	counts["count"] = int(counts.get("count", 0)) + 1
 	return true
+
+
+static func _offline_bot_budget_day(now_unix: int) -> int:
+	@warning_ignore("integer_division")
+	return now_unix / 86400
+
+
+## When the daily budget resets, on the lobby's clock. The budget counts UTC
+## days; the margin covers the reply's trip back to the client.
+static func _offline_bot_budget_resets_unix(now_unix: int) -> int:
+	return (_offline_bot_budget_day(now_unix) + 1) * 86400 + 60
 
 
 func _restore_offline_bot_result_budget(account_id: String) -> void:
@@ -7132,10 +7170,11 @@ func _on_history_load_complete(pool_msec: int) -> void:
 	if match_history_store != null and match_history_store.has_method("get_last_load_stats"):
 		load_stats = match_history_store.get_last_load_stats()
 	_trace("ranked bot pools refreshed; replaying queued requests")
-	var warmup_line := "history warm files=%d cached=%d parsed=%d cache_ms=%d list_ms=%d parse_ms=%d apply_ms=%d total_ms=%d pool_ms=%d" % [
+	var warmup_line := "history warm files=%d cached=%d parsed=%d shards=%d cache_ms=%d list_ms=%d parse_ms=%d apply_ms=%d total_ms=%d pool_ms=%d" % [
 		int(load_stats.get("files", 0)),
 		int(load_stats.get("cached", 0)),
 		int(load_stats.get("parsed", 0)),
+		int(load_stats.get("shards", 0)),
 		int(load_stats.get("cache_msec", 0)),
 		int(load_stats.get("list_msec", 0)),
 		int(load_stats.get("parse_msec", 0)),
@@ -7520,7 +7559,7 @@ func _ensure_deck_validator() -> void:
 func _ensure_match_history_store() -> void:
 	if match_history_store != null:
 		return
-	match_history_store = MatchHistoryStoreScript.new(MatchHistoryStoreScript.DEFAULT_STORAGE_FILE_NAME, true)
+	match_history_store = MatchHistoryStoreScript.new(MatchHistoryStoreScript.DEFAULT_STORAGE_FILE_NAME, true, true)
 
 func _ensure_tournament_runner() -> void:
 	if tournament_runner != null:
@@ -7565,6 +7604,10 @@ func _on_network_command_received(command: Dictionary, sender_info: Dictionary) 
 	_handle_request(peer_id, command)
 
 func _on_match_closed(match_id: String, room_id: String, final_status: String, match_result: Dictionary = {}) -> void:
+	if final_status == MatchSessionScript.STATUS_FINISHED and match_history_store != null:
+		# The match worker committed its file before reporting completion. Capture
+		# it for the archive even when nobody is reading the ladder or match history.
+		match_history_store.get_recorded_match_entry(match_id)
 	if room_id.is_empty() or not rooms_by_id.has(room_id):
 		return
 	var room: LobbyRoom = rooms_by_id[room_id]

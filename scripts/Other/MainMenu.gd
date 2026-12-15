@@ -106,6 +106,15 @@ const LOCAL_BOT_RESULT_CONFIRM_GRACE_SECONDS := 3.5
 # Nothing retried the lobby once its automatic reconnect budget ran out, so
 # queued results waited for the player to sign in again by hand.
 const OFFLINE_LOBBY_RETRY_INTERVAL_SECONDS := 60.0
+# A submitted batch can go unanswered for a while: the lobby holds requests
+# that need its history until its post-restart load lands. Keep offering what
+# is still queued; the lobby ignores match ids it has already recorded.
+const OFFLINE_BOT_RESULTS_RETRY_INTERVAL_SECONDS := 5.0
+# A signed-in lobby leaves a rated seek out of its list for a moment while it
+# seats a player in it. A cached seek waits this long for the live one before
+# standing in, so the list does not flicker. An unreachable lobby has no live
+# list to wait for, so its cached seeks show at once.
+const CACHED_BOT_SEEK_STANDIN_DELAY_SECONDS := 8.0
 const CACHED_BOT_SEEK_STATUS_TEXT := "Click a seek to join."
 const LEGACY_JOIN_WHILE_IN_ROOM_ERROR := "Leave your current room before joining a new one."
 const STARTUP_MENU_FADE_SECONDS := 0.25
@@ -223,6 +232,8 @@ var _cached_bot_pack_profile_id: String = "~none~"
 var _cached_bot_pack_received_msec: int = 0
 var _cached_bot_seek_rows: Array[Dictionary] = []
 var _cached_bot_seek_stamp: String = ""
+# Per rated format, when a signed-in lobby was first seen not listing its seek.
+var _cached_bot_seek_wait_since_msec: Dictionary = {}
 var _cached_bot_seek_rng := RandomNumberGenerator.new()
 var _last_cached_bot_list_id: String = ""
 var _known_ranked_state_by_best_of: Dictionary = {}
@@ -232,6 +243,7 @@ var _pending_local_bot_result: Dictionary = {}
 var _offline_bot_pack_request_msec: int = 0
 var _offline_bot_results_flush_in_flight: bool = false
 var _offline_bot_results_flush_serial: int = 0
+var _offline_bot_results_retry_elapsed: float = 0.0
 var _offline_lobby_retry_elapsed: float = 0.0
 var _bot_match_live: Array = []
 var _seek_action_row: VBoxContainer
@@ -10958,7 +10970,10 @@ func _launch_local_bot_match(match_info: Dictionary) -> void:
 	if mock_game != null and not mock_game.local_ranked_match_ended.is_connected(_on_local_bot_match_game_ended):
 		mock_game.local_ranked_match_ended.connect(_on_local_bot_match_game_ended)
 	_flush_pending_spectator_approvals()
-	_begin_local_bot_spectate_advertising(local_match_info, mock_game)
+	if not bool(match_info.get("offline_bot_match", false)):
+		# The lobby has no assignment for a match served from the bot pack, so
+		# there is nothing it could broker spectators into.
+		_begin_local_bot_spectate_advertising(local_match_info, mock_game)
 
 ## A local bot match ended. A result counts as delivered only once the lobby
 ## confirms it: while the lobby is signed in it is reported live and kept
@@ -10990,16 +11005,15 @@ func _on_local_bot_match_confirmed(success: bool, ranked_result: Dictionary, _me
 	_maybe_request_profile_summary()
 
 
-## The seek rows to show: the lobby's own list, plus the rated bot seeks
-## served from the bot pack whenever the lobby is not signed in. One rule
-## covers every transition: the cached rows appear when the connection drops,
-## the live rows take over as soon as the lobby is back, and a cached row
-## always yields to the live seek for the same format.
+## The seek rows to show: the lobby's own list, plus a rated bot seek from the
+## bot pack for any rated format the lobby is not listing. One rule covers
+## every transition: the cached rows carry the list while the lobby is
+## unreachable, they keep carrying it after sign-in while the lobby warms up
+## (it lists no rated seeks until its history load lands), and each one
+## yields to the lobby's live seek for the same format as soon as that exists.
 func _get_seek_rows_for_display() -> Array[Dictionary]:
 	var rows: Array[Dictionary] = []
 	rows.assign(_open_seek_rooms)
-	if _has_active_lobby_connection():
-		return rows
 	if _cached_bot_seek_stamp != _get_cached_bot_seek_stamp():
 		_rebuild_cached_bot_seek_rows()
 	if _cached_bot_seek_rows.is_empty():
@@ -11009,17 +11023,33 @@ func _get_seek_rows_for_display() -> Array[Dictionary]:
 		if not bool(row.get("host_is_bot", false)):
 			break
 		insert_at += 1
+	var signed_in := _has_active_lobby_connection()
+	var now_msec := Time.get_ticks_msec()
 	for cached_row in _cached_bot_seek_rows:
-		if _seek_rows_have_format(rows, true, int(cached_row.get("best_of", 1))):
+		var best_of := int(cached_row.get("best_of", 1))
+		if _seek_rows_have_format(rows, true, best_of):
+			_cached_bot_seek_wait_since_msec.erase(best_of)
 			continue
+		if signed_in:
+			var waiting_since := int(_cached_bot_seek_wait_since_msec.get(best_of, 0))
+			if waiting_since == 0:
+				_cached_bot_seek_wait_since_msec[best_of] = now_msec
+				continue
+			if now_msec - waiting_since < int(CACHED_BOT_SEEK_STANDIN_DELAY_SECONDS * 1000.0):
+				continue
 		rows.insert(insert_at, cached_row)
 		insert_at += 1
 	return rows
 
 
+## Whether the lobby is already listing a joinable bot seek for this format.
+## A bot room that is live is a match in progress, not a seek, so it does not
+## replace the cached row.
 func _seek_rows_have_format(rows: Array[Dictionary], is_ranked: bool, best_of: int) -> bool:
 	for row in rows:
 		if not bool(row.get("host_is_bot", false)):
+			continue
+		if str(row.get("status", "")).strip_edges().to_lower() == LobbyProtocolScript.STATUS_IN_MATCH:
 			continue
 		if _get_room_is_ranked(row) == is_ranked and _get_room_best_of(row) == best_of:
 			return true
@@ -11235,10 +11265,13 @@ func _on_cached_bot_seek_clicked(room_data: Dictionary) -> void:
 		status_label.text = "Choose a saved legal deck before joining a seek."
 		return
 	status_label.text = "Match found. Starting the bot challenge..."
-	# Nothing about this match needs the lobby. Stop its handshakes and
-	# reconnect timers until play returns to the menu, which restores the
-	# lobby session as it does after practice.
-	_suspend_lobby_for_practice()
+	# While the lobby is unreachable, stop its handshakes and reconnect timers
+	# until play returns to the menu, which restores the lobby session as it
+	# does after practice. A lobby that is signed in stays connected, exactly
+	# as for a lobby-assigned bot challenge: it may still be warming up after
+	# a restart, and the result is handed to it as soon as it is ready.
+	if not _has_active_lobby_connection():
+		_suspend_lobby_for_practice()
 	call_deferred("_launch_cached_bot_match", bot.duplicate(true), int(room_data.get("best_of", 1)))
 
 
@@ -11452,9 +11485,13 @@ func _flush_offline_bot_results() -> void:
 	var account_id := str(lobby_client.current_account_id).strip_edges()
 	if account_id.is_empty():
 		return
+	var now_unix := int(Time.get_unix_time_from_system())
 	var batch: Array = []
 	for entry in _local_profile_store.get_offline_bot_results(_local_profile_id):
 		if str(entry.get("account_id", "")) != account_id:
+			continue
+		if int(entry.get("retry_after_unix", 0)) > now_unix:
+			# The lobby has said it will take this one once its day rolls over.
 			continue
 		batch.append(_make_offline_bot_result_payload(entry))
 		if batch.size() >= LobbyProtocolScript.OFFLINE_BOT_RESULT_BATCH_LIMIT:
@@ -11493,11 +11530,17 @@ func _make_offline_bot_result_payload(entry: Dictionary) -> Dictionary:
 
 ## The lobby's verdict on a submitted batch. Recorded results leave the
 ## queue. So does one the lobby refused for good, with a note, so a single
-## bad entry can never wedge the queue; one it will take tomorrow stays.
+## bad entry can never wedge the queue. One it will take tomorrow is held
+## until then, so the periodic retry does not keep asking about it.
 func _on_offline_bot_results_confirmed(results: Array, _message: String) -> void:
 	_offline_bot_results_flush_in_flight = false
 	if _local_profile_store == null or _local_profile_id.is_empty():
 		return
+	var queued: Array[Dictionary] = _local_profile_store.get_offline_bot_results(_local_profile_id)
+	var now_unix := int(Time.get_unix_time_from_system())
+	# The lobby counts its daily cap in UTC days.
+	@warning_ignore("integer_division")
+	var next_lobby_day_unix := (now_unix / 86400 + 1) * 86400 + 60
 	var settled: Array = []
 	var retry_later := false
 	for raw_confirmed in results:
@@ -11512,7 +11555,18 @@ func _on_offline_bot_results_confirmed(results: Array, _message: String) -> void
 			var ranked_result: Dictionary = confirmed.get("ranked_result", {}) if confirmed.get("ranked_result", {}) is Dictionary else {}
 			_apply_confirmed_result_to_result_screen(match_id, ranked_result)
 		elif bool(confirmed.get("retry", false)):
-			retry_later = true
+			# The lobby's clock decides when its day rolls over. Working it out
+			# here instead would make a reply that crosses midnight cost a day.
+			var retry_after_unix := int(confirmed.get("retry_after_unix", 0))
+			if retry_after_unix <= now_unix:
+				retry_after_unix = next_lobby_day_unix
+			var was_held := false
+			for entry in queued:
+				if str(entry.get("match_id", "")) == match_id:
+					was_held = int(entry.get("retry_after_unix", 0)) > now_unix
+			_local_profile_store.update_offline_bot_result(_local_profile_id, match_id, {"retry_after_unix": retry_after_unix})
+			if not was_held:
+				retry_later = true
 		else:
 			settled.append(match_id)
 			var reason := str(confirmed.get("message", "")).strip_edges()
@@ -11568,8 +11622,10 @@ func _apply_cached_bot_seek_status() -> void:
 
 ## After the automatic reconnect budget runs out nothing retried the lobby,
 ## so results queued during an outage waited for the player to sign in by
-## hand. Retry at a low frequency while the multiplayer screen is open.
+## hand. Retry at a low frequency while the multiplayer screen is open, and
+## keep re-offering queued results to a lobby that has not answered yet.
 func _poll_offline_lobby_retry(delta: float) -> void:
+	_poll_offline_bot_results_flush(delta)
 	if not _should_retry_offline_lobby():
 		_offline_lobby_retry_elapsed = 0.0
 		return
@@ -11578,6 +11634,19 @@ func _poll_offline_lobby_retry(delta: float) -> void:
 		return
 	_offline_lobby_retry_elapsed = 0.0
 	_maybe_connect_authenticated_lobby("Connecting to lobby...")
+
+
+func _poll_offline_bot_results_flush(delta: float) -> void:
+	_offline_bot_results_retry_elapsed += delta
+	if _offline_bot_results_retry_elapsed < OFFLINE_BOT_RESULTS_RETRY_INTERVAL_SECONDS:
+		return
+	_offline_bot_results_retry_elapsed = 0.0
+	if _offline_bot_results_flush_in_flight or not _has_active_lobby_connection():
+		return
+	if _local_profile_store == null or _local_profile_id.is_empty():
+		return
+	if _local_profile_store.get_offline_bot_result_count(_local_profile_id) > 0:
+		_flush_offline_bot_results()
 
 
 func _should_retry_offline_lobby() -> bool:

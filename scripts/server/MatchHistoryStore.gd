@@ -14,15 +14,19 @@ const RECORD_FIELD_BY_RESULT := {"win": "wins", "loss": "losses", "draw": "draws
 ## results directory changed, and fall back to a slow periodic rescan for
 ## filesystems whose directory mtime does not move on create/delete.
 const DEDICATED_RESULTS_FALLBACK_SCAN_MSEC := 30000
-## How many parsed entries the results cache keeps. The cache exists to make
-## in-process rescans cheap; a cold start still re-parses files beyond it.
-const DEDICATED_RESULTS_CACHE_ENTRY_CAP := 200
+## Full parsed results are sharded by the first byte of their filename hash.
+## The archive is disposable. Each result JSON remains the durable record.
+const DEDICATED_RESULTS_ARCHIVE_VERSION := 1
 ## Initial-load entries are indexed in batches of this size on the main thread
 ## so the apply step never freezes the lobby in one long frame.
 const DEDICATED_APPLY_BATCH_ENTRIES := 2000
 
 var _storage_file_name: String = DEFAULT_STORAGE_FILE_NAME
 var _uses_dedicated_results: bool
+var _writes_dedicated_results_archive: bool
+var _archive_write_thread: Thread
+var _pending_archive_updates: Dictionary = {}
+var _archive_write_generation := 0
 var _matches_by_id: Dictionary = {}
 var _history_ids_by_profile_id: Dictionary = {}
 var _ranked_history_ids_by_account_id: Dictionary = {}
@@ -50,8 +54,7 @@ var _dedicated_load_started_msec: int = -1
 var _last_load_stats: Dictionary = {}
 var _pending_apply_entries: Array = []
 var _pending_apply_next_index: int = 0
-var _pending_apply_cache_path: String = ""
-var _pending_apply_cache_data = null
+var _pending_apply_cache_data: Dictionary = {}
 var _pending_apply_stats: Dictionary = {}
 var _player_ladder_cache: Dictionary = {}
 var _player_ladder_cache_season: int = -1
@@ -64,8 +67,10 @@ var _loaded: bool = false
 # or Bronze player who just lost is served against a quarantined bad bot.
 var _serve_quarantined_next: Dictionary = {}
 
-func _init(storage_file_name: String = DEFAULT_STORAGE_FILE_NAME, uses_dedicated_results: bool = false) -> void:
+func _init(storage_file_name: String = DEFAULT_STORAGE_FILE_NAME, uses_dedicated_results: bool = false,
+		writes_dedicated_results_archive: bool = false) -> void:
 	_uses_dedicated_results = uses_dedicated_results
+	_writes_dedicated_results_archive = writes_dedicated_results_archive
 	_storage_file_name = storage_file_name.strip_edges()
 	if _storage_file_name.is_empty():
 		_storage_file_name = DEFAULT_STORAGE_FILE_NAME
@@ -143,7 +148,7 @@ func record_completed_match(
 			entry["bot_deck_results"] = bot_results
 		if match_session.is_bot_self_play():
 			entry["bot_battle"] = bot_battle.duplicate(true)
-		var file_name := "%s.json" % match_id.sha256_text()
+		var file_name := dedicated_result_file_name(match_id)
 		var result_path := _get_dedicated_results_dir().path_join(file_name)
 		if FileAccess.file_exists(result_path):
 			var existing := JsonStoreScript.load_dictionary(result_path, {}, "MatchHistoryStore")
@@ -153,9 +158,11 @@ func record_completed_match(
 				if not _matches_by_id.has(match_id):
 					_matches_by_id[match_id] = existing
 					_index_result(existing)
+					_queue_archive_entry(file_name)
 				return {"success": true, "message": "", "entry": existing}
 		if not JsonStoreScript.save_json(result_path, entry, "MatchHistoryStore"):
 			return {"success": false, "message": "Could not save dedicated match result.", "entry": {}}
+		_queue_archive_entry(file_name)
 		_ensure_loaded()
 		_dedicated_result_files_loaded[file_name] = true
 		if not _matches_by_id.has(match_id):
@@ -992,8 +999,37 @@ func get_match_entry(match_id: String) -> Dictionary:
 		# one scan before the caller concludes there is no authoritative result.
 		_load_dedicated_results(true)
 		entry = _get_match_entry(resolved_match_id)
-	entry.erase("_slim_cached")
 	return entry
+
+## Result files are named after their match id (see record_completed_match).
+static func dedicated_result_file_name(match_id: String) -> String:
+	return "%s.json" % match_id.sha256_text()
+
+## A recorded result by match id, for a caller that only needs to know whether
+## that one result already exists, such as a client resubmitting a result it
+## never saw confirmed. Never scans the results directory: a miss in memory is
+## settled by looking for the one file named after the match id, so a batch of
+## new results costs a batch of file checks rather than a batch of directory
+## scans. get_match_entry() remains the call for a result a match runtime may
+## have just committed, where noticing it promptly is the point.
+func get_recorded_match_entry(match_id: String) -> Dictionary:
+	var resolved_match_id := match_id.strip_edges()
+	if resolved_match_id.is_empty():
+		return {}
+	_ensure_loaded()
+	var entry := _get_match_entry(resolved_match_id)
+	if not entry.is_empty() or not _uses_dedicated_results:
+		return entry
+	var file_name := dedicated_result_file_name(resolved_match_id)
+	var result_path := _get_dedicated_results_dir().path_join(file_name)
+	var loaded := JsonStoreScript.load_dictionary(result_path, {}, "MatchHistoryStore")
+	if loaded.is_empty() or str(loaded.get("match_id", "")) != resolved_match_id:
+		return {}
+	_dedicated_result_files_loaded[file_name] = true
+	_matches_by_id[resolved_match_id] = loaded
+	_index_result(loaded)
+	_queue_archive_entry(file_name)
+	return loaded.duplicate(true)
 
 
 ## Every recorded result for one bracket pairing, used to recover a result when
@@ -1017,9 +1053,7 @@ func find_tournament_match_entries(tournament_id: String, match_key: String) -> 
 			continue
 		if str(entry.get("tournament_match_key", "")).strip_edges() != resolved_key:
 			continue
-		var copy := entry.duplicate(true)
-		copy.erase("_slim_cached")
-		entries.append(copy)
+		entries.append(entry.duplicate(true))
 	if entries.is_empty() and _uses_dedicated_results:
 		# Same reasoning as get_match_entry(): a pairing's result file can be
 		# newer than the scan gate, and this lookup is what recovers a bracket
@@ -1040,21 +1074,7 @@ func find_tournament_match_entries(tournament_id: String, match_key: String) -> 
 
 func _get_match_entry(match_id: String) -> Dictionary:
 	var entry = _matches_by_id.get(match_id, {})
-	if not (entry is Dictionary):
-		return {}
-	var entry_dict: Dictionary = (entry as Dictionary).duplicate(true)
-	# Slim cached entries lack bot_deck_results / bot_battle. Load the full
-	# entry from the individual result file when those fields are needed.
-	if bool(entry_dict.get("_slim_cached", false)) and _uses_dedicated_results:
-		var file_name := "%s.json" % match_id.sha256_text()
-		var results_dir := _get_dedicated_results_dir()
-		var full_entry := JsonStoreScript.load_dictionary(results_dir.path_join(file_name), {}, "MatchHistoryStore")
-		if not full_entry.is_empty():
-			full_entry.erase("_slim_cached")
-			_matches_by_id[match_id] = full_entry
-			return full_entry.duplicate(true)
-		entry_dict.erase("_slim_cached")
-	return entry_dict
+	return (entry as Dictionary).duplicate(true) if entry is Dictionary else {}
 
 func _get_player_entry_for_profile(entry: Dictionary, profile_id: String) -> Dictionary:
 	for raw_player_entry in entry.get("players", []):
@@ -1165,7 +1185,7 @@ func _get_dedicated_results_dir() -> String:
 	return _get_storage_path().get_basename() + "_results"
 
 func _get_dedicated_results_cache_path() -> String:
-	return _get_storage_path().get_basename() + "_results_cache.json"
+	return _get_dedicated_results_dir() + "_archive"
 
 ## `force` skips the mtime/interval gates. Bracket resolution asks for one
 ## specific match id at the moment its runtime reports STATUS_FINISHED, and on
@@ -1200,175 +1220,105 @@ func _load_dedicated_results(force: bool = false) -> void:
 		if dir_modified == _dedicated_results_dir_mtime:
 			if since_scan < DEDICATED_RESULTS_FALLBACK_SCAN_MSEC:
 				return
-	# Prune an oversized cache before parsing so we never try to read 80+ MB.
-	var cache_path := _get_dedicated_results_cache_path()
-	var cache_file_size := 0
-	if FileAccess.file_exists(cache_path):
-		var size_file := FileAccess.open(cache_path, FileAccess.READ)
-		if size_file != null:
-			cache_file_size = size_file.get_length()
-			size_file.close()
-	if cache_file_size > 8 * 1024 * 1024:
-		DirAccess.remove_absolute(cache_path)
-		DirAccess.remove_absolute(cache_path + ".bak")
-	var scan_result := _scan_dedicated_results_worker(
-		results_dir,
-		cache_path,
-		_dedicated_result_files_loaded.duplicate()
-	)
+	var scan_result := _scan_dedicated_results_worker(results_dir, "", _dedicated_result_files_loaded.duplicate(),
+		_writes_dedicated_results_archive)
 	_apply_dedicated_results_scan(scan_result)
 	_dedicated_results_loaded = true
 	_dedicated_results_dir_mtime = dir_modified
 	_dedicated_results_last_scan_msec = Time.get_ticks_msec()
 
 static func _scan_dedicated_results_worker(
-	results_dir: String,
-	cache_path: String,
-	already_loaded: Dictionary
+	results_dir: String, archive_dir: String, already_loaded: Dictionary, collect_updates: bool
 ) -> Dictionary:
-	# Subprocess-written results must be discovered promptly, but parsing all
-	# of them on every cold start made the lobby take minutes to become
-	# responsive, so parsed entries are cached keyed by file name. The cache is
-	# capped to the DEDICATED_RESULTS_CACHE_ENTRY_CAP most recent files and its
-	# slim entries omit the large per-bot fields, so a cold start still re-parses
-	# everything older; slim copies are only built for entries that survive the
-	# cap. Keep this worker pure (no instance state mutation) so background
-	# loading never races with main-thread queries. Phase timings and counts are
-	# returned in the "stats" key so the main thread can log the cold-start cost.
 	var started_msec := Time.get_ticks_msec()
 	var loaded_entries: Array[Dictionary] = []
-	var stats := {"files": 0, "cached": 0, "parsed": 0}
+	var stats := {"files": 0, "cached": 0, "parsed": 0, "shards": 0}
+	var updates := {}
 	if not DirAccess.dir_exists_absolute(results_dir):
-		return {"loaded_entries": loaded_entries, "stats": stats}
-	# A cache that grew past the JSON store cap can no longer be written and
-	# only slows every scan down (parsing 80+ MB on the main thread blocks the
-	# WebSocket server and causes 502s). Drop it and rebuild from the
-	# individual result files.
-	var cache_file_size := 0
-	if FileAccess.file_exists(cache_path):
-		var size_file := FileAccess.open(cache_path, FileAccess.READ)
-		if size_file != null:
-			cache_file_size = size_file.get_length()
-			size_file.close()
-	if cache_file_size > 8 * 1024 * 1024:
-		DirAccess.remove_absolute(cache_path)
-		DirAccess.remove_absolute(cache_path + ".bak")
-		cache_file_size = 0
-	# JsonStore already returns a private deep copy of the parsed file, so the
-	# cache dictionaries can be edited in place instead of being copied again
-	# (that second copy doubled the main-thread cost of every result scan).
-	var cache: Dictionary = JsonStoreScript.load_dictionary(cache_path, {}, "MatchHistoryStore", false)
-	var cache_msec := Time.get_ticks_msec() - started_msec
-	var cached_entries: Dictionary = {}
-	if cache.has("entries") and cache["entries"] is Dictionary:
-		cached_entries = cache["entries"]
-	var cached_loaded: Dictionary = {}
-	if cache.has("loaded") and cache["loaded"] is Dictionary:
-		cached_loaded = cache["loaded"]
-	# Version 2 slim entries carry the bot-results marker that lets the store
-	# rehydrate bot matches from their individual result files. Older caches
-	# predate the marker and would hide bot results, so rebuild them.
-	if int(cache.get("cache_version", 0)) < 2:
-		cached_entries = {}
-		cached_loaded = {}
-
-	var list_started_msec := Time.get_ticks_msec()
-	var current_files: Array[String] = []
+		return {"loaded_entries": loaded_entries, "cache_data": updates, "stats": stats}
+	var files_by_shard := {}
 	for file_name in DirAccess.get_files_at(results_dir):
-		if file_name.ends_with(".json"):
-			current_files.append(file_name)
-	var list_msec := Time.get_ticks_msec() - list_started_msec
-	stats["files"] = current_files.size()
-
-	var current_file_set := {}
-	for file_name in current_files:
-		current_file_set[file_name] = true
-
-	var parse_started_msec := Time.get_ticks_msec()
-	var cache_changed := false
-	# Entries parsed fresh this scan are kept apart from the cached set until
-	# the cap decides which ones survive: building a slim copy of every fresh
-	# entry only for the cap to discard nearly all of them doubled the parse
-	# cost of a cold start.
-	var fresh_entries: Dictionary = {}
-	for file_name in current_files:
-		if already_loaded.has(file_name):
+		if not file_name.ends_with(".json"):
 			continue
-		var entry: Dictionary = {}
-		var is_cached := false
-		if cached_entries.has(file_name) and cached_entries[file_name] is Dictionary:
-			entry = (cached_entries[file_name] as Dictionary).duplicate(true)
-			is_cached = true
-			stats["cached"] = int(stats["cached"]) + 1
-		else:
-			entry = JsonStoreScript.load_dictionary(results_dir.path_join(file_name), {}, "MatchHistoryStore")
-			fresh_entries[file_name] = entry
-			stats["parsed"] = int(stats["parsed"]) + 1
-		var match_id := str(entry.get("match_id", ""))
-		if match_id.is_empty() or not (entry.get("players") is Array):
-			continue
-		if is_cached:
-			entry["_slim_cached"] = true
-		cached_loaded[file_name] = true
-		loaded_entries.append({
-			"file_name": file_name,
-			"entry": entry,
-		})
-	var parse_msec := Time.get_ticks_msec() - parse_started_msec
-	stats["list_msec"] = list_msec
-	stats["cache_msec"] = cache_msec
-	stats["parse_msec"] = parse_msec
+		stats["files"] += 1
+		if not already_loaded.has(file_name):
+			var shard := _archive_shard_name(file_name) if not archive_dir.is_empty() else ""
+			(files_by_shard.get_or_add(shard, []) as Array).append(file_name)
+	stats["list_msec"] = Time.get_ticks_msec() - started_msec
+	var cache_usec := 0
+	var parse_usec := 0
+	for shard: String in files_by_shard:
+		var cache_start := Time.get_ticks_usec()
+		var cached := _read_archive_shard(archive_dir.path_join(shard)) if not shard.is_empty() else {}
+		if not cached.is_empty():
+			stats["shards"] += 1
+		cache_usec += Time.get_ticks_usec() - cache_start
+		for file_name: String in files_by_shard[shard]:
+			var result_path := results_dir.path_join(file_name)
+			var cached_record = cached.get(file_name, {})
+			var entry: Dictionary = {}
+			if cached_record is Dictionary and not cached_record.is_empty():
+				cache_start = Time.get_ticks_usec()
+				var modified := FileAccess.get_modified_time(result_path)
+				# Modification times are in seconds. A file read in the same
+				# second it was written must be verified again on the next boot.
+				if modified > 0 and modified == int(cached_record.get("modified", 0)) \
+						and modified < int(cached_record.get("read_at", 0)):
+					var cached_entry = cached_record.get("entry", {})
+					if _is_dedicated_result(cached_entry):
+						entry = cached_entry
+				cache_usec += Time.get_ticks_usec() - cache_start
+			if entry.is_empty():
+				var parse_start := Time.get_ticks_usec()
+				var record := _read_archive_record(result_path)
+				parse_usec += Time.get_ticks_usec() - parse_start
+				entry = record["entry"]
+				stats["parsed"] += 1
+				if not _is_dedicated_result(entry):
+					continue
+				if collect_updates and int(record["modified"]) > 0:
+					updates[file_name] = record
+			else:
+				stats["cached"] += 1
+			loaded_entries.append({"file_name": file_name, "entry": entry})
+	@warning_ignore("integer_division")
+	stats["cache_msec"] = cache_usec / 1000
+	@warning_ignore("integer_division")
+	stats["parse_msec"] = parse_usec / 1000
 	stats["scan_msec"] = Time.get_ticks_msec() - started_msec
+	return {"loaded_entries": loaded_entries, "cache_data": updates, "stats": stats}
 
-	# Drop cache entries for files that no longer exist.
-	for cached_name in cached_entries.keys().duplicate():
-		if not current_file_set.has(cached_name):
-			cached_entries.erase(cached_name)
-			cached_loaded.erase(cached_name)
-			cache_changed = true
+static func _is_dedicated_result(entry: Variant) -> bool:
+	return entry is Dictionary and not str(entry.get("match_id", "")).is_empty() and entry.get("players") is Array
 
-	# Cap the cache to the most recent entries so it cannot grow past the JSON
-	# store limit again. Individual result files still exist on disk and are
-	# re-parsed on demand for the rare lookup of an old match. Slim copies are
-	# built here, only for the fresh entries that survive the cap.
-	var cap_candidates: Array = cached_entries.keys() + fresh_entries.keys()
-	var keep: Dictionary = {}
-	if cap_candidates.size() > DEDICATED_RESULTS_CACHE_ENTRY_CAP:
-		cap_candidates.sort()
-		for index in range(cap_candidates.size() - DEDICATED_RESULTS_CACHE_ENTRY_CAP, cap_candidates.size()):
-			keep[cap_candidates[index]] = true
-	else:
-		for name in cap_candidates:
-			keep[name] = true
-	for cached_name in cached_entries.keys().duplicate():
-		if not keep.has(cached_name):
-			cached_entries.erase(cached_name)
-			cached_loaded.erase(cached_name)
-			cache_changed = true
-	for fresh_name in fresh_entries.keys():
-		if not keep.has(fresh_name):
-			continue
-		var fresh_entry: Dictionary = fresh_entries[fresh_name]
-		var slim_entry := fresh_entry.duplicate(true)
-		slim_entry.erase("bot_deck_results")
-		slim_entry.erase("bot_battle")
-		slim_entry["_slim_cached"] = true
-		slim_entry["_has_bot_deck_results"] = fresh_entry.has("bot_deck_results") or fresh_entry.has("bot_deck_result")
-		cached_entries[fresh_name] = slim_entry
-		cache_changed = true
+static func _read_archive_record(result_path: String) -> Dictionary:
+	var read_at := int(Time.get_unix_time_from_system())
+	var modified := FileAccess.get_modified_time(result_path)
+	var entry := JsonStoreScript.load_primary_dictionary(result_path)
+	if not _is_dedicated_result(entry):
+		# A backup can still supply an in-memory result. Its contents cannot
+		# stand in for the primary's modification time in the archive.
+		return {"entry": JsonStoreScript.load_dictionary(result_path, {}, "MatchHistoryStore"), "modified": 0}
+	if FileAccess.get_modified_time(result_path) != modified:
+		modified = 0
+	return {"entry": entry, "modified": modified, "read_at": read_at}
 
-	if cache_changed:
-		var cache_data := {
-			"cache_version": 2,
-			"file_count": current_files.size(),
-			"entries": cached_entries,
-			"loaded": cached_loaded,
-		}
-		# Return the cache data for deferred saving on the main thread instead
-		# of writing synchronously (which blocks the WebSocket server).
-		return {"loaded_entries": loaded_entries, "cache_data": cache_data, "cache_path": cache_path, "stats": stats}
+static func _archive_shard_name(file_name: String) -> String:
+	var prefix := file_name.left(2)
+	if prefix.length() != 2 or not "0123456789abcdef".contains(prefix[0]) or not "0123456789abcdef".contains(prefix[1]):
+		prefix = file_name.sha256_text().left(2)
+	return prefix + ".bin"
 
-	return {"loaded_entries": loaded_entries, "stats": stats}
+static func _read_archive_shard(path: String) -> Dictionary:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() < 4:
+		return {}
+	# bytes_to_var decodes built-in values without instantiating objects.
+	var decoded = bytes_to_var(file.get_buffer(file.get_length()))
+	if not decoded is Dictionary or int(decoded.get("version", 0)) != DEDICATED_RESULTS_ARCHIVE_VERSION:
+		return {}
+	var entries = decoded.get("entries", {})
+	return entries if entries is Dictionary else {}
 
 ## Synchronous full apply, used by the incremental rescan path where only a
 ## handful of new files were parsed. The initial load goes through
@@ -1376,10 +1326,7 @@ static func _scan_dedicated_results_worker(
 func _apply_dedicated_results_scan(scan_result: Dictionary) -> void:
 	var entries: Array = scan_result.get("loaded_entries", [])
 	_apply_dedicated_results_entries(entries, 0, entries.size())
-	_queue_scan_cache_save(
-		str(scan_result.get("cache_path", "")).strip_edges(),
-		scan_result.get("cache_data", null)
-	)
+	_queue_scan_cache_save(scan_result.get("cache_data", {}))
 
 func _apply_dedicated_results_entries(entries: Array, start_index: int, stop_index: int) -> void:
 	for index in range(start_index, stop_index):
@@ -1398,29 +1345,93 @@ func _apply_dedicated_results_entries(entries: Array, start_index: int, stop_ind
 		_dedicated_result_files_loaded[file_name] = true
 		if _matches_by_id.has(match_id):
 			continue
-		if bool(entry.get("_slim_cached", false)) and bool(entry.get("_has_bot_deck_results", false)):
-			# Slim cache entries drop bot_deck_results to keep the cache file
-			# small. Bot queries (pool refresh, record pages, recent matches)
-			# need those rows, so load the full entry from its individual
-			# result file before indexing it.
-			var full_entry := JsonStoreScript.load_dictionary(
-				_get_dedicated_results_dir().path_join(file_name), {}, "MatchHistoryStore"
-			)
-			if not full_entry.is_empty():
-				full_entry.erase("_slim_cached")
-				entry = full_entry
 		_matches_by_id[match_id] = entry
 		_index_result(entry)
 
-func _queue_scan_cache_save(cache_path: String, cache_data) -> void:
-	if cache_data is Dictionary and not (cache_data as Dictionary).is_empty():
-		if not cache_path.is_empty():
-			call_deferred("_save_dedicated_results_cache", cache_path, cache_data)
+func _queue_archive_entry(file_name: String) -> void:
+	# A direct write or lookup skips the next directory scan. Have the archive
+	# worker read the committed file so the archived value matches its JSON.
+	_queue_scan_cache_save({file_name: null})
+
+func _queue_scan_cache_save(cache_data: Dictionary) -> void:
+	if not _writes_dedicated_results_archive or cache_data.is_empty():
+		return
+	var schedule_save := _pending_archive_updates.is_empty() and _archive_write_thread == null
+	_pending_archive_updates.merge(cache_data, true)
+	if schedule_save:
+		call_deferred("_flush_archive_updates")
+
+func _flush_archive_updates() -> void:
+	if _archive_write_thread != null or _pending_archive_updates.is_empty():
+		return
+	var updates := _pending_archive_updates
+	_pending_archive_updates = {}
+	_save_dedicated_results_cache(_get_dedicated_results_cache_path(), updates)
 
 func _save_dedicated_results_cache(cache_path: String, cache_data: Dictionary) -> void:
-	# Deferred from the scan so the main thread is never blocked by a large
-	# JSON serialization during match finalization.
-	JsonStoreScript.save_json(cache_path, cache_data, "MatchHistoryStore", true)
+	_archive_write_generation += 1
+	_archive_write_thread = Thread.new()
+	var start_error := _archive_write_thread.start(_thread_save_results_archive.bind(
+		cache_path, _get_dedicated_results_dir(), cache_data, _archive_write_generation
+	), Thread.PRIORITY_LOW)
+	if start_error != OK:
+		_archive_write_thread = null
+		push_warning("MatchHistoryStore: could not start the result archive writer (%s)." % error_string(start_error))
+
+func _thread_save_results_archive(archive_dir: String, results_dir: String, updates: Dictionary, generation: int) -> void:
+	_write_results_archive(archive_dir, results_dir, updates)
+	call_deferred("_finish_results_archive_write", generation)
+
+func _finish_results_archive_write(generation: int) -> void:
+	if _archive_write_thread == null or generation != _archive_write_generation:
+		return
+	_archive_write_thread.wait_to_finish()
+	_archive_write_thread = null
+	_flush_archive_updates()
+
+func wait_for_archive_save() -> void:
+	_flush_archive_updates()
+	while _archive_write_thread != null:
+		_finish_results_archive_write(_archive_write_generation)
+
+static func _write_results_archive(archive_dir: String, results_dir: String, updates: Dictionary) -> void:
+	if DirAccess.make_dir_recursive_absolute(archive_dir) != OK:
+		push_warning("MatchHistoryStore: could not create result archive at %s." % archive_dir)
+		return
+	var updates_by_shard := {}
+	for file_name: String in updates:
+		var shard_updates: Dictionary = updates_by_shard.get_or_add(_archive_shard_name(file_name), {})
+		shard_updates[file_name] = updates[file_name]
+	for shard: String in updates_by_shard:
+		var path := archive_dir.path_join(shard)
+		var entries := _read_archive_shard(path)
+		var shard_updates: Dictionary = updates_by_shard[shard]
+		var changed := false
+		for file_name: String in shard_updates:
+			var record = shard_updates[file_name]
+			if record == null or int(record["modified"]) >= int(record["read_at"]):
+				var result_path := results_dir.path_join(file_name)
+				var now := Time.get_unix_time_from_system()
+				# Wait out the timestamp's one-second granularity on the writer
+				# thread, then read the file again before committing the archive.
+				if FileAccess.get_modified_time(result_path) == int(now):
+					OS.delay_msec(ceili((floorf(now) + 1.0 - now) * 1000.0) + 1)
+				record = _read_archive_record(result_path)
+			if int(record["modified"]) > 0:
+				entries[file_name] = record
+				changed = true
+		if not changed:
+			continue
+		var temp_path := "%s.%d.tmp" % [path, OS.get_process_id()]
+		var file := FileAccess.open(temp_path, FileAccess.WRITE)
+		if file == null:
+			push_warning("MatchHistoryStore: could not write archive shard %s." % path)
+			continue
+		var saved := file.store_buffer(var_to_bytes({"version": DEDICATED_RESULTS_ARCHIVE_VERSION, "entries": entries}))
+		file.close()
+		if not saved or DirAccess.rename_absolute(temp_path, path) != OK:
+			DirAccess.remove_absolute(temp_path)
+			push_warning("MatchHistoryStore: could not replace archive shard %s." % path)
 
 func begin_load_dedicated_results_async() -> void:
 	if _dedicated_results_loaded or _dedicated_results_loading:
@@ -1434,26 +1445,28 @@ func begin_load_dedicated_results_async() -> void:
 	var results_dir := _get_dedicated_results_dir()
 	var cache_path := _get_dedicated_results_cache_path()
 	var already_loaded := _dedicated_result_files_loaded.duplicate()
+	var collect_updates := _writes_dedicated_results_archive
 	_dedicated_load_thread = Thread.new()
 	var start_error := _dedicated_load_thread.start(
-		Callable(self, "_thread_load_dedicated_results").bind(results_dir, cache_path, already_loaded)
+		Callable(self, "_thread_load_dedicated_results").bind(results_dir, cache_path, already_loaded, collect_updates)
 	)
 	if start_error != OK:
 		_dedicated_load_thread = null
 		push_warning("MatchHistoryStore: could not start the history loader (%s); scanning synchronously." % error_string(start_error))
 		_dedicated_results_dir_mtime = FileAccess.get_modified_time(results_dir)
-		_begin_apply_dedicated_results_scan(_scan_dedicated_results_worker(results_dir, cache_path, already_loaded))
+		_begin_apply_dedicated_results_scan(_scan_dedicated_results_worker(results_dir, cache_path, already_loaded, collect_updates))
 		_drain_apply_dedicated_results_scan()
 
 func _thread_load_dedicated_results(
 	results_dir: String,
 	cache_path: String,
-	already_loaded: Dictionary
+	already_loaded: Dictionary,
+	collect_updates: bool
 ) -> Dictionary:
 	# Capture the mtime before the scan: files committed while the thread is
 	# parsing must leave the recorded mtime stale so the next query rescans.
 	var dir_mtime := FileAccess.get_modified_time(results_dir)
-	var scan_result := _scan_dedicated_results_worker(results_dir, cache_path, already_loaded)
+	var scan_result := _scan_dedicated_results_worker(results_dir, cache_path, already_loaded, collect_updates)
 	scan_result["dir_mtime"] = dir_mtime
 	call_deferred("_on_dedicated_load_thread_done")
 	return scan_result
@@ -1492,8 +1505,7 @@ func _on_dedicated_load_thread_done() -> void:
 func _begin_apply_dedicated_results_scan(scan_result: Dictionary) -> void:
 	_pending_apply_entries = scan_result.get("loaded_entries", [])
 	_pending_apply_next_index = 0
-	_pending_apply_cache_path = str(scan_result.get("cache_path", "")).strip_edges()
-	_pending_apply_cache_data = scan_result.get("cache_data", null)
+	_pending_apply_cache_data = scan_result.get("cache_data", {})
 	_pending_apply_stats = scan_result.get("stats", {})
 
 func _step_apply_dedicated_results_scan() -> void:
@@ -1533,7 +1545,7 @@ func _drain_apply_dedicated_results_scan() -> void:
 	_finalize_dedicated_results_load()
 
 func _finalize_dedicated_results_load() -> void:
-	_queue_scan_cache_save(_pending_apply_cache_path, _pending_apply_cache_data)
+	_queue_scan_cache_save(_pending_apply_cache_data)
 	if not _pending_apply_stats.is_empty():
 		if _dedicated_load_started_msec >= 0:
 			_pending_apply_stats["total_msec"] = Time.get_ticks_msec() - _dedicated_load_started_msec
@@ -1541,8 +1553,7 @@ func _finalize_dedicated_results_load() -> void:
 	_pending_apply_stats = {}
 	_pending_apply_entries = []
 	_pending_apply_next_index = 0
-	_pending_apply_cache_path = ""
-	_pending_apply_cache_data = null
+	_pending_apply_cache_data = {}
 	_dedicated_results_loaded = true
 	_dedicated_results_loading = false
 	_dedicated_results_last_scan_msec = Time.get_ticks_msec()

@@ -47,6 +47,17 @@ class TestClient extends LobbyClientScript:
 		pass
 
 
+## Counts the directory scans a lookup forces. With tens of thousands of
+## result files one scan is expensive on the lobby thread, so a backlog must
+## never need one.
+class TestStore extends MatchHistoryStoreScript:
+	var forced_scans: int = 0
+	func _load_dedicated_results(force: bool = false) -> void:
+		if force:
+			forced_scans += 1
+		super._load_dedicated_results(force)
+
+
 var _failures: int = 0
 var _checks: int = 0
 var _test_dir_name: String = ""
@@ -208,7 +219,7 @@ func _check_lobby_round_trip() -> void:
 	var test_dir := ProjectSettings.globalize_path("user://server_data").path_join(_test_dir_name)
 	var server := TestServer.new()
 	# A history store of its own, under a directory this test deletes afterwards.
-	server.match_history_store = MatchHistoryStoreScript.new("%s/match_history.json" % _test_dir_name, true)
+	server.match_history_store = TestStore.new("%s/match_history.json" % _test_dir_name, true)
 	get_root().add_child(server)
 	for spec in [[ACCOUNT_A, 1, "sess_a"], [ACCOUNT_B, 2, "sess_b"], [ACCOUNT_A, 4, "sess_a_fresh"]]:
 		server.sessions_by_id[spec[2]] = {
@@ -306,6 +317,10 @@ func _check_lobby_round_trip() -> void:
 		"Pack carries the player's ladder state and league, even with no history yet")
 	var pack_bot: Dictionary = (pack.get("bots", []) as Array)[0] if not (pack.get("bots", []) as Array).is_empty() else {}
 
+	# --- A lookup for an unknown result is settled without scanning ---
+	_check(server.match_history_store.get_recorded_match_entry("offline_never0001").is_empty() and server.match_history_store.forced_scans == 0,
+		"Looking up a result that was never recorded does not scan the results directory")
+
 	# --- A result the lobby has never seen ---
 	var now_unix := int(Time.get_unix_time_from_system())
 	var match_win := "offline_win0001"
@@ -350,7 +365,7 @@ func _check_lobby_round_trip() -> void:
 	# --- Refusals ---
 	var match_expired := "offline_old00001"
 	outcomes = _submit(server, 1, [_minimal_result(match_expired, now_unix - LobbyProtocolScript.OFFLINE_BOT_RESULT_MAX_AGE_SECONDS - 60)])
-	_check(not bool(outcomes[0].get("success", false)) and server.match_history_store.get_match_entry(match_expired).is_empty(),
+	_check(not bool(outcomes[0].get("success", false)) and server.match_history_store.get_recorded_match_entry(match_expired).is_empty(),
 		"A result older than the window is not recorded")
 	var match_future := "offline_new00001"
 	outcomes = _submit(server, 1, [_minimal_result(match_future, now_unix + LobbyProtocolScript.OFFLINE_BOT_RESULT_MAX_CLOCK_SKEW_SECONDS + 600)])
@@ -358,7 +373,7 @@ func _check_lobby_round_trip() -> void:
 	var illegal := _minimal_result("offline_bad00001", now_unix)
 	illegal["human_deck"] = {"deck_name": "Broken", "cards": {"No Such Card": 40}}
 	outcomes = _submit(server, 1, [illegal])
-	_check(not bool(outcomes[0].get("success", false)) and server.match_history_store.get_match_entry("offline_bad00001").is_empty(),
+	_check(not bool(outcomes[0].get("success", false)) and server.match_history_store.get_recorded_match_entry("offline_bad00001").is_empty(),
 		"A result with an illegal deck is not recorded")
 	_check(_budget(server, ACCOUNT_A) == budget_after_first, "Refused results do not spend the offline budget")
 	server._handle_offline_bot_match_results(9, {"results": []})
@@ -411,7 +426,10 @@ func _check_lobby_round_trip() -> void:
 	outcomes = _submit(server, 1, [_minimal_result(match_capped, now_unix)])
 	_check(not bool(outcomes[0].get("success", false)) and bool(outcomes[0].get("retry", false)),
 		"Past the daily cap a result is held for tomorrow rather than dropped")
-	_check(server.match_history_store.get_match_entry(match_capped).is_empty(), "A capped result is not recorded")
+	_check(int(outcomes[0].get("retry_after_unix", 0)) > now_unix \
+		and int(outcomes[0].get("retry_after_unix", 0)) <= now_unix + 86400 + 60,
+		"The lobby says when its day rolls over, on its own clock")
+	_check(server.match_history_store.get_recorded_match_entry(match_capped).is_empty(), "A capped result is not recorded")
 	server._offline_bot_result_counts_by_account[ACCOUNT_A] = {"day": day, "count": budget_spent}
 
 	# --- An assignment this lobby still holds ---
@@ -458,6 +476,14 @@ func _check_lobby_round_trip() -> void:
 	_check(_last_response_type(server) == LobbyProtocolScript.ROOM_ERROR, "A released assignment is unknown to the live path")
 
 	_check(server.pool_refreshes == refreshes_before, "Nothing in the deferred path triggered a pool replay")
+	_check(server.match_history_store.forced_scans == 0,
+		"A deferred backlog is settled without one forced directory scan")
+	# A lobby that has just restarted knows nothing in memory yet, and must
+	# still recognise a result by its file alone.
+	var restarted_store := TestStore.new("%s/match_history.json" % _test_dir_name, true)
+	var found := restarted_store.get_recorded_match_entry(match_win)
+	_check(not found.is_empty() and bool(found.get("advances_rank", false)) and restarted_store.forced_scans == 0,
+		"A recorded result is recognised by its file name, without a scan")
 
 	# Leave no trace of the test accounts behind.
 	server.match_history_store._serve_quarantined_next.erase(ACCOUNT_A)

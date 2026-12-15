@@ -192,6 +192,8 @@ const NUSKU_CELESTIAL_LIGHT_MIN_GRAVE := 12
 # stops the 7/turn bleed, so combat that a removal unlocks from a locked board
 # is priced at double worth while the bot is the one bleeding.
 const GOD_DEATH_UNLOCK_URGENCY := 2
+# Price several lost upkeeps without assuming the match lasts until the bleed wins.
+const GOD_DEATH_FORECAST_UPKEEPS := 4
 # Rough mid-catalog strength per mana used to guess how large a creature the
 # opponent could deploy next turn when their hand is not revealed.
 const ECON_FORECAST_SUMMON_STR_PER_MANA := 8
@@ -2714,6 +2716,7 @@ func _plan_god_manifestation(danger: int = -1, attacks: Array[Dictionary] = []) 
 	preview.summoned_by_champions_call = true
 	var score: int
 	var lethal := false
+	var risky_lethal := false
 	if projects_combat:
 		# Champion's Call pays a different price from a normal summon. Price the
 		# attack it actually gives us, including the defender's possible replies.
@@ -2725,6 +2728,7 @@ func _plan_god_manifestation(danger: int = -1, attacks: Array[Dictionary] = []) 
 			return {}
 		var candidates := _get_attack_candidates(preview, null, true)
 		for candidate in candidates:
+			candidate["replaces_god"] = true
 			for result: Dictionary in [candidate["base"]] + candidate["replies"].values():
 				if preview in result.get("casualties", []):
 					result["bot_cards_lost"] += _combat_god_death_cost(
@@ -2735,8 +2739,13 @@ func _plan_god_manifestation(danger: int = -1, attacks: Array[Dictionary] = []) 
 			return {}
 		lethal = bool(line.get("lethal", false))
 		var cleared: Array = line.get("cleared", [])
+		var exposure := _champions_call_exposure_cost(preview, lethal)
+		risky_lethal = lethal and (exposure > 0 or bool(line.get("risky_lethal", false)))
+		# The attack must justify risking the base God before we count the new body.
+		if not lethal and int(line["score"]) <= exposure:
+			return {}
 		var mana_left := bot_player.mana - mana_paid - game_manager.get_creature_action_mana_cost(preview, "attack")
-		score = _manifestation_deployment_value(manifestation, mana_paid, mode) + int(line["score"])
+		score = _manifestation_deployment_value(manifestation, mana_paid, mode) + int(line["score"]) - exposure
 		if not lethal:
 			score -= _estimate_projected_summon_casualty_cost(
 				manifestation, zone, false, cleared, {}, false, mana_left, choices.slice(0, shelve_count), true
@@ -2754,10 +2763,10 @@ func _plan_god_manifestation(danger: int = -1, attacks: Array[Dictionary] = []) 
 	if entry_penalty > 0:
 		if projects_combat:
 			return {}
-		score -= entry_penalty + _score_follower_loss(bot_player, GameManager.GOD_DEATH_FOLLOWER_LOSS)
+		score -= entry_penalty + _combat_god_death_cost(bot_player, [preview], 0, true)
 	if not lethal and score < 2200:
 		return {}
-	return {"score": score, "lethal": lethal, "command": {
+	return {"score": score, "lethal": lethal, "risky_lethal": risky_lethal, "combined_setup": projects_combat, "command": {
 		"type": "god_ability",
 		"god_uid": god.uid,
 		"zone_type": zone.zone_type,
@@ -2765,6 +2774,25 @@ func _plan_god_manifestation(danger: int = -1, attacks: Array[Dictionary] = []) 
 		"mode": "aggressive" if mode == Card.CreatureMode.AGGRESSIVE else "defensive",
 		"shelve_uids": shelve_uids,
 	}}
+
+func _champions_call_exposure_cost(manifestation: Card, lethal: bool) -> int:
+	var death_cost := _combat_god_death_cost(bot_player, [manifestation], 0, true)
+	if death_cost == 0:
+		return 0
+	var hidden_entry_traps := 0
+	for card in _get_unidentified_combat_tricks():
+		if game_manager.prepared_hexes.has(card):
+			hidden_entry_traps += 1
+	# Prepared Hexes can answer entry before the attack even happens. Cards in
+	# hand can answer the manifestation on the opponent's next main phase.
+	var survives := pow(0.82, hidden_entry_traps)
+	if not lethal:
+		var hidden_hand := 0
+		for card in opponent.hand_zone.cards:
+			if not CardStrategy.visible(self, card):
+				hidden_hand += 1
+		survives *= pow(0.92, mini(hidden_hand, 5))
+	return roundi((1.0 - survives) * (death_cost + _get_card_economic_value(manifestation)))
 
 func _plan_necoc_yaotl(god: TezcatlipocaTheSmokingMirror, danger: int, attacks: Array[Dictionary]) -> Dictionary:
 	if not god.can_use_god_power(game_manager):
@@ -2912,6 +2940,7 @@ func _plan_necoc_yaotl_completion(
 				and not game_manager.is_first_turn_attack_blocked_by_weather(manifestation, true, removed):
 			var arrival := _get_attack_candidates(preview, null, true)
 			for attack in arrival:
+				attack["replaces_god"] = true
 				for result: Dictionary in [attack["base"]] + attack["replies"].values():
 					if preview in result.get("casualties", []):
 						result["bot_cards_lost"] += _combat_god_death_cost(
@@ -3549,7 +3578,7 @@ func _estimate_projected_summon_casualty_cost(
 	# Devour-class activated removal ignores stance and stealth alike (its
 	# target check has no hidden-state filter), so the same worst-case max
 	# covers every projected form the caller asks about.
-	greatest_loss = maxi(greatest_loss, _projected_opponent_removal_loss(target, removed))
+	greatest_loss = maxi(greatest_loss, _projected_opponent_removal_loss(target, removed, replaces_god))
 	var projected_stats := stats.duplicate()
 	var target_delta: Vector3i = projected_stats.get(creature, Vector3i.ZERO)
 	if not creature.counts_as_on_field() and not replaces_god:
@@ -3703,14 +3732,30 @@ func _score_champions_call_trade(
 	return loss
 
 func _combat_god_death_cost(player: Player, casualties: Array, damage: int, replaces_god: bool = false, starting_followers: int = -1) -> int:
-	# Mummu, Active God reactivates the stored normal god when it leaves the
-	# field (MummuActive.on_removed), so its death never starts God Death:
-	# price it as the card alone instead of charging phantom follower bleed.
 	var god_deaths := casualties.filter(func(card: Card) -> bool:
-		return card is ActiveGodCard and not (card is MummuActive) and card.get_controller() == player)
+		return card is ActiveGodCard and card.get_controller() == player)
 	if not god_deaths.is_empty() and _loses_last_god(player, god_deaths, replaces_god):
+		# Mummu restores his stored God to his owner's vacant God slot.
+		if replaces_god or player.god_zone.cards.is_empty():
+			for god: ActiveGodCard in god_deaths:
+				if not (god is MummuActive) or god.card_owner != player:
+					continue
+				var stored_god := god.get_stored_normal_god()
+				if stored_god != null and not stored_god.is_sleeping:
+					return 0
 		var before := player.followers if starting_followers < 0 else starting_followers
-		return ECON_CARD_VALUE + _score_follower_loss(player, GameManager.GOD_DEATH_FOLLOWER_LOSS, maxi(0, before - damage))
+		var remaining := maxi(0, before - damage)
+		var bleed := GameManager.GOD_DEATH_FOLLOWER_LOSS
+		var follower_cost := _score_follower_loss(player, bleed, remaining)
+		# Keep the existing reward for removing an enemy God. The longer
+		# horizon is the reserve the bot needs to protect its own last God.
+		if player != bot_player:
+			return ECON_CARD_VALUE + follower_cost
+		if player.followers_enabled and remaining > bleed:
+			# Losing the next upkeep can decide the match immediately. Later
+			# upkeep losses contribute follower value over the planning horizon.
+			follower_cost = -CardStrategy.follower_change_value(remaining, maxi(0, remaining - bleed * GOD_DEATH_FORECAST_UPKEEPS))
+		return ECON_CARD_VALUE + GOD_DEATH_FORECAST_UPKEEPS * ECON_MANA_VALUE + follower_cost
 	return 0
 
 func _loses_last_god(player: Player, removed: Array, replaces_god: bool) -> bool:
@@ -3788,7 +3833,7 @@ func _manifestation_removal_value(
 # Destruction safety (immunity, Guardian, wards, replacement) comes from the
 # curated model via CardStrategy.removal_targets; sources this plan already
 # removes this turn are safe.
-func _projected_opponent_removal_loss(target: Card, removed: Array = []) -> int:
+func _projected_opponent_removal_loss(target: Card, removed: Array = [], replaces_god: bool = false) -> int:
 	if target == null or opponent == null or game_manager == null:
 		return 0
 	if (target is TheChainedGhostOfAthens and target.is_activation_lock_active()) \
@@ -3815,7 +3860,7 @@ func _projected_opponent_removal_loss(target: Card, removed: Array = []) -> int:
 		if not _activated_removal_reaches(source, target) \
 				or target not in CardStrategy.removal_targets(self, source, target):
 			continue
-		var loss := _get_card_economic_value(target)
+		var loss := _get_card_economic_value(target) + _combat_god_death_cost(bot_player, [target], 0, replaces_god)
 		if source is Lindwyrm:
 			# Devour is free growth: feeding it costs the body AND upgrades the threat.
 			loss += _lindwyrm_devour_growth_value(source, target)
@@ -5747,6 +5792,24 @@ func _unidentified_combat_trick_risk(candidate: Dictionary, hidden_tricks: int) 
 func _combat_trick_risk_value(risk: float, attack_score: int) -> int:
 	return roundi(risk * (ECON_CARD_VALUE + clampi(attack_score, 0, ECON_CARD_VALUE * 2)))
 
+func _unidentified_god_attack_cost(candidate: Dictionary, removed: Array, followers: int) -> int:
+	var attacker := candidate["attacker"] as Card
+	var partner := candidate["partner"] as Card
+	if not (attacker is ActiveGodCard or partner is ActiveGodCard) or int(candidate["speed"]) > 6:
+		return 0
+	var combatants: Array = [attacker, partner]
+	var death_cost := _combat_god_death_cost(bot_player, combatants, 0, bool(candidate.get("replaces_god", false)), followers)
+	if death_cost == 0:
+		return 0
+	var hidden_tricks := _get_unidentified_combat_tricks().filter(func(card: Card) -> bool: return card not in removed).size()
+	var risk := _unidentified_combat_trick_risk(candidate, hidden_tricks)
+	if risk == 0.0:
+		return 0
+	for card: Card in combatants:
+		if card is ActiveGodCard:
+			death_cost += _get_card_economic_value(card)
+	return roundi(risk * death_cost)
+
 func _plan_combat_equipment(mana_budget: int, hidden_hexes: int, recruit: Card = null, zone: Zone = null) -> Dictionary:
 	var gear := _combat_equipment_in_hand()
 	if gear.is_empty() or game_manager.turn_number <= 1:
@@ -7350,6 +7413,7 @@ func _plan_defensive_attack(attacks: Array[Dictionary], danger: int) -> Dictiona
 			}, bot_player.mana - int(attack["mana_cost"]) + _combat_mana_gain(result, []))
 			@warning_ignore("integer_division")
 			score = mini(score, gain + _score_attack_economy(result) / 4)
+		score -= _unidentified_god_attack_cost(attack, [], bot_player.followers)
 		if score > int(best.get("score", 0)):
 			var target = attack["target"]
 			best = {"score": score, "command": {"type": "request_attack", "attacker_uid": attack["attacker"].uid, "target_id": str(game_manager.players.find(target)) if target is Player else target.uid}}
@@ -8581,6 +8645,12 @@ func _project_attack(candidate: Dictionary, removed: Array = [], occupied_zone: 
 			score = reply_score
 	if not line.is_empty():
 		result["guaranteed_mana_gain"] = guaranteed_mana
+	if not result["bot_wins"]:
+		var followers := int(line.get("bot_followers", bot_player.followers))
+		var god_risk := _unidentified_god_attack_cost(candidate, removed, followers)
+		if god_risk > 0:
+			result = result.duplicate()
+			result["unidentified_god_loss"] = god_risk
 	return result
 
 func _combat_mana_gain(outcome: Dictionary, unavailable: Array) -> int:
@@ -9288,7 +9358,7 @@ func _score_attack_value_from_zone(card: Card, zone: Zone) -> int:
 	for target in _get_board_creatures(opponent):
 		best = maxi(best, _score_standard_attack_plan(preview, target))
 	if _can_attack_followers_safely(preview) \
-			and not _known_prepared_response_punishes_attack(preview, opponent):
+			and not _fallback_attack_has_unsafe_response(preview, opponent):
 		best = maxi(best, _score_followers_attack(preview))
 	return maxi(best, 0)
 
@@ -9394,18 +9464,24 @@ func _zone_option(zone: Zone) -> Dictionary:
 		"zone_index": zone.zone_index,
 	}
 
-# True when a visible prepared enemy response would fire against declaring
-# this attack (The Inferno / Void Shield / Smite, prepared or revealed in
-# hand). The replies-aware combat planner prices these answers; the simple
-# fallback attack paths consult this guard so execution can never contradict
-# the planner's refusal while the board is unchanged.
-func _known_prepared_response_punishes_attack(attacker: Card, target) -> bool:
+# Leave exposed last-God attacks to the combat planner, which can price their
+# downside or choose them when they have a chance to win immediately.
+func _fallback_attack_has_unsafe_response(attacker: Card, target) -> bool:
 	if attacker == null or opponent == null or game_manager == null:
 		return false
+	var partner := match_manager._get_declared_attack_partner(attacker)
+	var speed := match_manager._get_declared_attack_speed(attacker)
+	if _unidentified_god_attack_cost({
+		"attacker": attacker, "partner": partner, "target": target,
+		"speed": speed, "replies": {},
+	}, [], bot_player.followers) > 0:
+		return true
 	var action := CardAction.new()
 	action.type = CardAction.Type.ATTACK
 	action.source_player = bot_player
 	action.attacker = attacker
+	action.united_front_partner = partner
+	action.attack_speed_override = speed
 	action.target = target
 	action.interceptor = target if target is Card else null
 	for response in _get_known_attack_response_cards(action):
@@ -10007,7 +10083,7 @@ func _get_best_askelladen_target_for(askelladen: Askelladen, opposing_creatures:
 			continue
 		if not _can_attack_creature(askelladen, creature):
 			continue
-		if _known_prepared_response_punishes_attack(askelladen, creature):
+		if _fallback_attack_has_unsafe_response(askelladen, creature):
 			continue
 		if _is_blocked_by_revealed_stealth_resilience(askelladen, creature):
 			continue
@@ -10061,7 +10137,7 @@ func _get_best_supported_attack(attackers: Array[Card], opposing_creatures: Arra
 				continue
 			if not _get_planned_interceptors(attacker, defender).is_empty():
 				continue
-			if _known_prepared_response_punishes_attack(attacker, defender):
+			if _fallback_attack_has_unsafe_response(attacker, defender):
 				continue
 			var action := CardAction.new()
 			action.type = CardAction.Type.ATTACK
@@ -10363,7 +10439,7 @@ func _plan_scavenge_against_unknown_stealth() -> Dictionary:
 			continue
 		for target in targets:
 			if not _can_attack_creature(attacker, target) or game_manager.is_warded_from_combat_destruction(target, attacker) \
-					or _known_prepared_response_punishes_attack(attacker, target) or not _is_attack_safe_from_interceptors(attacker, target):
+					or _fallback_attack_has_unsafe_response(attacker, target) or not _is_attack_safe_from_interceptors(attacker, target):
 				continue
 			var score := _score_stealth_attack_line(attacker, target, attacks, _get_scavenge_value(recruits))
 			if score > best_score:
@@ -10385,7 +10461,7 @@ func _get_best_stealth_attack(attackers: Array[Card], opposing_creatures: Array[
 		for attacker in attackers:
 			if not _can_attack_creature(attacker, target) or game_manager.is_warded_from_combat_destruction(target, attacker):
 				continue
-			if _known_prepared_response_punishes_attack(attacker, target):
+			if _fallback_attack_has_unsafe_response(attacker, target):
 				continue
 			if not _is_attack_safe_from_interceptors(attacker, target):
 				continue
@@ -10474,7 +10550,7 @@ func _get_best_safe_followers_attack(attackers: Array[Card]) -> Dictionary:
 	for attacker in attackers:
 		if attacker == null or not _can_attack_followers_safely(attacker):
 			continue
-		if _known_prepared_response_punishes_attack(attacker, opponent):
+		if _fallback_attack_has_unsafe_response(attacker, opponent):
 			continue
 		var score := _score_followers_attack(attacker)
 		if best_attacker == null or score > best_score:
@@ -12874,6 +12950,7 @@ func _get_planned_interceptors(attacker: Card, target) -> Array[Card]:
 
 func _score_attack_economy(result: Dictionary, line: Dictionary = {}) -> int:
 	var score := int(result.get("opponent_cards_lost", 0)) - int(result.get("bot_cards_lost", 0))
+	score -= int(result.get("unidentified_god_loss", 0))
 	score += int(result.get("hex_trade_credit", 0))
 	score += int(result.get("scavenge_value", 0)) + int(result.get("deck_reward", 0))
 	# Several attacks can qualify different creatures for the same charm.

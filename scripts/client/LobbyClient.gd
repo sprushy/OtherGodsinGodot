@@ -49,8 +49,10 @@ signal local_bot_match_confirmed(success: bool, ranked_result: Dictionary, messa
 ## locally so rated bot seeks survive a lost lobby connection.
 signal offline_bot_pack_received(pack: Dictionary)
 ## Per-result answers for SUBMIT_OFFLINE_BOT_RESULTS, in the order submitted:
-## {match_id, success, message, retry, ranked_result}. `retry` marks a result
-## the lobby would not take today but will accept later.
+## {match_id, success, message, retry, retry_after_unix, ranked_result}.
+## `retry` marks a result the lobby would not take today but will accept
+## later, from `retry_after_unix` on the lobby's clock; `ranked_result` is the
+## lobby's confirmed ladder change for a recorded rated match.
 signal offline_bot_results_confirmed(results: Array, message: String)
 signal match_spectator_approved(match_id: String, observer_session_id: String, observer_match_token: String, visible_player_indices: Array)
 signal match_spectator_punch_requested(match_id: String, observer_session_id: String, punch_ip: String, punch_port: int)

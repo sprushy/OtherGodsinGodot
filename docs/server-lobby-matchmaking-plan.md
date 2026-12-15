@@ -541,6 +541,61 @@ a result holds its room until `LOCAL_BOT_MATCH_RESULT_TIMEOUT_SECONDS` (3
 hours) expires it; forfeits through the in-game menu still end the game and are
 recorded, while abandoning mid-match frees the room with no result.
 
+#### Rated seeks that outlive the lobby connection
+
+Rated bot seeks stay in a client's seek list while the lobby is unreachable,
+including the warm-up after a server update, and every result the lobby never
+confirmed is submitted later.
+
+- **Bot pack.** After sign-in the client requests `REQUEST_OFFLINE_BOT_PACK`,
+  again once the pack is a week old or the player's rank has left its band.
+  The lobby answers with up to `OFFLINE_BOT_PACK_BOTS_PER_LEAGUE` bots per
+  league for each rated format, from `OFFLINE_BOT_PACK_LEAGUE_SPAN` leagues
+  on either side of the player's rank, in the deck-submission shape
+  `LOCAL_BOT_MATCH_ASSIGNED` delivers, plus the player's identity and replayed
+  ladder state. The client keeps it in `LocalProfileStore`. Building a pack
+  only reads the pool as it stands and the player's cached progress; it never
+  triggers a history replay.
+- **Cached seeks.** `MainMenu._get_seek_rows_for_display` adds a "Challenge"
+  row for every rated format the lobby's room list does not contain. The rows
+  appear when the connection drops, persist through sign-in while the lobby
+  warms up, and each yields to the live seek for its format as soon as that
+  exists. Once signed in, a cached row waits `CACHED_BOT_SEEK_STANDIN_DELAY_SECONDS`
+  for the live one before standing in, so a seek the lobby leaves out only
+  while it seats a player does not make the list flicker. The opponent is
+  drawn with the lobby's own league-band rule
+  (`RankedBotDeckPool.select_from_candidates`, which `select_deck` shares).
+  Clicking the row launches the same in-process match a lobby-assigned
+  challenge runs.
+- **Result queue.** A local bot match result counts as delivered only once
+  the lobby confirms it. It is queued on disk when the lobby is not signed
+  in, when the live report is rejected, or when no confirmation arrives
+  within `LOCAL_BOT_RESULT_CONFIRM_GRACE_SECONDS`, which also covers a match
+  the lobby assigned and then lost to a restart. The result screen previews
+  the rank change with the lobby's math (`RankedProgression.apply_result_summary`)
+  and marks it pending until the lobby's result replaces it.
+- **Submission.** On every sign-in or reconnect, and every few seconds while
+  results remain queued, the client sends `SUBMIT_OFFLINE_BOT_RESULTS` in
+  batches of `OFFLINE_BOT_RESULT_BATCH_LIMIT`. It also retries the lobby
+  every `OFFLINE_LOBBY_RETRY_INTERVAL_SECONDS` once the automatic reconnect
+  budget is exhausted, so an outage ends without the player signing in again.
+  The lobby resolves each result in order of decreasing trust: an assignment
+  it still holds is recorded as a late normal report, a match already in
+  history is answered with its ranked result, and anything else is recorded
+  from what the client kept. For the last case the lobby rebuilds identity
+  from the signed-in session, takes the bot deck from its own pool (a bot the
+  ladder has retired is not brought back), and takes the challenger's deck
+  from the account's saved copy when there is one. Results the lobby has
+  never seen must be newer than `OFFLINE_BOT_RESULT_MAX_AGE_SECONDS` and are
+  limited to `OFFLINE_BOT_RESULTS_PER_DAY` per account per day. Past the cap
+  a result is held for the next day on both sides (the client does not offer
+  it again until the lobby's day rolls over); any other refusal drops it with
+  a notice, so one bad result can never block the queue. Older servers are
+  recognised through `supports_offline_bot_matches` in `hello_ok`.
+
+`scripts/tests/offline_bot_match_test.gd` covers the shared band rule, the
+protocol, the preview math, and the lobby's handling of a deferred batch.
+
 ### Direct-connect spectating for client-hosted matches
 
 Spectator streams never relay through the lobby server. The spectator connects
