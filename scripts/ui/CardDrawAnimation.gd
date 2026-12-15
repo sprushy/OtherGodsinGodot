@@ -2,11 +2,12 @@ extends Control
 
 signal landed
 
-const CARD_BACK := preload("res://images/ui/deck/card_back_painted.png")
+const CARD_BACK := preload("res://images/ui/deck/card_back_painted.tres")
 const GOLD := Color(0.97, 0.79, 0.43)
 
 var return_to_hand := false
 var opponent_hand := false
+var return_face_down := false
 
 var _flight: Control
 var _face: Control
@@ -74,9 +75,8 @@ func _create_card_face(card: Card, display_mana_cost: int, cost_lines: Array[Str
 		return blank_face
 	var face := VisualCard.new()
 	face.set_hand_mode(true)
-	# Animation faces retain art, name, cost and stats without the effect
-	# paragraph. Normal cards and their hover details remain complete.
-	face.set_show_rules_text(false)
+	# Use the full face when it needs to match a revealed opponent hand slot.
+	face.set_show_rules_text(opponent_hand and not return_face_down)
 	face.setup(card, 180, 0, display_mana_cost, cost_lines)
 	face.set_disabled(true, false)
 	return face
@@ -100,10 +100,14 @@ func _begin_flight() -> void:
 		return
 	_tween = create_tween()
 	if _delay > 0.0:
-		_flight.visible = false
+		# Returning opponent cards wait at their source until their turn to fly.
+		_flight.visible = opponent_hand
 		_tween.tween_interval(_delay)
 		_tween.tween_callback(_flight.show)
-	_tween.tween_method(_set_progress, 0.0, 1.0, 0.72 if return_to_hand else 1.32)
+	var duration := 0.72 if return_to_hand else 1.32
+	if opponent_hand:
+		duration = 0.56
+	_tween.tween_method(_set_progress, 0.0, 1.0, duration)
 	_tween.tween_callback(_land)
 	if not opponent_hand:
 		_tween.tween_method(_set_burst, 0.0, 1.0, 0.48)
@@ -127,6 +131,9 @@ func _set_progress(value: float) -> void:
 		_land()
 		cancel()
 		return
+	if opponent_hand:
+		_set_opponent_return_progress(value, target)
+		return
 	if return_to_hand:
 		_set_return_progress(value, target)
 	else:
@@ -149,8 +156,25 @@ func _set_return_progress(value: float, target: Dictionary) -> void:
 	_flight.scale = (_source_size / _face_size).lerp(destination_size / _face_size, travel) + size_bump
 	_flight.rotation = lerpf(_source_rotation, float(target["rotation"]), travel)
 	_back.visible = _back_only
-	if opponent_hand:
-		_flight.modulate.a = 1.0 - smoothstep(0.78, 1.0, value)
+
+func _set_opponent_return_progress(value: float, target: Dictionary) -> void:
+	var travel := smoothstep(0.0, 1.0, value)
+	var destination: Vector2 = target["center"]
+	# Line up with the slot early so the card slides upward into the hand.
+	var bend := Vector2(lerpf(_source_center.x, destination.x, 0.9), lerpf(_source_center.y, destination.y, 0.45))
+	var center := _source_center.lerp(bend, travel).lerp(bend.lerp(destination, travel), travel)
+	var destination_size: Vector2 = target["size"]
+	var card_scale := _source_size.lerp(destination_size, travel) / _face_size
+	var showing_back := _back_only
+	if return_face_down and not _back_only:
+		var flip := smoothstep(0.22, 0.60, value)
+		card_scale.x *= maxf(0.025, absf(cos(flip * PI)))
+		showing_back = flip >= 0.5
+	_face.visible = not showing_back
+	_back.visible = showing_back
+	_flight.position = center - _face_size * 0.5
+	_flight.scale = card_scale
+	_flight.rotation = lerp_angle(_source_rotation, float(target["rotation"]), travel)
 
 func _set_draw_progress(value: float, target: Dictionary) -> void:
 	# Fit the reveal above the hand, even in a short window or for a tall card.
@@ -204,9 +228,7 @@ func _set_burst(value: float) -> void:
 	queue_redraw()
 
 func _draw() -> void:
-	if _flight == null:
-		return
-	if _has_landed and opponent_hand:
+	if _flight == null or opponent_hand:
 		return
 	if not _has_landed and not _flight.visible:
 		return

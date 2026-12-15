@@ -91,6 +91,7 @@ Useful `-Role` values include:
 - `ranked_timeout_upkeep`
 - `card_test_turn2`
 - `card_test_occult_singularity`
+- `card_test_draug_revenant`
 
 Lobby/manual smoke:
 

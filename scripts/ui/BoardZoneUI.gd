@@ -12,6 +12,7 @@ const _MANA_ORB_TEXTURE := preload("res://images/ui/ManaOrb.png")
 const LevelSymbolRowScript = preload("res://scripts/ui/LevelSymbolRow.gd")
 const DebuffBadgeScript = preload("res://scripts/ui/DebuffBadge.gd")
 const UITextureCacheScript = preload("res://scripts/ui/UITextureCache.gd")
+const CARD_BACK_TEXTURE := preload("res://images/ui/deck/card_back_painted.tres")
 const UIFontScript = preload("res://scripts/ui/UIFont.gd")
 const FollowerCountBadgeScript = preload("res://scripts/ui/FollowerCountBadge.gd")
 const GuardIndicatorScript = preload("res://scripts/ui/GuardIndicator.gd")
@@ -3901,7 +3902,7 @@ func _add_binding_badge(overlay: Control, card: Card, target: Card, viewer: Play
 	var target_hidden := target.is_hidden_from_viewer(viewer)
 	var preview := _make_debuff_source_preview({
 		"source_card": target,
-		"preview_texture": UITextureCacheScript.get_texture("res://images/ui/deck/card_back_painted.png") if target_hidden else null,
+		"preview_texture": CARD_BACK_TEXTURE if target_hidden else null,
 	})
 	if preview == null:
 		return
@@ -5829,7 +5830,7 @@ func _refresh_display() -> void:
 				tex = null
 				use_living_stealth_face = true
 			else:
-				tex = UITextureCacheScript.get_texture("res://images/ui/deck/card_back_painted.png")
+				tex = CARD_BACK_TEXTURE
 			if tex:
 				var art := TextureRect.new()
 				art.texture = tex
@@ -6157,8 +6158,9 @@ func _refresh_display() -> void:
 
 		# Visible stealth creatures show their art through the fog.
 		if card.is_stealth:
-			var tex_path := card.art_path if shows_stealth_face and card.art_path != "" else "res://images/ui/deck/card_back_painted.png"
-			var tex: Texture2D = UITextureCacheScript.get_texture(tex_path)
+			var tex: Texture2D = CARD_BACK_TEXTURE
+			if shows_stealth_face and card.art_path != "":
+				tex = UITextureCacheScript.get_texture(card.art_path)
 			if tex:
 				var art := TextureRect.new()
 				art.texture = tex

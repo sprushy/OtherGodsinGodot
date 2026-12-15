@@ -63,7 +63,7 @@ const SEVENTH_SAGE_CURSOR_IMAGE_PATH := "res://images/ui/cursors/SeventhSageCurs
 const GEOPHAGIA_CURSOR_IMAGE_PATH := "res://images/ui/cursors/GeophagiaCursor.png"
 const ENTROPY_CURSOR_IMAGE_PATH := "res://images/ui/cursors/EntropyCursor.png"
 const BINDING_CURSOR_IMAGE_PATH := "res://images/ui/cursors/MetallicChainCursor.png"
-const CardBackTexture = preload("res://images/ui/deck/card_back_painted.png")
+const CardBackTexture = preload("res://images/ui/deck/card_back_painted.tres")
 const CardDrawAnimationScript = preload("res://scripts/ui/CardDrawAnimation.gd")
 const CardShelveAnimationScript = preload("res://scripts/ui/CardShelveAnimation.gd")
 const CardGraveAnimationScript = preload("res://scripts/ui/CardGraveAnimation.gd")
@@ -1031,6 +1031,8 @@ const ENEMY_HAND_CARD_HEIGHT := 118.0
 const ENEMY_HAND_PEEK_MAX_CARDS := 5
 const ENEMY_HAND_CARD_SPACING := 74.0
 const ENEMY_HAND_PEEK_ROTATION := 8.0
+const ENEMY_HAND_HOVER_TRAVEL := 20.0
+const ENEMY_HAND_HOVER_SPEED := 180.0
 const ENEMY_HAND_OVERLAY_SIDE_PADDING := 76.0
 const ENEMY_HAND_OVERLAY_TOP_PADDING := -2.0
 const PREFERRED_BOARD_ZONE_EXTENT := UIArtScalerScript.DEFAULT_BOARD_ART_REFERENCE_EXTENT
@@ -4966,6 +4968,7 @@ func _process(delta: float) -> void:
 	_sync_match_replay_initial_snapshot()
 	_capture_action_log_message()
 	_update_hand_hover_preview()
+	_update_enemy_hand_back_hover(delta)
 	_update_hand_context_menu_dismissal()
 	_sync_tez_titlacauan_cursor_overlay()
 	if not _game_finished:
@@ -9471,10 +9474,6 @@ func _get_enemy_hand_overlay_rect() -> Rect2:
 	var overlay_y: float = local_top_left.y + ENEMY_HAND_OVERLAY_TOP_PADDING
 	return Rect2(Vector2(overlay_x, overlay_y), Vector2(overlay_width, dock_height))
 
-func _get_enemy_hand_overlay_global_rect() -> Rect2:
-	var local_rect := _get_enemy_hand_overlay_rect()
-	return get_global_transform() * local_rect
-
 func _get_enemy_hand_render_signature(enemy_player: Player, display_cards: Array[Card]) -> String:
 	if enemy_player == null:
 		return ""
@@ -9530,6 +9529,7 @@ func draw_enemy_hand_overlay() -> void:
 		var hand_card := display_card as Card
 		var hand_visual := _make_enemy_hand_overlay_card(hand_card)
 		hand_visual.set_meta("card_uid", hand_card.uid)
+		hand_visual.visible = not _draw_arrival_uids.has(hand_card.uid)
 		next_overlay.add_child(hand_visual)
 	_enemy_hand_overlay = next_overlay
 	_pending_mopsus_flip_uid = ""
@@ -9584,21 +9584,20 @@ func _make_enemy_hand_overlay_card(card: Card) -> Control:
 		return revealed_card
 	if selectable:
 		return _make_mopsus_selectable_enemy_hand_card_back(card)
+	return _make_enemy_hand_back_texture()
+
+func _make_enemy_hand_back_texture() -> TextureRect:
 	var card_back := TextureRect.new()
 	card_back.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	card_back.texture = CardBackTexture
-	card_back.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	card_back.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	card_back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	card_back.size = Vector2(ENEMY_HAND_CARD_WIDTH, ENEMY_HAND_CARD_HEIGHT)
-	card_back.pivot_offset = card_back.size * 0.5
 	return card_back
 
 func _make_mopsus_selectable_enemy_hand_card_back(card: Card) -> Control:
 	var panel := PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	panel.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	panel.size = Vector2(ENEMY_HAND_CARD_WIDTH, ENEMY_HAND_CARD_HEIGHT)
-	panel.pivot_offset = panel.size * 0.5
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.04, 0.18, 0.08, 0.96)
 	style.border_color = Color(0.35, 1.0, 0.48, 1.0)
@@ -9611,17 +9610,7 @@ func _make_mopsus_selectable_enemy_hand_card_back(card: Card) -> Control:
 	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
 		style.set_border_width(side, 3)
 	panel.add_theme_stylebox_override("panel", style)
-	var card_back := TextureRect.new()
-	card_back.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card_back.texture = CardBackTexture
-	card_back.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	card_back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	card_back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	card_back.offset_left = 3.0
-	card_back.offset_top = 3.0
-	card_back.offset_right = -3.0
-	card_back.offset_bottom = -3.0
-	panel.add_child(card_back)
+	panel.add_child(_make_enemy_hand_back_texture())
 	panel.gui_input.connect(_on_mopsus_enemy_hand_card_gui_input.bind(card, panel))
 	return panel
 
@@ -9649,40 +9638,84 @@ func _layout_enemy_hand_overlay() -> void:
 		return
 	var overlay_rect := _get_enemy_hand_overlay_rect()
 	_enemy_hand_overlay.position = overlay_rect.position
-	_enemy_hand_overlay.size = overlay_rect.size
+	_enemy_hand_overlay.size = overlay_rect.size + Vector2(0.0, ENEMY_HAND_HOVER_TRAVEL)
+	var back_size := CardBackTexture.get_size() * (ENEMY_HAND_CARD_WIDTH / CardBackTexture.get_width())
 	var container_w: float = maxf(overlay_rect.size.x, ENEMY_HAND_CARD_WIDTH)
 	var spacing: float = ENEMY_HAND_CARD_SPACING if n == 1 else maxf(30.0, minf(ENEMY_HAND_CARD_SPACING, (container_w - ENEMY_HAND_CARD_WIDTH) / float(max(n - 1, 1))))
 	var total_span: float = spacing * float(n - 1)
 	var start_x: float = (container_w - total_span) * 0.5
 	for i in range(n):
-		var card_back := cards[i] as Control
-		if card_back == null:
+		var hand_card := cards[i] as Control
+		if hand_card == null:
 			continue
-		card_back.size = Vector2(ENEMY_HAND_CARD_WIDTH, ENEMY_HAND_CARD_HEIGHT)
+		var hand_vc := hand_card as VisualCard
+		var card_height := ENEMY_HAND_CARD_HEIGHT if hand_vc != null else back_size.y
+		hand_card.size = Vector2(ENEMY_HAND_CARD_WIDTH, card_height)
 		var t := 0.0 if n == 1 else (float(i) / float(n - 1)) * 2.0 - 1.0
 		var cx: float = start_x + float(i) * spacing
-		card_back.position = Vector2(
+		var rest_position := Vector2(
 			cx - ENEMY_HAND_CARD_WIDTH * 0.5,
-			-ENEMY_HAND_CARD_HEIGHT + overlay_rect.size.y - 2.0 - absf(t) * 5.0
+			-card_height + overlay_rect.size.y - 2.0 - absf(t) * 5.0
 		)
-		card_back.rotation_degrees = -t * ENEMY_HAND_PEEK_ROTATION
+		var previous_rest: Vector2 = hand_card.get_meta("rest_position", hand_card.position)
+		var hover_distance := hand_card.position.distance_to(previous_rest)
+		hand_card.rotation_degrees = -t * ENEMY_HAND_PEEK_ROTATION
+		hand_card.position = rest_position + Vector2.DOWN.rotated(hand_card.rotation) * hover_distance
+		hand_card.set_meta("rest_position", rest_position)
+		if hand_vc == null:
+			hand_card.pivot_offset = hand_card.size * 0.5
 		# The dock clips the peeked cards, so hover must only count on the
 		# visible slice of each card control, never the clipped portion.
-		var hand_vc := card_back as VisualCard
 		if hand_vc != null:
-			var visible_top: float = clampf(-card_back.position.y, 0.0, card_back.size.y)
-			var visible_bottom: float = clampf(overlay_rect.size.y - card_back.position.y, 0.0, card_back.size.y)
+			var visible_top: float = clampf(-hand_card.position.y, 0.0, hand_card.size.y)
+			var visible_bottom: float = clampf(overlay_rect.size.y - hand_card.position.y, 0.0, hand_card.size.y)
 			if visible_bottom <= visible_top:
 				hand_vc.set_hand_hover_hit_rect(Rect2())
 			else:
 				hand_vc.set_hand_hover_hit_rect(Rect2(
 					Vector2(0.0, visible_top),
-					Vector2(card_back.size.x, visible_bottom - visible_top)
+					Vector2(hand_card.size.x, visible_bottom - visible_top)
 				))
-		if card_back.has_meta("mopsus_flip_in"):
-			card_back.remove_meta("mopsus_flip_in")
-			card_back.scale.x = 0.0
-			create_tween().tween_property(card_back, "scale:x", 1.0, 0.13)
+		if hand_card.has_meta("mopsus_flip_in"):
+			hand_card.remove_meta("mopsus_flip_in")
+			hand_card.scale.x = 0.0
+			create_tween().tween_property(hand_card, "scale:x", 1.0, 0.13)
+
+func _update_enemy_hand_back_hover(delta: float) -> void:
+	if not is_instance_valid(_enemy_hand_overlay) or not _enemy_hand_overlay.is_visible_in_tree():
+		return
+	var mouse_pos := get_global_mouse_position()
+	var hovered_card := _find_enemy_hand_card_at(mouse_pos)
+	if hovered_card != null and (
+			_uses_small_screen_play_controls()
+			or _has_active_modal_prompt()
+			or _is_match_replay_open()
+			or _is_reinforcement_overlay_open()
+			or _any_hand_card_interacting()
+			or _control_contains_global_point(_hand_hover_preview, mouse_pos)
+	):
+		hovered_card = null
+	for child in _enemy_hand_overlay.get_children():
+		if child is VisualCard:
+			continue
+		var card_back := child as Control
+		var target: Vector2 = card_back.get_meta("rest_position")
+		if card_back == hovered_card:
+			# Follow the card's angle so the sides stay under the same cursor positions.
+			target += Vector2.DOWN.rotated(card_back.rotation) * ENEMY_HAND_HOVER_TRAVEL
+		card_back.position = card_back.position.move_toward(target, ENEMY_HAND_HOVER_SPEED * delta)
+
+func _find_enemy_hand_card_at(global_pos: Vector2) -> Control:
+	if not is_instance_valid(_enemy_hand_overlay) or not _enemy_hand_overlay.is_visible_in_tree():
+		return null
+	if not _control_contains_global_point(_enemy_hand_overlay, global_pos):
+		return null
+	var cards := _enemy_hand_overlay.get_children()
+	for i in range(cards.size() - 1, -1, -1):
+		var hand_card := cards[i] as Control
+		if not is_zero_approx(hand_card.scale.x) and _control_contains_global_point(hand_card, global_pos):
+			return hand_card
+	return null
 
 func _is_mopsus_hand_selection_active() -> bool:
 	return _pending_mopsus_source_uid != "" and _pending_mopsus_required_count > 0
@@ -11080,7 +11113,12 @@ func _get_opponent_follower_hand_bounds() -> Rect2:
 				continue
 			if card_control.size.x <= 0.0 or card_control.size.y <= 0.0:
 				continue
-			var card_rect := Rect2(overlay_rect.position + card_control.position, card_control.size)
+			var rest_position: Vector2 = card_control.get_meta("rest_position", card_control.position)
+			var card_rect := Rect2(overlay_rect.position + rest_position, card_control.size)
+			if not card_control is VisualCard:
+				# Keep the follower target aligned with the dock as the back slides out.
+				card_rect.position.y = card_rect.end.y - ENEMY_HAND_CARD_HEIGHT
+				card_rect.size.y = ENEMY_HAND_CARD_HEIGHT
 			min_x = minf(min_x, card_rect.position.x)
 			max_x = maxf(max_x, card_rect.end.x)
 			min_y = minf(min_y, card_rect.position.y)
@@ -12062,6 +12100,7 @@ func _start_card_draw_animation(card: Card, source: Dictionary, delay: float = 0
 	animation.name = "CardDrawAnimation"
 	animation.return_to_hand = bool(source.get("return_to_hand", false))
 	animation.opponent_hand = opponent_hand
+	animation.return_face_down = opponent_hand and not card.is_revealed_in_hand()
 	if animation.return_to_hand:
 		var grave_animation := _card_grave_animations.get(card.uid) as CardGraveAnimationScript
 		if is_instance_valid(grave_animation):
@@ -12075,13 +12114,16 @@ func _start_card_draw_animation(card: Card, source: Dictionary, delay: float = 0
 	var target_geometry := _get_draw_arrival_geometry.bind(card.uid)
 	var display_mana_cost := -1
 	var cost_lines: Array[String] = []
+	_draw_arrival_uids[card.uid] = true
+	animation.landed.connect(_on_draw_card_landed.bind(card.uid))
 	if opponent_hand:
-		if not card.is_revealed_in_hand():
+		if animation.return_face_down:
 			flight_card = source.get("public_card") as Card
+		var slot := _get_enemy_hand_card_control(card.uid)
+		if slot != null:
+			slot.hide()
 		target_geometry = _get_enemy_hand_return_geometry.bind(card.uid)
 	else:
-		_draw_arrival_uids[card.uid] = true
-		animation.landed.connect(_on_draw_card_landed.bind(card.uid))
 		display_mana_cost = _get_hand_card_display_mana_cost(card)
 		cost_lines = _get_hand_card_cost_adjustment_lines(card)
 	animation.play(
@@ -12098,16 +12140,35 @@ func _start_card_draw_animation(card: Card, source: Dictionary, delay: float = 0
 
 func _get_enemy_hand_return_geometry(card_uid: String) -> Dictionary:
 	var enemy := _get_display_opponent()
-	if enemy != null and is_instance_valid(_enemy_hand_overlay):
-		for card in enemy.hand_zone.cards:
-			if card != null and card.uid == card_uid:
-				var dock := _get_enemy_hand_overlay_rect()
-				return {
-					"center": dock.get_center(),
-					"size": Vector2(ENEMY_HAND_CARD_WIDTH, ENEMY_HAND_CARD_WIDTH * 1.4) * 0.55,
-					"rotation": 0.0,
-				}
-	return {}
+	if enemy == null or not is_instance_valid(_enemy_hand_overlay) \
+			or not enemy.hand_zone.cards.any(func(card: Card) -> bool: return card != null and card.uid == card_uid):
+		return {}
+	var slot := _get_enemy_hand_card_control(card_uid)
+	if slot != null:
+		var transform := get_global_transform().affine_inverse() * slot.get_global_transform()
+		return {
+			"center": transform * (slot.size * 0.5),
+			"size": slot.size * transform.get_scale().abs(),
+			"rotation": transform.get_rotation(),
+		}
+	# Cards beyond the visible hand slots slide out past the end of the fan.
+	var last_slot := _enemy_hand_overlay.get_child(-1) as Control
+	var dock := _get_enemy_hand_overlay_rect()
+	var back_size := CardBackTexture.get_size() * (ENEMY_HAND_CARD_WIDTH / CardBackTexture.get_width())
+	var last_center_x := dock.position.x + last_slot.position.x + last_slot.size.x * 0.5
+	var exit_x := minf(last_center_x + ENEMY_HAND_CARD_SPACING, dock.end.x - back_size.x * 0.5)
+	return {
+		"center": Vector2(exit_x, dock.position.y - back_size.y * 0.5),
+		"size": back_size,
+		"rotation": 0.0,
+	}
+
+func _get_enemy_hand_card_control(card_uid: String) -> Control:
+	if is_instance_valid(_enemy_hand_overlay):
+		for child in _enemy_hand_overlay.get_children():
+			if child.get_meta("card_uid", "") == card_uid:
+				return child as Control
+	return null
 
 func _get_draw_arrival_geometry(card_uid: String) -> Dictionary:
 	for vc in _hand_visual_cards:
@@ -12122,6 +12183,9 @@ func _get_draw_arrival_geometry(card_uid: String) -> Dictionary:
 
 func _restore_draw_arrival_slot(arriving_uid: String) -> void:
 	_draw_arrival_uids.erase(arriving_uid)
+	var enemy_slot := _get_enemy_hand_card_control(arriving_uid)
+	if enemy_slot != null:
+		enemy_slot.show()
 	for vc in _hand_visual_cards:
 		if is_instance_valid(vc) and vc.card_data != null and vc.card_data.uid == arriving_uid:
 			vc.modulate = Color.WHITE
@@ -12646,6 +12710,8 @@ func _on_hand_card_hover_started(vc: VisualCard) -> void:
 	if _is_match_replay_open():
 		_hide_hand_hover_preview()
 		return
+	if _get_live_hand_hover_source_side(vc) < 0 and _find_enemy_hand_card_at(get_global_mouse_position()) != vc:
+		return
 	if vc != null and vc != _hand_hover_vc:
 		_show_hand_hover_preview(vc)
 
@@ -12883,10 +12949,10 @@ func _find_hand_hover_card_at(global_pos: Vector2) -> VisualCard:
 	# Cards behind a modal must not create a preview that intercepts its buttons.
 	if _has_active_modal_prompt():
 		return null
-	var hovered_vc := _find_hand_hover_card_in_list(_enemy_hand_visual_cards, global_pos)
-	if hovered_vc != null:
-		return hovered_vc
-	hovered_vc = _find_hand_hover_card_in_list(_hand_visual_cards, global_pos)
+	var enemy_vc := _find_enemy_hand_card_at(global_pos) as VisualCard
+	if enemy_vc != null and not enemy_vc.is_hand_interacting() and enemy_vc.contains_global_point(global_pos):
+		return enemy_vc
+	var hovered_vc := _find_friendly_hand_hover_card_at(global_pos)
 	if hovered_vc != null:
 		return hovered_vc
 	if _hand_hover_preview != null and is_instance_valid(_hand_hover_preview):
@@ -12899,15 +12965,10 @@ func _find_hand_hover_card_at(global_pos: Vector2) -> VisualCard:
 		return _get_hand_context_menu_source_vc()
 	return null
 
-func _find_hand_hover_card_in_list(cards: Array, global_pos: Vector2) -> VisualCard:
-	for i in range(cards.size() - 1, -1, -1):
-		var vc := _get_valid_visual_card(cards[i])
-		var source_side := _get_live_hand_hover_source_side(vc)
-		if source_side == 0:
-			continue
-		# The enemy hand dock clips its peeked cards; ignore hover that lands
-		# outside the visible dock strip so hidden card areas never pop the preview.
-		if source_side < 0 and not _get_enemy_hand_overlay_global_rect().grow(1.0).has_point(global_pos):
+func _find_friendly_hand_hover_card_at(global_pos: Vector2) -> VisualCard:
+	for i in range(_hand_visual_cards.size() - 1, -1, -1):
+		var vc := _get_valid_visual_card(_hand_visual_cards[i])
+		if _get_live_hand_hover_source_side(vc) == 0:
 			continue
 		if vc.visible \
 				and not vc.is_hand_interacting() \
@@ -13054,10 +13115,9 @@ func _build_hand_keywords_panel(sections: Array) -> Control:
 	return panel
 
 func _make_deck_panel(zone: Zone) -> Control:
-	const CARD_BACK := "res://images/ui/deck/card_back_painted.png"
 	const W := 165
 	const H := 110
-	var tex: Texture2D = load(CARD_BACK)
+	var tex: Texture2D = CardBackTexture
 
 	# Outer container ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â standard zone size, shadows go inward
 	var outer := Control.new()
@@ -16064,7 +16124,7 @@ func _make_hidden_selection_preview(card: Card) -> Control:
 	name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(name_lbl)
 
-	var tex := (
+	var tex: Texture2D = (
 		PreparedMagicalCardCoverTexture
 		if card != null and card.is_prepared and card.is_magical_card()
 		else CardBackTexture

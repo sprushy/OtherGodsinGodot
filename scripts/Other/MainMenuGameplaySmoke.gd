@@ -39,6 +39,8 @@ func run(role: String, smoke_config: Dictionary) -> void:
 			await _run_card_test_saving_grace_baldr_smoke()
 		"card_test_power_gate":
 			await _run_card_test_power_gate_smoke()
+		"card_test_draug_revenant":
+			await _run_card_test_draug_revenant_smoke()
 
 func _run_card_network_smoke(role: String) -> void:
 	var is_host := role.ends_with("_host")
@@ -1930,3 +1932,31 @@ func _settle_card_test_turn2_smoke_priority(card_test, max_frames: int) -> bool:
 			card_test.game_input.submit_action({type = "priority_pass"})
 		await get_tree().process_frame
 	return false
+
+func _run_card_test_draug_revenant_smoke() -> void:
+	var card_test = _menu._show_embedded_game("CardTest")
+	if card_test == null:
+		_menu._fail_smoke_if_enabled("card_test_missing")
+		return
+	_menu.show_game()
+	await card_test.start_game()
+	card_test.load_draug_revenant_test_scenario()
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	if not card_test.game_input.submit_action({type = "upkeep_choice", choice = "mana"}):
+		_menu._fail_smoke_if_enabled("card_test_draug_revenant_upkeep_choice_failed")
+		return
+	if not await _wait_for_card_test_turn2_smoke_condition(
+		func() -> bool:
+			return card_test.game_manager.current_player == card_test.player1 \
+				and card_test.game_manager.has_resolved_turn_upkeep(),
+		180
+	):
+		_menu._fail_smoke_if_enabled("card_test_draug_revenant_upkeep_timeout")
+		return
+	if not await _settle_card_test_turn2_smoke_priority(card_test, 240):
+		_menu._fail_smoke_if_enabled("card_test_draug_revenant_priority_timeout")
+		return
+
+	_menu._finish_smoke_if_enabled("PASS:card_test_draug_revenant")

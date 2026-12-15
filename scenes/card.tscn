@@ -1,7 +1,7 @@
 [gd_scene load_steps=4 format=3 uid="uid://belvm77225t2m"]
 
 [ext_resource type="Script" uid="uid://byssuqjvybpep" path="res://scripts/cards/card.gd" id="1_6u4wf"]
-[ext_resource type="Texture2D" uid="uid://cfg0k4ck4880x" path="res://images/cardback.jpg" id="1_d81rb"]
+[ext_resource type="Texture2D" path="res://images/ui/deck/card_back_legacy.tres" id="1_d81rb"]
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_rjlel"]
 size = Vector2(157, 261)

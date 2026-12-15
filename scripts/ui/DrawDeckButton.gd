@@ -3,7 +3,7 @@ extends Button
 signal inspect_requested
 
 # Painted deck artwork. The same back is used by peel and insertion.
-const CARD_BACK := preload("res://images/ui/deck/card_back_painted.png")
+const CARD_BACK := preload("res://images/ui/deck/card_back_painted.tres")
 const PAINTED_PAPER_LAYERS := [
 	preload("res://images/ui/deck/paper_layer_1.png"),
 	preload("res://images/ui/deck/paper_layer_2.png"),

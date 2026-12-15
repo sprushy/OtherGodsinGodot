@@ -303,7 +303,7 @@ func load_featured_card_test_scenario() -> void:
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new(), Smite.new(), TheChainedGhostOfAthens.new()]
+	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new(), Smite.new(), TheChainedGhostOfAthens.new(), DraugRevenant.new()]
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
@@ -327,6 +327,8 @@ func load_featured_card_test_scenario() -> void:
 				load_auto_pass_opposing_target_test_scenario()
 			elif chosen is TheChainedGhostOfAthens:
 				load_the_chained_ghost_of_athens_test_scenario()
+			elif chosen is DraugRevenant:
+				load_draug_revenant_test_scenario()
 			else:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		Callable(), "", "", true, false
@@ -2386,5 +2388,56 @@ func load_the_chained_ghost_of_athens_test_scenario() -> void:
 		+ "Incorporeal: only P2's Nimue (Mage) can Engage the Ghost; the Brown Bear cannot. "
 		+ "Sleep and Poison immunity on the Ghost. "
 		+ "Turn the Ghost face-down (Stealth) to disable Clanking Chains."
+	)
+	update_ui()
+
+func load_draug_revenant_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+
+	# P1's Draug Revenant is the highest-Strength creature on the field, so
+	# Fall of the Mighty destroys it by effect and Trollskap returns it to hand.
+	var draug := DraugRevenant.new()
+	_place_test_board_card(player1, player1.frontline_zones[2], draug, Card.CreatureMode.AGGRESSIVE)
+
+	# A lower-Strength opponent body keeps Draug as the sole Fall of the Mighty target.
+	_place_test_board_card(player2, player2.frontline_zones[2], BrownBear.new(), Card.CreatureMode.DEFENSIVE)
+
+	_add_test_hand_card(player1, FallOfTheMighty.new())
+	_add_test_hand_card(player2, FallOfTheMighty.new())
+	_add_test_hand_card(player1, BrownBear.new())
+	_add_test_deck_card(player1, BrownBear.new())
+	_add_test_deck_card(player2, BrownBear.new())
+
+	player1.spend_mana(player1.mana)
+	player1.gain_mana(12)
+	player2.spend_mana(player2.mana)
+	player2.gain_mana(12)
+	player1.followers = 100
+	player2.followers = 100
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+	player1.has_summoned_this_turn = false
+	player2.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	player1.is_turn_player = true
+	player2.is_turn_player = false
+	selected_card = null
+	selected_attacker = null
+	selected_interceptor = null
+	_test_turn_owner = player1
+	_test_turn_opponent = player2
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = (
+		"Draug Revenant Test. Choose Mana for upkeep, then cast Fall of the Mighty: "
+		+ "Draug Revenant is the highest-Strength creature, so it is destroyed by an effect and Trollskap returns it to your hand instead of the graveyard. "
+		+ "Pass to P2 and have them cast Fall of the Mighty to confirm an opponent's effect destruction also returns it to your hand. "
+		+ "Attack Draug Revenant in combat (it must lose) to confirm combat death still sends it to the graveyard."
 	)
 	update_ui()

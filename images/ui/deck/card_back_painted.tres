@@ -1,0 +1,9 @@
+[gd_resource type="ImageTexture" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/RoundedCardBackTexture.gd" id="1_script"]
+[ext_resource type="Texture2D" path="res://images/ui/deck/card_back_painted.png" id="2_artwork"]
+
+[resource]
+script = ExtResource("1_script")
+corner_radii = Vector4(80, 86, 75, 76)
+artwork = ExtResource("2_artwork")
