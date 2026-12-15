@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 OLD_NAME = "Hermes Psychopompus"
 GOD_NAME = "Hermes Psychopompos"
 MIGRATION_DIR = ".hermes_psychopompos_v1"
-POOL_SECTIONS = ("lists", "pending", "quarantined_lists")
+POOL_SECTIONS = ("lists", "inactive_lists", "quarantined_lists")
 
 
 def rename_field(record, field):
@@ -87,8 +87,9 @@ def merge_pools(current, legacy):
     challenger = legacy.get("challenger", {})
     if challenger and challenger["list_id"] not in by_id:
         if current.get("challenger"):
-            # A pool can run one trial at a time. Keep the other candidate's record in the queue.
-            current["pending"].insert(0, challenger)
+            # A pool can run one trial at a time. Archive the other trial's record.
+            challenger.pop("trial_target_games", None)
+            current.setdefault("inactive_lists", []).append(challenger)
         else:
             current["challenger"] = challenger
             current["quarantined_id"] = incumbent

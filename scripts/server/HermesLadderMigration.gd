@@ -4,7 +4,7 @@ const OLD_NAME := "Hermes Psychopompus"
 const GOD_NAME := "Hermes Psychopompos"
 const MIGRATION_DIR := ".hermes_psychopompos_v1"
 const POOL_FILES := ["bot_pool_state.json", "bot_pool_state_bo3.json"]
-const POOL_SECTIONS := ["lists", "pending", "quarantined_lists"]
+const POOL_SECTIONS := ["lists", "inactive_lists", "quarantined_lists"]
 
 static func run(server_data: String) -> Error:
 	var migration_dir := server_data.path_join(MIGRATION_DIR)
@@ -168,8 +168,9 @@ static func _merge_pools(current: Dictionary, legacy: Dictionary) -> bool:
 			current["challenger"] = challenger
 			current["quarantined_id"] = legacy.get("quarantined_id", "")
 		else:
-			# Only one trial can run at a time. Queue the other with its record intact.
-			current["pending"].push_front(challenger)
+			# Only one trial can run at a time. Archive the other trial's record.
+			challenger.erase("trial_target_games")
+			(current.get_or_add("inactive_lists", []) as Array).append(challenger)
 	var quarantined: Array = current.get_or_add("quarantined_ids", [])
 	for id in legacy.get("quarantined_ids", []):
 		if id not in quarantined:

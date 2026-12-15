@@ -346,31 +346,60 @@ func get_bot_deck_results() -> Array[Dictionary]:
 	_load_dedicated_results()
 	if _sorted_bot_match_ids.size() == _bot_deck_match_ids.size():
 		return _bot_results
-	var old_count := _sorted_bot_match_ids.size()
+	install_bot_results_cache(_build_bot_results_cache(_matches_by_id, _bot_deck_match_ids, _sorted_bot_match_ids, _bot_results))
+	return _bot_results
+
+## The lobby takes this snapshot after the initial history load. Match entries
+## are replaced, rather than edited, once indexed. Their result rows can be
+## read by the pool worker while new entries are added on the lobby thread.
+func snapshot_bot_results() -> Dictionary:
+	return {
+		"ids": _bot_deck_match_ids.duplicate(), "entries": _matches_by_id.duplicate(),
+		"cached_ids": _sorted_bot_match_ids, "cached_results": _bot_results,
+	}
+
+static func build_bot_results_cache(snapshot: Dictionary) -> Dictionary:
+	return _build_bot_results_cache(snapshot["entries"], snapshot["ids"], snapshot["cached_ids"], snapshot["cached_results"])
+
+static func _build_bot_results_cache(
+	entries: Dictionary, ids: Array[String], cached_ids: Array[String], cached_results: Array[Dictionary]
+) -> Dictionary:
+	var old_count := cached_ids.size()
 	# Sort only the newly indexed ids when they land in finish order after the
 	# cached tail (the normal case). A late-arriving older result re-sorts the
 	# whole stream, mirroring RankedBotDeckPool.refresh's cursor validation.
-	var appended_ids: Array[String] = _bot_deck_match_ids.slice(old_count)
+	var sort_by_finish := func(left: String, right: String) -> bool:
+		return _entry_finished_before(entries, left, right)
+	var appended_ids: Array[String] = ids.slice(old_count)
+	var reordered := old_count > ids.size()
+	if old_count > 0 and not reordered:
+		for id in appended_ids:
+			if _entry_finished_before(entries, id, cached_ids.back()):
+				reordered = true
+				break
+	var results: Array[Dictionary] = []
 	var updated_ids: Array[String]
-	var reordered := old_count > _bot_deck_match_ids.size() \
-		or (old_count > 0 and _has_id_sorting_before(appended_ids, _sorted_bot_match_ids[old_count - 1]))
 	if reordered:
-		updated_ids = _get_sorted_match_ids(_bot_deck_match_ids)
+		updated_ids = ids.duplicate()
+		updated_ids.sort_custom(sort_by_finish)
 	else:
-		updated_ids = _sorted_bot_match_ids.duplicate()
-		if not appended_ids.is_empty():
-			updated_ids.append_array(_get_sorted_match_ids(appended_ids))
-	var start := 0 if reordered or (old_count > 0 and updated_ids[old_count - 1] != _sorted_bot_match_ids[old_count - 1]) else old_count
-	if start == 0:
-		_bot_results = []
-	else:
-		_bot_results = _bot_results.duplicate()
-	_sorted_bot_match_ids = updated_ids
-	for index in range(start, _sorted_bot_match_ids.size()):
-		var match_id := _sorted_bot_match_ids[index]
+		appended_ids.sort_custom(sort_by_finish)
+		updated_ids = cached_ids.duplicate()
+		updated_ids.append_array(appended_ids)
+		results = cached_results.duplicate()
+	_append_bot_deck_results(results, entries, updated_ids, 0 if reordered else old_count)
+	return {"ids": updated_ids, "results": results}
+
+func install_bot_results_cache(cache: Dictionary) -> void:
+	_sorted_bot_match_ids = cache["ids"]
+	_bot_results = cache["results"]
+
+static func _append_bot_deck_results(results: Array[Dictionary], entries: Dictionary, ids: Array[String], start: int) -> void:
+	for index in range(start, ids.size()):
+		var match_id := ids[index]
 		# Stale ids (compaction, an older counting scheme, or a result file that
 		# vanished between scans) must skip instead of aborting the whole page.
-		var entry_variant = _matches_by_id.get(match_id, {})
+		var entry_variant = entries.get(match_id, {})
 		if not (entry_variant is Dictionary) or (entry_variant as Dictionary).is_empty():
 			continue
 		var entry: Dictionary = entry_variant
@@ -381,7 +410,7 @@ func get_bot_deck_results() -> Array[Dictionary]:
 				legacy["played_unix"] = float(entry.get("played_unix", 0.0))
 			if not legacy.has("best_of"):
 				legacy["best_of"] = int(entry.get("best_of", 1))
-			_bot_results.append(legacy)
+			results.append(legacy)
 		for row: Dictionary in entry.get("bot_deck_results", []):
 			var result := row.duplicate(true)
 			result["match_id"] = _get_bot_result_match_id(entry, result)
@@ -391,8 +420,7 @@ func get_bot_deck_results() -> Array[Dictionary]:
 				result["played_unix"] = float(entry.get("played_unix", 0.0))
 			if not result.has("best_of"):
 				result["best_of"] = int(entry.get("best_of", 1))
-			_bot_results.append(result)
-	return _bot_results
+			results.append(result)
 
 func get_recent_bot_matches(limit: int = 50, before_match_id: String = "") -> Dictionary:
 	get_bot_deck_results()
@@ -667,7 +695,7 @@ func _get_bot_record_list_id(entry: Dictionary, result: Dictionary) -> String:
 	# The pool uses the first result's ID when it adopts an anonymous bot.
 	return _get_bot_result_match_id(entry, result) if list_id.is_empty() else list_id
 
-func _get_bot_result_match_id(entry: Dictionary, result: Dictionary) -> String:
+static func _get_bot_result_match_id(entry: Dictionary, result: Dictionary) -> String:
 	var match_id := str(entry["match_id"])
 	if entry.get("bot_deck_results", []).size() > 1:
 		return "%s_%d" % [match_id, int(result["player_index"])]
@@ -941,8 +969,11 @@ func _get_sorted_bot_ids_for_list(list_id: String) -> Array[String]:
 	return sorted_ids
 
 func _match_finished_before(left_id: String, right_id: String) -> bool:
-	var left_time := float(_matches_by_id.get(left_id, {}).get("played_unix", 0))
-	var right_time := float(_matches_by_id.get(right_id, {}).get("played_unix", 0))
+	return _entry_finished_before(_matches_by_id, left_id, right_id)
+
+static func _entry_finished_before(entries: Dictionary, left_id: String, right_id: String) -> bool:
+	var left_time := float(entries.get(left_id, {}).get("played_unix", 0))
+	var right_time := float(entries.get(right_id, {}).get("played_unix", 0))
 	return left_time < right_time if left_time != right_time else left_id < right_id
 
 ## Public read used by server consumers (for example tournament brackets) that
@@ -986,8 +1017,9 @@ func find_tournament_match_entries(tournament_id: String, match_key: String) -> 
 			continue
 		if str(entry.get("tournament_match_key", "")).strip_edges() != resolved_key:
 			continue
-		entry.erase("_slim_cached")
-		entries.append(entry.duplicate(true))
+		var copy := entry.duplicate(true)
+		copy.erase("_slim_cached")
+		entries.append(copy)
 	if entries.is_empty() and _uses_dedicated_results:
 		# Same reasoning as get_match_entry(): a pairing's result file can be
 		# newer than the scan gate, and this lookup is what recovers a bracket

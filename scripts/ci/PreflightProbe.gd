@@ -131,6 +131,7 @@ func run() -> bool:
 	_check_dedicated_ranked_history(failures)
 	_check_dedicated_results_warm_load(failures)
 	_check_warming_request_queue(failures)
+	_check_startup_bot_pool_refresh(failures)
 	_check_ranked_bot_pool(failures)
 	_check_quarantined_bot_release(failures)
 	_check_legacy_quarantine_recheck(failures)
@@ -1829,6 +1830,43 @@ func _check_warming_request_queue(failures: PackedStringArray) -> void:
 	if seek_lobby.rooms_by_id.size() != 4:
 		failures.append("Synced pools did not restore all four seek formats")
 	seek_lobby.free()
+
+func _check_startup_bot_pool_refresh(failures: PackedStringArray) -> void:
+	var lobby := RecordingLobby.new()
+	var store := CachelessHistoryStore.new("preflight_pool_startup_%d.json" % OS.get_process_id(), true)
+	lobby.match_history_store = store
+	store.begin_load_dedicated_results_async()
+	store.wait_for_async_load()
+	lobby._startup_pool_refresh_pending = true
+	var initial_pool := lobby._bot_pool(1)
+	lobby._poll_startup_bot_pool_refresh()
+	lobby._create_session("Guest", 8, false)
+	lobby._handle_request(8, LobbyProtocolScript.make_message(LobbyProtocolScript.REQUEST_BOT_LADDER, {}))
+	lobby._handle_request(8, LobbyProtocolScript.make_message(LobbyProtocolScript.LIST_ROOMS, {}))
+	if lobby.events.size() != 1 or lobby.events[0]["type"] != LobbyProtocolScript.ROOM_LIST \
+			or lobby._startup_pool_thread == null or lobby._bot_pool(1) != initial_pool:
+		failures.append("The lobby did not answer room requests while deferring ranked requests until the bot pools were ready")
+
+	# A completed match lands after the first snapshot but before publication.
+	var session := MatchSessionScript.new("pool_startup_late", "preflight_room", "127.0.0.1", 12345,
+		["BOT_A", "human"], {"BOT_A": {"bot_god_name": "Thor", "cards": _known_good_deck_counts()}},
+		{"human": {"account_id": "pool_startup_account"}})
+	if not store.record_completed_match(session, 0, 1, "Thor", "Odin").get("success", false):
+		failures.append("Could not record a result during the background bot pool refresh")
+	lobby._invalidate_ladder_cache()
+	var deadline := Time.get_ticks_msec() + 15000
+	while lobby._startup_pool_refresh_pending and Time.get_ticks_msec() < deadline:
+		lobby._poll_startup_bot_pool_refresh()
+		OS.delay_msec(2)
+	if lobby._startup_pool_refresh_pending or not lobby._pools_synced_from_results \
+			or lobby._bot_pool(1) == initial_pool or lobby._bot_pool(1).get_deck_details(session.match_id).is_empty():
+		failures.append("The startup bot pools did not publish the result recorded during their refresh")
+	if lobby._startup_pool_thread != null:
+		lobby._startup_pool_thread.wait_to_finish()
+		lobby._startup_pool_thread = null
+	DirAccess.remove_absolute(store._get_dedicated_results_dir().path_join("%s.json" % session.match_id.sha256_text()))
+	DirAccess.remove_absolute(store._get_dedicated_results_dir())
+	lobby.free()
 
 
 func _check_bot_sideboarding(failures: PackedStringArray) -> void:

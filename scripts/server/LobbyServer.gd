@@ -191,9 +191,13 @@ const TOP_TEN_NOTIFICATION_DEPTH := 10
 # Pool rebuild is expensive (replays all bot match results). Only rebuild when
 # something has actually changed since the last refresh.
 var _pool_dirty: bool = true
-var _dedicated_results_load_was_loaded: bool = false
 var _pool_state_paths: Dictionary = {}
 var _pools_synced_from_results: bool = false
+var _startup_pool_refresh_pending := false
+var _startup_pool_thread: Thread
+var _startup_pool_retry_msec := 0
+var _startup_pool_started_msec := 0
+var _ranked_season_opening_pending := false
 # Per-format result buckets for the two bot pools. Maintained by appending only
 # newly recorded results, so the full history is split once instead of on every
 # pool refresh.
@@ -240,6 +244,9 @@ func _clear_ladder_caches() -> void:
 ## from the bot directory alone — no result-stream replay, no dedicated-results
 ## scan, and no join of the background parse.
 func _sync_community_bots_into_pools() -> void:
+	if _startup_pool_refresh_pending:
+		_pool_dirty = true
+		return
 	if not _pools_synced_from_results:
 		return
 	var community_bots := _load_community_bots_by_id()
@@ -267,12 +274,8 @@ func _configure_ranked_season() -> void:
 	var season := JsonStoreScript.load_dictionary(path, {}, "RankedSeasonRollover")
 	if season.is_empty() and start_ranked_season_two and not FileAccess.file_exists(path) \
 			and not FileAccess.file_exists(path + ".bak"):
-		var cutover := Time.get_unix_time_from_system()
-		_refresh_ranked_bot_deck_pool()
-		season = RankedSeasonRolloverScript.build(_bot_pool(1), _bot_pool(3), cutover)
-		if season.is_empty() or not RankedSeasonRolloverScript.save(path, season):
-			push_error("LobbyServer: Season 2 could not be committed. Season 1 standings remain active.")
-			return
+		_ranked_season_opening_pending = true
+		return
 	var rosters := RankedSeasonRolloverScript.load_rosters(path, season)
 	var cutover := float(season.get("cutover_unix", 0))
 	if cutover <= 0.0 or not rosters.has("1") or not rosters.has("3"):
@@ -339,6 +342,9 @@ func _ready() -> void:
 	_ensure_network_manager()
 
 func _exit_tree() -> void:
+	if _startup_pool_thread != null:
+		_startup_pool_thread.wait_to_finish()
+		_startup_pool_thread = null
 	if match_history_store != null and match_history_store.has_method("wait_for_async_load"):
 		match_history_store.wait_for_async_load()
 
@@ -349,20 +355,14 @@ func _process(delta: float) -> void:
 		_seek_timeout_check_elapsed = 0.0
 		return
 	_lobby_frame_seconds = lerpf(_lobby_frame_seconds, delta, 0.08)
+	if _startup_pool_refresh_pending:
+		_poll_startup_bot_pool_refresh()
 	if _bot_history_broadcast_pending:
 		_broadcast_bot_match_history()
 	_maintenance_poll_elapsed += delta
 	if _maintenance_poll_elapsed >= MAINTENANCE_POLL_INTERVAL_SECONDS:
 		_maintenance_poll_elapsed = 0.0
 		_poll_maintenance_state()
-	if match_history_store != null and match_history_store.is_dedicated_results_loaded() \
-			and not _dedicated_results_load_was_loaded:
-		# Checked every frame and before the maintenance gate: the load can
-		# finish during a maintenance window, and its completion still has to
-		# warm the ladder/pool state and replay deferred requests.
-		_dedicated_results_load_was_loaded = true
-		_invalidate_ladder_cache()
-		call_deferred("_on_history_load_complete")
 	_seek_timeout_check_elapsed += delta
 	if _seek_timeout_check_elapsed < SEEK_TIMEOUT_CHECK_INTERVAL_SECONDS:
 		return
@@ -424,8 +424,12 @@ func start_server(p_advertised_host: String = "127.0.0.1", port: int = LobbyProt
 			stop_server()
 			return ws_err
 
-	_configure_ranked_season()
 	_ensure_match_history_store()
+	_startup_pool_refresh_pending = true
+	_pools_synced_from_results = false
+	if _startup_pool_thread == null:
+		_startup_pool_started_msec = 0
+	_configure_ranked_season()
 	if match_history_store != null:
 		match_history_store.begin_load_dedicated_results_async()
 	is_listening = true
@@ -605,6 +609,17 @@ const _HISTORY_WARMING_REQUEST_TYPES: Dictionary = {
 	LobbyProtocolScript.SUBMIT_BOT_WORK_RESULT: true,
 	LobbyProtocolScript.REQUEST_OFFLINE_BOT_PACK: true,
 	LobbyProtocolScript.SUBMIT_OFFLINE_BOT_RESULTS: true,
+	LobbyProtocolScript.SEED_BOT_LEAGUE: true,
+	LobbyProtocolScript.FINALIZE_BOT_LEAGUE: true,
+	LobbyProtocolScript.REQUEST_BOT_LEAGUE_STATUS: true,
+	LobbyProtocolScript.RUN_LEAGUE_ROUND_ROBIN: true,
+	LobbyProtocolScript.CLEAR_LEAGUE_BOTS: true,
+	LobbyProtocolScript.REBUILD_LEAGUE_RECORDS: true,
+	LobbyProtocolScript.DUMP_BOT_DECK_RESULTS: true,
+	LobbyProtocolScript.REGISTER_TOURNAMENT: true,
+	LobbyProtocolScript.ADMIN_SET_TOURNAMENT_STATUS: true,
+	LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_BOT: true,
+	LobbyProtocolScript.ADMIN_ADD_TOURNAMENT_USER: true,
 }
 var _warming_requests_by_peer: Dictionary = {}
 
@@ -1720,11 +1735,11 @@ func _handle_request_bot_work(peer_id: int, payload: Dictionary = {}) -> void:
 		if not pair.is_empty():
 			deck_a = _validate_server_bot_deck(pair[0])
 		elif not top_50:
-			deck_a = _build_fresh_bot_deck_submission({}, best_of)
+			deck_a = _build_fresh_bot_deck_submission({}, best_of, "", true)
 		if pair.size() == 2:
 			deck_b = _validate_server_bot_deck(pair[1])
 		elif not top_50 or not deck_a.is_empty():
-			deck_b = _build_fresh_bot_deck_submission({str(deck_a.get("god_name", "")): 1}, best_of)
+			deck_b = _build_fresh_bot_deck_submission({str(deck_a.get("god_name", "")): 1}, best_of, "", true)
 	if deck_a.is_empty() or deck_b.is_empty():
 		var unavailable_message := "No bot match is available for this computer right now."
 		if top_50:
@@ -2014,7 +2029,7 @@ func _find_community_bot(account_id: String, bot_id: String, best_of: int = 1) -
 
 ## Community bots use the same "God: Name" ladder format as the rest of the
 ## ranked bot pool; the creator is surfaced separately as a "Created by" field.
-func _community_bot_display_name(bot: Dictionary) -> String:
+static func _community_bot_display_name(bot: Dictionary) -> String:
 	var raw_name := str(bot.get("bot_name", "")).strip_edges()
 	if raw_name.is_empty():
 		# Bots submitted before bot_name was stored kept the creator inside
@@ -2542,7 +2557,7 @@ func _do_broadcast_bot_match_history() -> void:
 	if not _has_signed_in_peer():
 		return
 	var started_msec := Time.get_ticks_msec()
-	if match_history_store != null and match_history_store.is_dedicated_results_loading():
+	if _is_history_warming():
 		_bot_history_broadcast_pending = true
 		return
 	var page: Dictionary = match_history_store.get_recent_bot_matches(50)
@@ -3892,7 +3907,9 @@ func _record_new_rubric_bot_result(
 	])
 	return true
 
-func _build_fresh_bot_deck_submission(extra_reserved: Dictionary = {}, best_of: int = 1, forced_god_name: String = "") -> Dictionary:
+func _build_fresh_bot_deck_submission(
+	extra_reserved: Dictionary = {}, best_of: int = 1, forced_god_name: String = "", include_open_trials: bool = false
+) -> Dictionary:
 	_ensure_server_bot_deck_factory()
 	_refresh_ranked_bot_deck_pool()
 	_server_bot_seed_counter += 1
@@ -3906,7 +3923,7 @@ func _build_fresh_bot_deck_submission(extra_reserved: Dictionary = {}, best_of: 
 	for god_name in extra_reserved:
 		reserved[god_name] = int(reserved.get(god_name, 0)) + int(extra_reserved[god_name])
 	var preferred_gods := _bot_pool(best_of).rank_underrepresented_gods(
-		server_bot_deck_factory.get_ranked_god_names(), _bot_deck_rng, reserved
+		server_bot_deck_factory.get_ranked_god_names(), _bot_deck_rng, reserved, include_open_trials
 	)
 	for god_name in preferred_gods:
 		var preferred_deck: Dictionary = server_bot_deck_factory.build_random_deck(deck_seed, god_name, true)
@@ -4000,8 +4017,118 @@ func _ensure_server_bot_deck_factory() -> void:
 	_ranked_bot_deck_pool.set_deck_auditor(auditor)
 	_ranked_bot_deck_pool_bo3.set_deck_auditor(auditor)
 
+func _poll_startup_bot_pool_refresh() -> void:
+	if not match_history_store.is_dedicated_results_loaded():
+		return
+	if _startup_pool_thread == null:
+		if Time.get_ticks_msec() >= _startup_pool_retry_msec:
+			_start_startup_bot_pool_refresh()
+		return
+	if _startup_pool_thread.is_alive():
+		return
+	# Join only after the worker has finished. The lobby owns the returned pools
+	# from this point and never serves requests from pools the worker is editing.
+	var prepared = _startup_pool_thread.wait_to_finish()
+	_startup_pool_thread = null
+	if not (prepared is Dictionary) or prepared.is_empty():
+		_startup_pool_retry_msec = Time.get_ticks_msec() + 1000
+		push_error("LobbyServer: the ranked bot pool worker returned no state; retrying.")
+		return
+	match_history_store.install_bot_results_cache(prepared["history"])
+	_ranked_season_opening_pending = false
+	if prepared["opened_season"]:
+		_configure_ranked_season()
+		_start_startup_bot_pool_refresh()
+		return
+	if _pool_dirty:
+		# A result or community submission arrived while the snapshot was being
+		# prepared. Catch up on the worker before allowing ranked requests through.
+		_start_startup_bot_pool_refresh(prepared["pools"])
+		return
+	_ranked_bot_deck_pool = prepared["pools"][1]
+	_ranked_bot_deck_pool_bo3 = prepared["pools"][3]
+	_ensure_server_bot_deck_factory()
+	_pool_state_paths = prepared["paths"]
+	_pool_results_by_format = prepared["results_by_format"]
+	var results: Array[Dictionary] = prepared["history"]["results"]
+	_pool_results_bucketed_count = results.size()
+	_pool_results_boundary_id = str(results.back().get("match_id", "")) if not results.is_empty() else ""
+	_bot_deck_fingerprints_by_list_id.clear()
+	_ladder_cache_dirty = true
+	_ladder_cache_bo3_dirty = true
+	_startup_pool_refresh_pending = false
+	_pools_synced_from_results = true
+	call_deferred("_on_history_load_complete", Time.get_ticks_msec() - _startup_pool_started_msec)
+
+func _start_startup_bot_pool_refresh(previous_pools: Dictionary = {}) -> void:
+	if _startup_pool_started_msec == 0:
+		_startup_pool_started_msec = Time.get_ticks_msec()
+		_trace("dedicated results loaded; refreshing ranked bot pools in the background")
+	# Build the factory and resolve the shared card catalog on the lobby thread.
+	# The worker has its own factory and validator; card templates are read-only.
+	DeckValidatorScript.get_shared_cards_by_name()
+	var factory := PracticeAutofillDeckFactoryScript.new()
+	var paths := {}
+	var rosters := {}
+	for best_of in [1, 3]:
+		if match_history_store.get_storage_file_name() == MatchHistoryStoreScript.DEFAULT_STORAGE_FILE_NAME:
+			paths[best_of] = ServerPathsScript.get_server_data_file_path(_bot_pool_state_path(best_of))
+		if _ranked_season_cutover_unix > 0.0:
+			rosters[best_of] = _bot_pool(best_of)._season_start.duplicate(true)
+	var rollover_path := ServerPathsScript.get_server_data_file_path(RankedSeasonRolloverScript.STORE_FILE) \
+		if _ranked_season_opening_pending else ""
+	var rollover_time := Time.get_unix_time_from_system() if _ranked_season_opening_pending else 0.0
+	var community_dir := ServerPathsScript.get_server_data_file_path("community_bot_pool")
+	_startup_pool_thread = Thread.new()
+	var err := _startup_pool_thread.start(_build_startup_bot_pools.bind(
+		match_history_store.snapshot_bot_results(), paths, rosters, _ranked_season_cutover_unix,
+		rollover_path, rollover_time, community_dir, factory, previous_pools
+	), Thread.PRIORITY_LOW)
+	if err != OK:
+		_startup_pool_thread = null
+		_startup_pool_retry_msec = Time.get_ticks_msec() + 1000
+		push_warning("LobbyServer: could not start the ranked bot pool worker (%s); retrying." % error_string(err))
+		return
+	_pool_dirty = false
+
+static func _build_startup_bot_pools(
+	history_snapshot: Dictionary,
+	paths: Dictionary,
+	rosters: Dictionary,
+	cutover: float,
+	rollover_path: String,
+	rollover_time: float,
+	community_dir: String,
+	factory: PracticeAutofillDeckFactory,
+	pools: Dictionary
+) -> Dictionary:
+	var history := MatchHistoryStoreScript.build_bot_results_cache(history_snapshot)
+	var results_by_format := {1: [] as Array[Dictionary], 3: [] as Array[Dictionary]}
+	_append_pool_results_by_format(results_by_format, history["results"], cutover, 0)
+	var community_bots := _read_community_bots(community_dir, {})
+	var load_paths := {}
+	if pools.is_empty():
+		for best_of in [1, 3]:
+			var pool := RankedBotDeckPoolScript.new(best_of)
+			if rosters.has(best_of):
+				pool.start_ranked_season(rosters[best_of])
+			pools[best_of] = pool
+		load_paths = paths
+	for pool: RankedBotDeckPoolScript in pools.values():
+		pool.set_deck_auditor(factory.audit_ranked_bot_deck)
+	_refresh_and_save_bot_pools(pools, results_by_format, community_bots, paths, load_paths, cutover)
+	for pool: RankedBotDeckPoolScript in pools.values():
+		pool.set_deck_auditor(Callable())
+	var opened_season := false
+	if not rollover_path.is_empty():
+		var season := RankedSeasonRolloverScript.build(pools[1], pools[3], rollover_time)
+		opened_season = not season.is_empty() and RankedSeasonRolloverScript.save(rollover_path, season)
+		if not opened_season:
+			push_error("LobbyServer: Season 2 could not be committed. Season 1 standings remain active.")
+	return {"history": history, "pools": pools, "paths": paths, "results_by_format": results_by_format, "opened_season": opened_season}
+
 func _refresh_ranked_bot_deck_pool() -> void:
-	if not _pool_dirty:
+	if not _pool_dirty or _startup_pool_refresh_pending:
 		return
 	# Never block startup on the history scan: wait while the async load of
 	# match results is running. Keep the pool dirty so it rebuilds once loaded.
@@ -4018,34 +4145,45 @@ func _refresh_ranked_bot_deck_pool() -> void:
 	# Deck content only changes through the pools (community syncs, adoptions),
 	# so cached owner fingerprints are valid until the next dirty refresh.
 	_bot_deck_fingerprints_by_list_id.clear()
+	var load_paths := {}
 	for best_of in [1, 3]:
-		var bot_pool := _bot_pool(best_of)
 		if is_default_store and not _pool_state_paths.has(best_of):
 			var state_path := ServerPathsScript.get_server_data_file_path(_bot_pool_state_path(best_of))
 			_pool_state_paths[best_of] = state_path
-			# The saved cursor resumes incrementally across restarts; refresh()
-			# validates it against the result stream (count + boundary match id)
-			# and full-replays only when the saved state describes a stale or
-			# mismatched stream (for example a pre-split combined cursor).
-			bot_pool.load_state(state_path)
+			load_paths[best_of] = state_path
+	var paths := _pool_state_paths if is_default_store else {}
+	_refresh_and_save_bot_pools({1: _bot_pool(1), 3: _bot_pool(3)}, _pool_results_by_format,
+		community_bots, paths, load_paths, _ranked_season_cutover_unix)
+	_pools_synced_from_results = true
+	_log_slow_path("bot pool refresh", started_msec)
+
+static func _refresh_and_save_bot_pools(
+	pools: Dictionary,
+	results_by_format: Dictionary,
+	community_bots: Dictionary,
+	paths: Dictionary,
+	load_paths: Dictionary,
+	cutover: float
+) -> void:
+	for best_of in [1, 3]:
+		var bot_pool: RankedBotDeckPoolScript = pools[best_of]
+		if load_paths.has(best_of):
+			bot_pool.load_state(load_paths[best_of])
 		bot_pool.sync_community_bots(community_bots)
-		var format_results: Array[Dictionary] = _pool_results_by_format[best_of]
-		bot_pool.refresh(format_results)
+		bot_pool.refresh(results_by_format[best_of])
 	# Reconcile bot identities across the two format pools so one bot name
 	# means the same decklist on both ladders. Bo3 naming collisions yield to
 	# Bo1 names, missing identities are mirrored with zeroed records, and the
 	# assigned-name maps are unified; records and quarantine stay per-format.
-	if _ranked_season_cutover_unix <= 0.0:
-		_ranked_bot_deck_pool.sync_shared_identities(_ranked_bot_deck_pool_bo3, true)
+	if cutover <= 0.0:
+		pools[1].sync_shared_identities(pools[3], true)
 	# Persist only when the replay, community sync, or identity reconciliation
 	# actually changed pool state; a refresh triggered by a human result or
 	# profile change must not rewrite both format's state files.
 	for best_of in [1, 3]:
-		var bot_pool := _bot_pool(best_of)
-		if is_default_store and bot_pool.needs_save():
-			bot_pool.save_state(_pool_state_paths[best_of], (_pool_results_by_format[best_of] as Array[Dictionary]).size())
-	_pools_synced_from_results = true
-	_log_slow_path("bot pool refresh", started_msec)
+		var bot_pool: RankedBotDeckPoolScript = pools[best_of]
+		if paths.has(best_of) and bot_pool.needs_save():
+			bot_pool.save_state(paths[best_of], (results_by_format[best_of] as Array[Dictionary]).size())
 
 # Splits the bot result stream into per-format buckets incrementally: the full
 # history is split exactly once, and only newly recorded results are appended
@@ -4060,22 +4198,27 @@ func _update_pool_results_by_format(results: Array[Dictionary]) -> void:
 		(_pool_results_by_format[1] as Array[Dictionary]).clear()
 		(_pool_results_by_format[3] as Array[Dictionary]).clear()
 		_pool_results_bucketed_count = 0
-	for index in range(_pool_results_bucketed_count, results.size()):
-		var result: Dictionary = results[index]
-		if _ranked_season_cutover_unix > 0.0 and float(result.get("played_unix", 0)) < _ranked_season_cutover_unix:
-			continue
-		var format := 3 if int(result.get("best_of", 1)) == 3 else 1
-		(_pool_results_by_format[format] as Array[Dictionary]).append(result)
+	_append_pool_results_by_format(_pool_results_by_format, results, _ranked_season_cutover_unix, _pool_results_bucketed_count)
 	_pool_results_bucketed_count = results.size()
 	_pool_results_boundary_id = str(results.back().get("match_id", "")) if not results.is_empty() else ""
+
+static func _append_pool_results_by_format(buckets: Dictionary, results: Array[Dictionary], cutover: float, start: int) -> void:
+	for index in range(start, results.size()):
+		var result: Dictionary = results[index]
+		if cutover > 0.0 and float(result.get("played_unix", 0)) < cutover:
+			continue
+		var format := 3 if int(result.get("best_of", 1)) == 3 else 1
+		(buckets[format] as Array[Dictionary]).append(result)
 
 # Community bot submissions change rarely; parsed files are cached keyed on
 # name + modification time + size so refreshes skip re-parsing unchanged JSON.
 var _community_bot_cache_by_key: Dictionary = {}
 
 func _load_community_bots_by_id() -> Dictionary:
+	return _read_community_bots(ServerPathsScript.get_server_data_file_path("community_bot_pool"), _community_bot_cache_by_key)
+
+static func _read_community_bots(bot_dir: String, cache: Dictionary) -> Dictionary:
 	var bots := {}
-	var bot_dir := ServerPathsScript.get_server_data_file_path("community_bot_pool")
 	var directory := DirAccess.open(bot_dir)
 	if directory == null:
 		return bots
@@ -4089,16 +4232,16 @@ func _load_community_bots_by_id() -> Dictionary:
 			if file != null:
 				cache_key = "%s|%d|%d" % [file_name, FileAccess.get_modified_time(file_path), file.get_length()]
 				file.close()
-			var cached: Dictionary = _community_bot_cache_by_key.get(cache_key, {}) if not cache_key.is_empty() else {}
+			var cached: Dictionary = cache.get(cache_key, {}) if not cache_key.is_empty() else {}
 			var bot: Dictionary
 			if not cached.is_empty():
 				bot = cached.duplicate(true)
 			else:
 				bot = JsonStoreScript.load_dictionary(file_path, {}, "CommunityBotPool")
 				if not bot.is_empty() and not cache_key.is_empty():
-					if _community_bot_cache_by_key.size() > 4096:
-						_community_bot_cache_by_key.clear()
-					_community_bot_cache_by_key[cache_key] = bot.duplicate(true)
+					if cache.size() > 4096:
+						cache.clear()
+					cache[cache_key] = bot.duplicate(true)
 			if not bot.is_empty():
 				bot["deck_name"] = _community_bot_display_name(bot)
 				bots[file_name.get_basename()] = bot
@@ -4227,8 +4370,9 @@ func _launch_bot_self_play(best_of: int = 1) -> void:
 	var pair := _bot_pool(format).select_self_play_pair(
 		_busy_bot_list_ids(), _bot_deck_rng, {}, {}, false, server_bot_deck_factory.get_ranked_god_names()
 	)
-	var first := _build_fresh_bot_deck_submission({}, format) if pair.is_empty() else _validate_server_bot_deck(pair[0])
-	var second := _build_fresh_bot_deck_submission({str(first.get("god_name", "")): 1}, format) if pair.is_empty() else _validate_server_bot_deck(pair[1])
+	var first := _build_fresh_bot_deck_submission({}, format, "", true) if pair.is_empty() else _validate_server_bot_deck(pair[0])
+	var second := _build_fresh_bot_deck_submission({str(first.get("god_name", "")): 1}, format, "", true) \
+		if pair.is_empty() else _validate_server_bot_deck(pair[1])
 	if first.is_empty() or second.is_empty() or not RankedBotDeckPoolScript.can_self_play_pair(first, second):
 		_log_bot_self_play_block("The ranked bot deck pool produced no valid self-play pair.")
 		return
@@ -5003,6 +5147,10 @@ func _set_ready_for_session(session_id: String, is_ready: bool) -> void:
 	_try_assign_match(room)
 
 func _assign_match(room: LobbyRoom) -> void:
+	if room.is_ranked and _ranked_season_opening_pending:
+		for session_id in room.members:
+			_send_error_to_session(session_id, "The ranked season is opening. Try readying up again in a moment.")
+		return
 	_ensure_match_supervisor()
 	if match_supervisor == null:
 		_send_error_to_session(room.host_session_id, "Match supervisor is unavailable.")
@@ -5486,7 +5634,7 @@ func _commit_local_bot_match_result(
 	# their next ranked match, exactly once per loss. Skip while the history is
 	# still warming: the decision is persisted, so it must not come from a
 	# half-loaded store, and waiting here would freeze the lobby on the loader.
-	if match_session.is_ranked and winner_index == 1 and not _is_history_warming():
+	if match_session.is_ranked and winner_index == 1 and not _is_dedicated_history_loading():
 		var loser_account_id := str(session.get("account_id", "")).strip_edges()
 		if not loser_account_id.is_empty():
 			var loser_progress: Dictionary = match_history_store.get_current_ranked_progress(loser_account_id, int(match_session.series_best_of))
@@ -5506,7 +5654,7 @@ func _commit_local_bot_match_result(
 	# history warms, omit it instead of blocking the lobby on the loader.
 	var ranked_result := {}
 	var recorded_entry: Dictionary = record_result.get("entry", {}) if record_result.get("entry", {}) is Dictionary else {}
-	if not _is_history_warming() and not recorded_entry.is_empty():
+	if not _is_dedicated_history_loading() and not recorded_entry.is_empty():
 		ranked_result = _get_ranked_result_for_account(recorded_entry, str(session.get("account_id", "")).strip_edges())
 	return {"success": true, "message": "", "ranked_result": ranked_result, "entry": recorded_entry}
 
@@ -6936,6 +7084,9 @@ func _send_error_to_peer(peer_id: int, message: String) -> void:
 	_send_to_peer(peer_id, LobbyProtocolScript.ROOM_ERROR, {"message": message})
 
 func _is_history_warming() -> bool:
+	return _startup_pool_refresh_pending or _is_dedicated_history_loading()
+
+func _is_dedicated_history_loading() -> bool:
 	return match_history_store != null and match_history_store.has_method("is_dedicated_results_loading") \
 		and match_history_store.is_dedicated_results_loading()
 
@@ -6972,23 +7123,16 @@ func _append_warmup_log_line(line: String) -> void:
 	])
 	file.close()
 
-## Runs once, deferred, when the dedicated results load lands: refresh the
-## pools, rebuild both ladders so the first replayed request is cheap, log the
-## measured cold-start cost, and answer every request that waited out the load.
-func _on_history_load_complete() -> void:
+## The pools are ready. Ladder pages use the normal lazy cache, so startup
+## never builds both ladders on the lobby thread without an interested client.
+func _on_history_load_complete(pool_msec: int) -> void:
+	if not is_listening or _startup_pool_refresh_pending:
+		return
 	var load_stats: Dictionary = {}
 	if match_history_store != null and match_history_store.has_method("get_last_load_stats"):
 		load_stats = match_history_store.get_last_load_stats()
-	_trace("dedicated results loaded; refreshing ranked bot pools")
-	var pool_started_msec := Time.get_ticks_msec()
-	_refresh_ranked_bot_deck_pool()
-	var pool_msec := Time.get_ticks_msec() - pool_started_msec
-	_trace("ranked bot pools refreshed; building ladders")
-	var ladder_started_msec := Time.get_ticks_msec()
-	_get_cached_ladder()
-	_get_cached_ladder(3)
-	var ladder_msec := Time.get_ticks_msec() - ladder_started_msec
-	var warmup_line := "history warm files=%d cached=%d parsed=%d cache_ms=%d list_ms=%d parse_ms=%d apply_ms=%d total_ms=%d pool_ms=%d ladder_ms=%d" % [
+	_trace("ranked bot pools refreshed; replaying queued requests")
+	var warmup_line := "history warm files=%d cached=%d parsed=%d cache_ms=%d list_ms=%d parse_ms=%d apply_ms=%d total_ms=%d pool_ms=%d" % [
 		int(load_stats.get("files", 0)),
 		int(load_stats.get("cached", 0)),
 		int(load_stats.get("parsed", 0)),
@@ -6998,7 +7142,6 @@ func _on_history_load_complete() -> void:
 		int(load_stats.get("apply_msec", 0)),
 		int(load_stats.get("total_msec", 0)),
 		pool_msec,
-		ladder_msec,
 	]
 	print("LobbyServer: %s" % warmup_line)
 	_append_warmup_log_line(warmup_line)
