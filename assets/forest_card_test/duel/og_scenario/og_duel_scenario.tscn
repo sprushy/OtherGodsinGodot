@@ -1,0 +1,110 @@
+[gd_scene load_steps=19 format=3]
+
+[ext_resource type="Script" path="res://assets/forest_card_test/duel/og_scenario/og_duel_scenario.gd" id="1_scenario"]
+[ext_resource type="Shader" path="res://assets/forest_card_test/duel/attack_impact.gdshader" id="2_impact"]
+[ext_resource type="Shader" path="res://assets/forest_card_test/duel/attack_trail.gdshader" id="3_trail"]
+[ext_resource type="Animation" path="res://assets/forest_card_test/duel/supplied_attack_trail.tres" id="4_trail_clip"]
+[ext_resource type="Script" path="res://assets/forest_card_test/duel/og_scenario/og_duel_hud.gd" id="5_hud"]
+[ext_resource type="Script" path="res://assets/forest_card_test/duel/duel_stages.gd" id="6_stages"]
+[ext_resource type="Script" path="res://assets/forest_card_test/duel/comparison/mdpro4/mdpro4_effects.gd" id="7_mdpro4"]
+[ext_resource type="Script" path="res://assets/forest_card_test/duel/comparison/mdpro4/grave_ghosts.gd" id="8_ghosts"]
+
+[sub_resource type="ShaderMaterial" id="Material_trail"]
+resource_local_to_scene = true
+render_priority = 14
+shader = ExtResource("3_trail")
+shader_parameter/dissolve = 1.0
+
+[sub_resource type="AnimationLibrary" id="AnimationLibrary_trail"]
+_data = { "supplied_trail": ExtResource("4_trail_clip") }
+
+[sub_resource type="ShaderMaterial" id="Material_impact"]
+resource_local_to_scene = true
+render_priority = 14
+shader = ExtResource("2_impact")
+shader_parameter/progress = 0.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_impact"]
+size = Vector2(0.34, 0.34)
+
+[sub_resource type="Gradient" id="Gradient_sparks"]
+offsets = PackedFloat32Array(0, 0.24, 1)
+colors = PackedColorArray(0.96, 1, 1, 1, 0.58, 0.88, 1, 0.92, 0.22, 0.54, 1, 0)
+
+[sub_resource type="StandardMaterial3D" id="Material_sparks"]
+render_priority = 14
+transparency = 1
+blend_mode = 1
+shading_mode = 0
+vertex_color_use_as_albedo = true
+
+[sub_resource type="SphereMesh" id="SphereMesh_spark"]
+material = SubResource("Material_sparks")
+radius = 0.0025
+height = 0.005
+radial_segments = 5
+rings = 3
+
+[node name="OGDuelScenario" type="Node3D"]
+script = ExtResource("1_scenario")
+
+[node name="BoardCards" type="Node3D" parent="."]
+
+[node name="DeckStacks" type="Node3D" parent="."]
+
+[node name="GraveCards" type="Node3D" parent="."]
+
+[node name="ZoneMarks" type="Node3D" parent="."]
+
+[node name="AttackTrail" type="MeshInstance3D" parent="."]
+visible = false
+material_override = SubResource("Material_trail")
+cast_shadow = 0
+
+[node name="TrailAnimation" type="AnimationPlayer" parent="."]
+libraries = { &"": SubResource("AnimationLibrary_trail") }
+
+[node name="Impact" type="Node3D" parent="."]
+
+[node name="Flash" type="MeshInstance3D" parent="Impact"]
+visible = false
+rotation_degrees = Vector3(-90, 0, 0)
+cast_shadow = 0
+mesh = SubResource("QuadMesh_impact")
+material_override = SubResource("Material_impact")
+
+[node name="Light" type="OmniLight3D" parent="Impact"]
+position = Vector3(0, 0.022, 0)
+light_color = Color(0.59, 0.85, 1, 1)
+light_energy = 0.0
+omni_range = 0.17
+
+[node name="Sparks" type="CPUParticles3D" parent="Impact"]
+emitting = false
+cast_shadow = 0
+amount = 32
+lifetime = 0.37
+one_shot = true
+explosiveness = 0.98
+randomness = 0.43
+mesh = SubResource("SphereMesh_spark")
+direction = Vector3(0, 1, 0)
+spread = 77.0
+gravity = Vector3(0, -0.71, 0)
+initial_velocity_min = 0.11
+initial_velocity_max = 0.27
+scale_amount_min = 0.40
+scale_amount_max = 1.16
+color_ramp = SubResource("Gradient_sparks")
+
+[node name="HUD" type="CanvasLayer" parent="."]
+script = ExtResource("5_hud")
+
+[node name="AttackStages" type="Node3D" parent="."]
+script = ExtResource("6_stages")
+
+[node name="MDPro4Effects" type="Node3D" parent="."]
+script = ExtResource("7_mdpro4")
+
+[node name="GraveGhosts" type="Node3D" parent="."]
+script = ExtResource("8_ghosts")

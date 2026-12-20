@@ -10,7 +10,7 @@ func _init() -> void:
 	culture = "Neutral"
 	card_types = ["Armour", "Boots"]
 	level = 3
-	mana_cost = 2
+	mana_cost = 0
 	ability_text = "The equipped creature's speed becomes 7."
 	flavor_text = ""
 	artist = "Lorinda Tomko"

@@ -14,7 +14,7 @@ func _init() -> void:
 	level = 2
 	mana_cost = 0
 	resilience = 15
-	speed = 0
+	speed = 1
 	strength = 0
 	sacrifice_cost = 0
 	targets = true

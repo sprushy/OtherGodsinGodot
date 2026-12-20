@@ -1175,6 +1175,8 @@ func _get_default_completion_command_for_interaction(interaction_type: String) -
 			return "nergal_lion_choice"
 		"nusku_active_core_flame":
 			return "nusku_active_core_flame_choice"
+		"celestial_mischief":
+			return "celestial_mischief_choice"
 	return ""
 
 func _find_pending_ui_interaction_index(command: Dictionary, expected_type: String) -> int:
@@ -7694,6 +7696,25 @@ func _process_command_impl(command: Dictionary) -> bool:
 				move_failed.emit("apollyons_demiurge_choice: invalid Demon choice")
 				return false
 			var feedback := spell.resolve_demiurge_choice(game_manager, chosen_uid)
+			game_manager.note_player_feedback(feedback)
+			move_validated.emit(command)
+			return true
+		"celestial_mischief_choice":
+			var source_uid: String = command.get("source_uid", "")
+			var spell := game_manager.get_card_by_uid(source_uid) as CelestialMischief
+			if spell == null:
+				move_failed.emit("celestial_mischief_choice: spell not found")
+				return false
+			var raw_choice = command.get("choice", {})
+			if raw_choice == null or not (raw_choice is Dictionary):
+				move_failed.emit("celestial_mischief_choice: invalid choice")
+				return false
+			var chosen_option: Dictionary = raw_choice
+			var chosen_effect := str(chosen_option.get("effect", "")).strip_edges()
+			if chosen_effect != "snowballs" and chosen_effect != "followers":
+				move_failed.emit("celestial_mischief_choice: invalid choice")
+				return false
+			var feedback := spell.resolve_celestial_mischief_choice(game_manager, chosen_option)
 			game_manager.note_player_feedback(feedback)
 			move_validated.emit(command)
 			return true

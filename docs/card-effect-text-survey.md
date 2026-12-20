@@ -99,7 +99,7 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | [Erlqueen's Nightingale](../scripts/cards/Creatures/ErlqueensNightingale.gd) | Put the free Shift and optional return to hand in the Shift line if the free-cost exception remains explicit. Present Human and Animal types as two labeled forms. |
 | [Fenrir](../scripts/cards/Creatures/Fenrir.gd) | Lead with “Shuffle Fenrir from your hand into your deck.” Keep the normal summon and its cost in that ability. Under Devour, use “at least 2 levels lower” and name the two stats gained. |
 | [First Sage Adapa](../scripts/cards/Creatures/FirstSageAdapa.gd) | Keep the opposing Power/God ability choice and “2 of its owner’s turns.” Expand the Mute hint if it should explain suppression of God abilities too. |
-| [Fourth Sage Enmegalamma](../scripts/cards/Creatures/FourthSageEnmegalamma.gd) | “You may pay mana equal to half a Mer Sage’s LVL to Acquire it, except a copy of this card.” Keep the self-copy exception with the target. |
+| [Fourth Sage Enmegalamma](../scripts/cards/Creatures/FourthSageEnmegalamma.gd) | “You may pay 1 mana to Acquire a Mer Sage, except a copy of this card.” Keep the self-copy exception with the target. |
 | [Gala-Tura](../scripts/cards/Creatures/GalaTura.gd) | Keep immunity and Destroyed as separate lines. Replace “return … to the bottom of your deck” with “Shelve up to 3 other creatures from your Graveyard.” |
 | [Gallu](../scripts/cards/Creatures/Gallu.gd) | Leave the effect field empty. |
 | [Garm, Watchdog of Hel](../scripts/cards/Creatures/Garm.gd) | “While Garm is in play, players can’t activate effects in the Graveyard or effects that affect cards there.” |

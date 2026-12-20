@@ -21,7 +21,7 @@ func _init() -> void:
 	culture = "Ancient"
 	# flavor_text = "Awakened entropy devours the field, then sinks back beneath creation."
 	flavor_text = ""
-	ability_text = "[b]Entropy[/b] ([b]Passive[/b]): Choose to [b]Prime[/b] or [b]Shelve[/b] any card destroyed by Mummu. When Mummu leaves the field, reactivate your god card."
+	ability_text = "[b]Entropy[/b] ([b]Passive[/b]): Choose to [b]Prime[/b] or [b]Shelve[/b] any card destroyed by Mummu. When Mummu leaves the field, [b]Activate[/b] Mummu as your God, or, if you have a God, return it to your hand."
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricarrdo Zoppello"
@@ -87,6 +87,15 @@ func _restore_normal_god_after_leaving_field(game_manager: GameManager) -> void:
 	if current_zone != null and current_zone.is_board_zone():
 		return
 
+	# If the owner already has a God, return Mummu Active to hand.
+	if card_owner.god_zone != null and not card_owner.god_zone.cards.is_empty():
+		if card_owner.hand_zone != null:
+			card_owner.move_card(self, card_owner.hand_zone)
+			if game_manager != null:
+				game_manager.note_player_feedback("%s returns to your hand." % card_name)
+		return
+
+	# No God present: activate Mummu as your God (restore the stored normal god).
 	if game_manager != null:
 		game_manager.remove_card_from_game_with_hook(self)
 

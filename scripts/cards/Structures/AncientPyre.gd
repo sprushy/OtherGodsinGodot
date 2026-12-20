@@ -14,7 +14,7 @@ func _init() -> void:
 	level = 2
 	mana_cost = 0
 	resilience = 20
-	speed = 0
+	speed = 1
 	strength = 0
 	sacrifice_cost = 0
 	ability_text = "Ritual Flame ([b]Activate[/b], Cost %d): [b]Convert[/b] %d. [b]Frontlined[/b]: You may instead reduce a creature's Res by %d; if it reaches 0, destroy it. Activate only %d times per turn." % [ACTIVATION_COST, EFFECT_AMOUNT, EFFECT_AMOUNT, USES_PER_TURN]

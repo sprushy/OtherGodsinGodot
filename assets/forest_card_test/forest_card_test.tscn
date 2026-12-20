@@ -1,0 +1,21 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://assets/forest_card_test/forest_card_test.gd" id="1"]
+[ext_resource type="PackedScene" path="res://assets/forest_card_test/forest_duel.tscn" id="2"]
+
+[node name="ForestCardTest" type="SubViewportContainer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+stretch = true
+script = ExtResource("1")
+
+[node name="Viewport" type="SubViewport" parent="."]
+own_world_3d = true
+size = Vector2i(1920, 1080)
+msaa_3d = 1
+render_target_update_mode = 2
+
+[node name="ForestCompactField" parent="Viewport" instance=ExtResource("2")]

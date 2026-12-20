@@ -12,7 +12,7 @@ func _init() -> void:
 	mana_cost = 0
 	discard_cost = 1
 	resilience = 27
-	speed = 0
+	speed = 1
 	strength = 0
 	sacrifice_cost = 0
 	ability_text = "At the end of each turn, if neither side has a face-up Divine Manifestation, give all face-up creatures [b]Sleep[/b]. When a face-up Divine Manifestation is summoned or Sleep of the Duat leaves the field, [b]Wake[/b] the creatures it put to sleep."

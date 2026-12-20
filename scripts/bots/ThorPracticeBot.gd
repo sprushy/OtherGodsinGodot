@@ -3458,7 +3458,7 @@ func _estimate_summon_search_value(creature: Card, mana: int, danger: int) -> in
 	for target: Card in creature.get_valid_targets(game_manager):
 		var pick := _deck_pick_value(target, mana, danger)
 		if CardStrategy.key(creature) == "FourthSageEnmegalamma":
-			# Search Sage acquires its target by paying half its level, so
+			# Search Sage acquires its target for a flat 1 mana, so
 			# the mana leaves the same turn the summon does.
 			pick -= CardStrategy.mana_penalty(self, creature.get_acquisition_cost(target))
 		value = maxi(value, pick)

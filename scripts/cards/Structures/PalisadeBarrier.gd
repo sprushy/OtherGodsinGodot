@@ -10,7 +10,7 @@ func _init() -> void:
 	level = 3
 	mana_cost = 0
 	resilience = 25
-	speed = 0
+	speed = 1
 	strength = 0
 	sacrifice_cost = 0
 	is_legendary = false

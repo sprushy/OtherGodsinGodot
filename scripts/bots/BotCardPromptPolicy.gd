@@ -147,6 +147,44 @@ static func build_command(bot, type: String, data: Dictionary) -> Dictionary:
 					best_score = score
 					best_option = option
 			command.merge({"type": "byggvir_reveal_choice", "choice": best_option})
+		"celestial_mischief":
+			var options: Array = data.get("options", [])
+			if options.is_empty():
+				return {}
+			var snowball_option: Dictionary = {}
+			var followers_option: Dictionary = {}
+			for raw_option in options:
+				if not (raw_option is Dictionary):
+					continue
+				var option := raw_option as Dictionary
+				var effect := str(option.get("effect", "")).strip_edges()
+				if effect == "snowballs" and snowball_option.is_empty():
+					snowball_option = option
+				elif effect == "followers" and followers_option.is_empty():
+					followers_option = option
+			var snowball_count := 0
+			if bot.bot_player.deck_zone != null:
+				for deck_card in bot.bot_player.deck_zone.cards:
+					if deck_card is Snowball:
+						snowball_count += 1
+			var can_add_to_hand: bool = bot.game_manager.can_player_add_to_hand_now(bot.bot_player)
+			var chosen_option: Dictionary = {}
+			if can_add_to_hand and snowball_count > 0 and not snowball_option.is_empty():
+				if snowball_count >= 2:
+					chosen_option = snowball_option
+				elif not followers_option.is_empty():
+					chosen_option = followers_option
+				else:
+					chosen_option = snowball_option
+			elif not followers_option.is_empty():
+				chosen_option = followers_option
+			elif not snowball_option.is_empty():
+				chosen_option = snowball_option
+			elif options[0] is Dictionary:
+				chosen_option = options[0]
+			if chosen_option.is_empty():
+				return {}
+			command.merge({"type": "celestial_mischief_choice", "choice": chosen_option})
 		"gawain_healing_hands":
 			var statuses: Array = data.get("statuses", [])
 			if statuses.is_empty():
@@ -407,7 +445,7 @@ static func _best_silence_target(bot, source: FirstSageAdapa, target_uids: Array
 			best_uid = target.uid
 	return best_uid
 
-# The Fourth Sage acquires its Mer Sage by paying half the target's level, so
+# The Fourth Sage acquires its Mer Sage for a flat 1 mana, so
 # the pick ranks the deck card's value net of that mana — including the
 # combo lines the acquisition walks into (the Sixth Sage's Conjure Home
 # fetching the Sleep of the Duat, or Enki under a live Duat).

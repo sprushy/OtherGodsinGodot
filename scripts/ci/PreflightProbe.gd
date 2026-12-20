@@ -235,6 +235,7 @@ func run() -> bool:
 	_check_tournament_void_retry(failures)
 	_check_gugalanna_celestial_charge(failures)
 	_check_garm_watchbeast_vs_stone_monkey(failures)
+	_check_celestial_mischief_choice(failures)
 	_release_fixtures()
 
 	if not failures.is_empty():
@@ -7489,13 +7490,13 @@ func _check_bot_equipment_forecast(failures: PackedStringArray) -> void:
 	shield.is_face_down = true
 	opponent.reserve_zones[0].add_card(shield)
 	game.prepared_hexes[shield] = game.turn_number - 1
-	player.mana = 4
+	player.mana = 2
 	var summon_lane := bot._get_first_open_summon_zone(player)
 	var hidden_hexes := bot._get_unidentified_combat_tricks().size()
-	var unfunded := bot._upkeep_equipment_plan(4, summon_lane, gawain, hidden_hexes)
+	var unfunded := bot._upkeep_equipment_plan(2, summon_lane, gawain, hidden_hexes)
 	var funded := bot._upkeep_equipment_plan(8, summon_lane, gawain, hidden_hexes)
 	if hidden_hexes != 1 or not unfunded.is_empty() or funded.get("command", {}).get("card_uid") != boots.uid:
-		failures.append("Bot did not distinguish paying for Gawain from paying for Gawain and the Boots")
+		failures.append("Bot did not distinguish paying for Gawain from equipping the free Boots")
 	shield.speed = 7
 	if bot._upkeep_equipment_plan(8, summon_lane, gawain, hidden_hexes) != funded:
 		failures.append("Bot used the hidden Hex's actual speed in its equipment forecast")
@@ -7504,8 +7505,8 @@ func _check_bot_equipment_forecast(failures: PackedStringArray) -> void:
 	blocker.strength = 5
 	opponent.followers = 20
 	var upkeep := bot._choose_upkeep_option(summon_lane)
-	if upkeep.get("choice") != "mana" or not upkeep.get("prioritize_mana", false):
-		failures.append("Bot did not take upkeep mana for a winning Gawain and Boots attack")
+	if upkeep.get("choice") != "mana":
+		failures.append("Bot did not take upkeep mana to summon Gawain with the free Boots")
 	opponent.followers = 100
 	blocker.creature_mode = Card.CreatureMode.DEFENSIVE
 	shield.is_face_down = false
@@ -11454,3 +11455,107 @@ func _check_garm_watchbeast_vs_stone_monkey(failures: PackedStringArray) -> void
 	game.resolve_combat_with_continuation(asag, monkey)
 	if monkey.current_zone != opponent.abyss_zone:
 		failures.append("Asag Class Rend did not send Stone Monkey to the Abyss")
+
+func _check_celestial_mischief_choice(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 4
+	game._upkeep_resolved_turn = game.turn_number
+	player.mana = 5
+	var manager := _new_fixture_match(game)
+
+	var captured_prompts: Array = []
+	manager.request_ui_interaction.connect(func(player_idx: int, interaction_type: String, payload: Dictionary) -> void:
+		captured_prompts.append({
+			"player_idx": player_idx,
+			"type": interaction_type,
+			"data": payload,
+		})
+	)
+
+	var mischief_followers := CelestialMischief.new()
+	mischief_followers.card_owner = player
+	player.hand_zone.add_card(mischief_followers)
+	if not manager.process_command({"type": "cast_spell", "spell_uid": mischief_followers.uid}, {"peer_id": 1, "player_index": 0}):
+		failures.append("Failed to cast Celestial Mischief for followers choice test: %s" % manager.last_move_failed_reason)
+		return
+	manager.advance_priority()
+	if captured_prompts.size() != 1 or str(captured_prompts[0].get("type", "")) != "celestial_mischief":
+		failures.append("Celestial Mischief did not emit celestial_mischief UI interaction")
+		return
+	var prompt_options: Array = captured_prompts[0].get("data", {}).get("options", [])
+	if prompt_options.size() != 2:
+		failures.append("Celestial Mischief did not offer 2 options")
+		return
+
+	if not MatchCommandRegistryScript.is_known_command_type("celestial_mischief_choice"):
+		failures.append("MatchCommandRegistry missing celestial_mischief_choice")
+	if MatchCommandRegistryScript.get_ui_interaction_type("celestial_mischief_choice") != "celestial_mischief":
+		failures.append("MatchCommandRegistry missing celestial_mischief_choice UI mapping")
+	if MatchCommandRegistryScript.get_required_player({"type": "celestial_mischief_choice", "source_uid": mischief_followers.uid}, game, manager) != player:
+		failures.append("MatchCommandRegistry resolved wrong player for celestial_mischief_choice")
+
+	if not manager.has_pending_ui_interaction(player, "celestial_mischief", mischief_followers.uid):
+		failures.append("Celestial Mischief did not record pending UI interaction")
+	if CelestialMischief.FOLLOWERS_GAIN != 20:
+		failures.append("Celestial Mischief FOLLOWERS_GAIN should be 20")
+	var followers_before_choice := player.followers
+	var followers_option := {"label": "Gain %d followers" % CelestialMischief.FOLLOWERS_GAIN, "effect": "followers"}
+	if not manager.process_command({
+		"type": "celestial_mischief_choice",
+		"source_uid": mischief_followers.uid,
+		"choice": followers_option,
+	}, {"peer_id": 1, "player_index": 0}):
+		failures.append("Celestial Mischief followers choice failed: %s" % manager.last_move_failed_reason)
+	if player.followers != followers_before_choice + CelestialMischief.FOLLOWERS_GAIN:
+		failures.append("Celestial Mischief followers choice granted %d instead of %d" % [player.followers - followers_before_choice, CelestialMischief.FOLLOWERS_GAIN])
+	if manager.has_pending_ui_interaction(player, "celestial_mischief", mischief_followers.uid):
+		failures.append("Celestial Mischief followers choice left pending UI interaction open")
+
+	var snowball_a := Snowball.new()
+	snowball_a.card_owner = player
+	player.deck_zone.add_card(snowball_a)
+	var snowball_b := Snowball.new()
+	snowball_b.card_owner = player
+	player.deck_zone.add_card(snowball_b)
+
+	var mischief_snow := CelestialMischief.new()
+	mischief_snow.card_owner = player
+	player.hand_zone.add_card(mischief_snow)
+	captured_prompts.clear()
+	if not manager.process_command({"type": "cast_spell", "spell_uid": mischief_snow.uid}, {"peer_id": 1, "player_index": 0}):
+		failures.append("Failed to cast Celestial Mischief for snowball choice test: %s" % manager.last_move_failed_reason)
+		return
+	manager.advance_priority()
+
+	var bot := _new_fixture_bot()
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var bot_snowball_cmd := BotCardPromptPolicy.build_command(bot, "celestial_mischief", {
+		"source_uid": mischief_snow.uid,
+		"options": prompt_options,
+	})
+	if str(bot_snowball_cmd.get("choice", {}).get("effect", "")) != "snowballs":
+		failures.append("BotCardPromptPolicy did not choose snowballs with 2 Snowballs in deck")
+	bot.detach()
+
+	if not manager.process_command({
+		"type": "celestial_mischief_choice",
+		"source_uid": mischief_snow.uid,
+		"choice": {"label": "Add all Celestial Snowballs", "effect": "snowballs"},
+	}, {"peer_id": 1, "player_index": 0}):
+		failures.append("Celestial Mischief snowball choice failed: %s" % manager.last_move_failed_reason)
+	if snowball_a.current_zone != player.hand_zone or snowball_b.current_zone != player.hand_zone:
+		failures.append("Celestial Mischief snowball choice did not move Snowballs to hand")
+
+	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
+	var bot_followers_cmd := BotCardPromptPolicy.build_command(bot, "celestial_mischief", {
+		"source_uid": mischief_snow.uid,
+		"options": prompt_options,
+	})
+	if str(bot_followers_cmd.get("choice", {}).get("effect", "")) != "followers":
+		failures.append("BotCardPromptPolicy did not choose followers with 0 Snowballs in deck")
+	bot.detach()

@@ -1,6 +1,8 @@
 extends "res://scripts/Other/CombatMockGame.gd"
 class_name CardTestGame
 
+signal forest_duel_requested
+
 const SharurTheFlyingMaceScript := preload("res://scripts/cards/Equipment/SharurTheFlyingMace.gd")
 
 var _test_turn_owner: Player = null
@@ -303,7 +305,7 @@ func load_featured_card_test_scenario() -> void:
 		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
 	]
 	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [Snowball.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new(), Smite.new(), TheChainedGhostOfAthens.new(), DraugRevenant.new()]
+	var choices: Array[Card] = [Snowball.new(), CelestialMischief.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new(), Smite.new(), TheChainedGhostOfAthens.new(), DraugRevenant.new()]
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
@@ -311,6 +313,8 @@ func load_featured_card_test_scenario() -> void:
 		func(chosen: Card) -> void:
 			if chosen is Snowball:
 				load_snowball_test_scenario()
+			elif chosen is CelestialMischief:
+				load_celestial_mischief_test_scenario()
 			elif chosen is GalaTura:
 				load_gala_tura_test_scenario()
 			elif chosen == askelladen:
@@ -331,7 +335,7 @@ func load_featured_card_test_scenario() -> void:
 				load_draug_revenant_test_scenario()
 			else:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
-		Callable(), "", "", true, false
+		func() -> void: forest_duel_requested.emit(), "", "Forest Duel", true, false
 	)
 
 func load_snowball_test_scenario() -> void:
@@ -355,6 +359,34 @@ func load_snowball_test_scenario() -> void:
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
 	action_label.text = "Choose Mana, play Snowball in an empty friendly lane, then target the opposing Brown Bear."
+	update_ui()
+
+func load_celestial_mischief_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, GuanYu.new())
+	_add_test_god(player2, Thor.new())
+	for _copy in range(3):
+		_add_test_hand_card(player1, CelestialMischief.new())
+		_add_test_deck_card(player1, Snowball.new())
+	_add_test_deck_card(player1, BrownBear.new())
+	_add_test_deck_card(player1, BrownBear.new())
+	_place_test_board_card(player2, player2.frontline_zones[2], BrownBear.new())
+
+	for player in [player1, player2]:
+		player.spend_mana(player.mana)
+		player.gain_mana(4)
+		player.followers = 100
+		player.followers_lost = 0
+		player.followers_changed.emit(player.followers)
+		player.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	action_label.text = "Cast Celestial Mischief to test choosing between adding all Celestial Snowballs from your deck or gaining %d followers." % CelestialMischief.FOLLOWERS_GAIN
 	update_ui()
 
 func load_auto_pass_opposing_target_test_scenario() -> void:

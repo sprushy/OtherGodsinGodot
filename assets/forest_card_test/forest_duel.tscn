@@ -1,0 +1,76 @@
+[gd_scene load_steps=7 format=3]
+
+[ext_resource type="PackedScene" path="res://assets/forest_card_test/forest_compact_board.glb" id="1_board"]
+[ext_resource type="Script" path="res://assets/forest_card_test/forest_lighting.gd" id="3_lighting"]
+[ext_resource type="PackedScene" path="res://assets/forest_card_test/forest_side_portals.glb" id="4_field_parts"]
+[ext_resource type="Script" path="res://assets/forest_card_test/ambience/forest_ambience.gd" id="5_ambience"]
+
+[ext_resource type="PackedScene" path="res://assets/forest_card_test/duel/og_scenario/og_duel_scenario.tscn" id="7_duel"]
+
+[sub_resource type="Environment" id="Environment_forest"]
+background_mode = 1
+background_color = Color(0.055, 0.078, 0.076, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.89, 0.94, 0.91, 1)
+ambient_light_energy = 0.2
+reflected_light_source = 1
+
+[node name="ForestCompactField" type="Node3D"]
+
+[node name="Board" parent="." instance=ExtResource("1_board")]
+script = ExtResource("3_lighting")
+center_trim = 0.05
+enable_damage = true
+
+[node name="FieldParts" parent="." instance=ExtResource("4_field_parts")]
+
+[node name="GraveFar" type="Marker3D" parent="."]
+position = Vector3(0.2625, 0.009, 0.101)
+
+[node name="GraveNear" type="Marker3D" parent="."]
+position = Vector3(-0.2625, 0.009, -0.101)
+
+[node name="ForestAmbience" type="Node3D" parent="."]
+script = ExtResource("5_ambience")
+center_trim = 0.05
+shaft_strength = 0.0
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_forest")
+
+[node name="DuelCamera" type="Camera3D" parent="."]
+position = Vector3(0, 1.032, -0.438)
+rotation_degrees = Vector3(-68.21, 180, 0)
+current = true
+fov = 25.6
+near = 0.03
+far = 30.0
+
+[node name="Daylight" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-58, -37, 0)
+light_color = Color(1, 0.97, 0.89, 1)
+light_energy = 0.22
+shadow_enabled = true
+shadow_blur = 2.2
+directional_shadow_mode = 0
+directional_shadow_max_distance = 2.7
+
+[node name="Fill" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-41, 136, 0)
+light_color = Color(0.90, 0.95, 1, 1)
+light_energy = 0.116
+
+[node name="CanopySunlight" type="SpotLight3D" parent="."]
+position = Vector3(0.11, 0.38, 0.07)
+rotation_degrees = Vector3(-74, 65, 0)
+light_color = Color(1, 0.86, 0.63, 1)
+light_energy = 0.092
+light_specular = 0.3
+spot_range = 0.74
+spot_attenuation = 0.7
+spot_angle = 51.0
+spot_angle_attenuation = 1.5
+
+[node name="OGDuelScenario" parent="." instance=ExtResource("7_duel")]
+
+[connection signal="life_changed" from="OGDuelScenario" to="Board" method="set_life_ratio"]

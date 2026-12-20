@@ -10,7 +10,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 15
 	strength = 14
-	ability_text = "[b]Search[/b] Sage ([b]Impact[/b]): You may [b]Acquire[/b] a Mer Sage, except another copy of Fourth Sage Enmegalamma, by paying mana equal to half their level."
+	ability_text = "[b]Search[/b] Sage ([b]Impact[/b]): You may [b]Acquire[/b] a Mer Sage, except another copy of Fourth Sage Enmegalamma, for 1 mana."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"
@@ -50,8 +50,7 @@ func get_valid_targets(_game_manager: GameManager) -> Array[Card]:
 func get_acquisition_cost(target: Card) -> int:
 	if target == null:
 		return 0
-	@warning_ignore("integer_division")
-	return maxi(0, target.level) / 2
+	return 1
 
 func resolve_search_sage_impact(game_manager: GameManager, target: Card) -> String:
 	var controller := get_controller()

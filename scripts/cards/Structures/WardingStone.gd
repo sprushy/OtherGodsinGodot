@@ -66,7 +66,7 @@ func _init() -> void:
 	is_legendary = false
 	
 	resilience = 20
-	speed = 0
+	speed = 1
 	strength = 0
 	
 	sacrifice_cost = 0

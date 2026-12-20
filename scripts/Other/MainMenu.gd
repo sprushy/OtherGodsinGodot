@@ -65,6 +65,7 @@ const DECK_BUILDER_SCRIPT_PATH := "res://scripts/ui/DeckBuilderUI.gd"
 # to compile them at startup; each is instantiated on first use instead.
 const MOCK_GAME_SCENE_PATH := "res://scenes/embedded/mock_game.tscn"
 const CARD_TEST_SCENE_PATH := "res://scenes/embedded/card_test.tscn"
+const FOREST_CARD_TEST_SCENE_PATH := "res://assets/forest_card_test/forest_card_test.tscn"
 const STORY_STEP_ONE_SCENE_PATH := "res://scenes/story_step_one.tscn"
 const POPUP_BOOK_SCENE_PATH := "res://scenes/popup_book_board.tscn"
 const DEDICATED_LOBBY_ENTRY_SCRIPT_PATH := "res://scripts/server/DedicatedLobbyServerMain.gd"
@@ -593,6 +594,7 @@ var _startup_menu_fade_started: bool = false
 var _startup_splash_animation_started: bool = false
 var _startup_splash_animation_finished: bool = false
 var _environment_test: CanvasLayer = null
+var _forest_card_test: Control = null
 
 func _ready() -> void:
 	if _is_server_runtime_launch():
@@ -1769,6 +1771,9 @@ func _is_practice_thor_enabled() -> bool:
 func _bind_game_signals() -> void:
 	for node_name in _get_embedded_game_node_names():
 		var game = get_node_or_null("GameContainer/" + node_name)
+		if game != null and game.has_signal("forest_duel_requested"):
+			if not game.is_connected("forest_duel_requested", _open_forest_card_test):
+				game.connect("forest_duel_requested", _open_forest_card_test)
 		if game != null and game.has_signal("forfeit_requested"):
 			var callback := Callable(self, "_on_game_forfeit_requested")
 			if not game.forfeit_requested.is_connected(callback):
@@ -1834,6 +1839,7 @@ func _get_embedded_game_node_names() -> Array[String]:
 	return node_names
 
 func _hide_embedded_games() -> void:
+	_remove_forest_card_test()
 	for node_name in _get_embedded_game_node_names():
 		var game = get_node_or_null("GameContainer/" + node_name)
 		if game != null:
@@ -2154,6 +2160,9 @@ func _handle_escape_navigation() -> bool:
 		else:
 			_close_bug_report_overlay()
 		return true
+	if is_instance_valid(_forest_card_test):
+		_close_forest_card_test()
+		return true
 	if _close_confirm_overlay != null and is_instance_valid(_close_confirm_overlay):
 		_close_program()
 		return true
@@ -2289,6 +2298,7 @@ func _close_program() -> void:
 	get_tree().quit()
 
 func show_menu() -> void:
+	_remove_forest_card_test()
 	_lobby_suspended_for_practice = false
 	_finish_match_loading()
 	_set_snowstorm_visible(false)
@@ -10162,6 +10172,34 @@ func _on_card_test_pressed() -> void:
 		return
 	show_game()
 	await card_test.start_game()
+
+func _open_forest_card_test() -> void:
+	if is_instance_valid(_forest_card_test):
+		return
+	var scene := (await _load_menu_feature(FOREST_CARD_TEST_SCENE_PATH, "Loading Forest Duel...")) as PackedScene
+	var card_test := game_container.get_node_or_null(^"CardTest") as Control
+	if card_test == null or not card_test.is_visible_in_tree():
+		return
+	if scene == null:
+		_close_forest_card_test()
+		return
+	_hide_embedded_games()
+	_forest_card_test = scene.instantiate() as Control
+	_forest_card_test.connect("back_requested", _close_forest_card_test, CONNECT_DEFERRED)
+	game_container.add_child(_forest_card_test)
+	_fit_embedded_game_to_container(_forest_card_test)
+
+func _close_forest_card_test() -> void:
+	var card_test := _show_embedded_game("CardTest")
+	if card_test != null:
+		card_test.load_featured_card_test_scenario()
+
+func _remove_forest_card_test() -> void:
+	if not is_instance_valid(_forest_card_test):
+		return
+	game_container.remove_child(_forest_card_test)
+	_forest_card_test.queue_free()
+	_forest_card_test = null
 
 func _on_practice_thor_pressed() -> void:
 	await _start_practice_match()

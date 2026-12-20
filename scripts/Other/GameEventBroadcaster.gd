@@ -952,6 +952,16 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 			if spell != null and chosen != null:
 				return "%s chooses %s." % [_card_label_for_viewer(spell, viewer), _card_label_for_viewer(chosen, viewer)]
 			return ("%s resolves." % _card_label_for_viewer(spell, viewer)) if spell != null else "Apollyon's Demiurge resolves."
+		"celestial_mischief_choice":
+			var spell := game_manager.get_card_by_uid(move.get("source_uid", ""))
+			var raw_choice = move.get("choice", {})
+			var choice: Dictionary = raw_choice if raw_choice is Dictionary else {}
+			var chosen_effect := str(choice.get("effect", "")).strip_edges()
+			if spell != null and chosen_effect == "followers":
+				return "%s gains %d followers." % [_card_label_for_viewer(spell, viewer), CelestialMischief.FOLLOWERS_GAIN]
+			if spell != null and chosen_effect == "snowballs":
+				return "%s searches for Celestial Snowballs." % _card_label_for_viewer(spell, viewer)
+			return ("%s resolves." % _card_label_for_viewer(spell, viewer)) if spell != null else "Celestial Mischief resolves."
 		"ragnarok_discard_choice":
 			var ragnarok := game_manager.get_card_by_uid(move.get("source_uid", ""))
 			return ("%s forces a discard." % _card_label_for_viewer(ragnarok, viewer)) if ragnarok != null else "Ragnarok forces a discard."

@@ -12,7 +12,7 @@ func _init() -> void:
 	sacrifice_cost = 0
 	resilience = 30
 	strength = 0
-	speed = 0
+	speed = 1
 	ability_text = "All creatures must be summoned in defensive stance."
 	flavor_text = ""
 	culture = "Norse"

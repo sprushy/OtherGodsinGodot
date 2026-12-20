@@ -657,6 +657,9 @@ var _sharur_escape_prompt_panel: Control = null
 var _tezcatlipoca_shift_prompt_panel: Control = null
 var _wheel_of_fire_prompt_panel: Control = null
 var _nusku_active_core_flame_panel: Control = null
+var _celestial_mischief_prompt_panel: Control = null
+var _pending_celestial_mischief: CelestialMischief = null
+var _pending_celestial_mischief_options: Array[Dictionary] = []
 var _pending_sharur_escape_card: Card = null
 var _pending_sharur_escape_reason: String = ""
 var _active_wheel_of_fire_prompt: WheelOfFire = null
@@ -1242,6 +1245,7 @@ func _has_active_modal_prompt() -> bool:
 		or (_retreat_prompt_panel != null and is_instance_valid(_retreat_prompt_panel)) \
 		or (_resurrection_panel != null and is_instance_valid(_resurrection_panel)) \
 		or is_instance_valid(_habrok_breakout_prompt_panel) \
+		or (_celestial_mischief_prompt_panel != null and is_instance_valid(_celestial_mischief_prompt_panel)) \
 		or (_champions_call_prompt_panel != null and is_instance_valid(_champions_call_prompt_panel)) \
 		or (_sharur_escape_prompt_panel != null and is_instance_valid(_sharur_escape_prompt_panel)) \
 		or (_tezcatlipoca_shift_prompt_panel != null and is_instance_valid(_tezcatlipoca_shift_prompt_panel)) \
@@ -5300,6 +5304,9 @@ func _auto_act_after_move_timeout(expected_context: Dictionary) -> void:
 			_resolve_habrok_breakout_prompt(false)
 		"hati_moon_hunt":
 			_resolve_hati_prompt_decline()
+		"celestial_mischief":
+			if _pending_celestial_mischief != null and not _pending_celestial_mischief_options.is_empty():
+				_resolve_celestial_mischief_choice(_pending_celestial_mischief.uid, _pending_celestial_mischief_options[0])
 		_:
 			if game_manager.players[int(expected_context["player_index"])] == game_manager.current_player:
 				_set_action_label_text("Move timer expired. Ending turn.")
@@ -21343,7 +21350,7 @@ func _show_fourth_sage_enmegalamma_impact_prompt(card, prompt_targets: Array = [
 		return
 
 	_show_card_selection_overlay(
-		"Choose a Mer Sage for " + card.card_name + " (pay mana equal to half their level)",
+		"Choose a Mer Sage for " + card.card_name + " (pay 1 mana)",
 		current_targets,
 		on_choose_sage,
 		on_cancel_sage
@@ -27824,6 +27831,7 @@ func _show_blessed_knights_prompt(card: BlessedKnights) -> void:
 
 func _show_byggvir_reveal_prompt(card: Byggvir, prompt_options: Array = []) -> void:
 	_hide_byggvir_reveal_prompt()
+	_hide_celestial_mischief_choice_prompt()
 	if card == null or game_manager == null or game_manager.current_player == null:
 		return
 	if prompt_options.is_empty() and not card.consume_brewing_reveal_pending():
@@ -27902,6 +27910,7 @@ func _hide_byggvir_reveal_prompt() -> void:
 func _resolve_byggvir_reveal_option(option: Dictionary) -> void:
 	var card := _pending_byggvir
 	_hide_byggvir_reveal_prompt()
+	_hide_celestial_mischief_choice_prompt()
 	if card == null:
 		update_ui()
 		return
@@ -27915,6 +27924,90 @@ func _resolve_byggvir_reveal_option(option: Dictionary) -> void:
 	_set_action_label_text("Could not submit the match decision. Please try again.")
 	update_ui()
 	return
+
+func _show_celestial_mischief_choice_prompt(spell: CelestialMischief, options: Array) -> void:
+	_hide_celestial_mischief_choice_prompt()
+	if spell == null or game_manager == null:
+		return
+	var normalized_options: Array[Dictionary] = _normalize_dictionary_prompt_options(options)
+	if normalized_options.is_empty():
+		_set_action_label_text(spell.card_name + " has no options to resolve.")
+		update_ui()
+		return
+	if _executing_stack_action and not _stack_resolution_paused:
+		var prompt_player := spell.get_controller()
+		if prompt_player == null:
+			prompt_player = spell.card_owner
+		_pause_stack_resolution(prompt_player)
+	_pending_celestial_mischief = spell
+	_pending_celestial_mischief_options = normalized_options
+
+	var panel := PanelContainer.new()
+	panel.name = "CelestialMischiefPromptPanel"
+	_celestial_mischief_prompt_panel = panel
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.15, 0.10, 0.06, 0.97)
+	style.border_color = Color(0.89, 0.72, 0.42)
+	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+		style.set_border_width(side as Side, 2)
+	panel.add_theme_stylebox_override("panel", style)
+	panel.custom_minimum_size = Vector2(460, 0)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	panel.add_child(vbox)
+
+	var title := Label.new()
+	title.text = spell.card_name
+	title.add_theme_font_size_override("font_size", 14)
+	vbox.add_child(title)
+
+	var info := Label.new()
+	info.text = "Choose an effect for Celestial Mischief."
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(info)
+
+	for option in normalized_options:
+		var btn := Button.new()
+		btn.text = str(option.get("label", "Choose"))
+		btn.pressed.connect(_resolve_celestial_mischief_choice.bind(spell.uid, option))
+		vbox.add_child(btn)
+
+	add_child(panel)
+	_promote_transient_ui(panel)
+	panel.anchor_left = 0.5
+	panel.anchor_right = 0.5
+	panel.anchor_top = 0.5
+	panel.anchor_bottom = 0.5
+	panel.offset_left = -230
+	panel.offset_right = 230
+	panel.offset_top = -100
+	panel.offset_bottom = 100
+
+func _hide_celestial_mischief_choice_prompt() -> void:
+	var panel := get_node_or_null("CelestialMischiefPromptPanel")
+	if panel:
+		panel.hide()
+		remove_child(panel)
+		panel.queue_free()
+	if _celestial_mischief_prompt_panel != null and is_instance_valid(_celestial_mischief_prompt_panel) and _celestial_mischief_prompt_panel != panel:
+		_celestial_mischief_prompt_panel.hide()
+		_celestial_mischief_prompt_panel.queue_free()
+	_celestial_mischief_prompt_panel = null
+	_pending_celestial_mischief = null
+	_pending_celestial_mischief_options.clear()
+
+func _resolve_celestial_mischief_choice(source_uid: String, option: Dictionary) -> void:
+	_hide_celestial_mischief_choice_prompt()
+	if _submit_prompt_choice_command({
+		"type": "celestial_mischief_choice",
+		"source_uid": source_uid,
+		"choice": option,
+	}):
+		update_ui()
+		return
+	_set_action_label_text("Could not submit the match decision. Please try again.")
+	update_ui()
 
 func _handle_post_reveal_prompt(card: Card, was_stealth: bool) -> void:
 	if not was_stealth or card == null:
@@ -30200,6 +30293,7 @@ func _dismiss_transient_prompts(clear_required_prompts: bool = true) -> void:
 	_hide_sharur_escape_prompt()
 	_hide_wheel_of_fire_turn_start_prompt()
 	_hide_byggvir_reveal_prompt()
+	_hide_celestial_mischief_choice_prompt()
 	_hide_gawain_healing_hands_prompt()
 	_hide_harii_shaman_prompt()
 	_hide_en_hedu_anna_prompt()
@@ -31024,7 +31118,7 @@ func _on_match_move_validated(move: Dictionary) -> void:
 		"foolish_optimism_choice":
 			_apply_prompt_choice_feedback(str(move.get("public_log_message", "")))
 			return
-		"durinn_secondborn_choice", "first_sage_adapa_choice", "third_sage_enmedugga_choice", "fourth_sage_enmegalamma_choice", "sixth_sage_an_enlilda_choice", "seventh_sage_utuabzu_choice", "lailoken_reveal_choice", "masmassu_priest_reveal_choice", "rally_the_troops_choice", "terror_impact_choice", "fenrir_devour_choice", "gawain_healing_hands_choice", "tatzelwurm_dragon_heart_choice", "byggvir_reveal_choice", "harii_jarl_impact_choice", "gala_tura_destroyed_choice", "kur_jara_tree_of_life_choice", "hunting_tactics_choice", "blessed_knights_choice", "compelled_attack_choice", "tezcatlipoca_active_titlacauan_choice", "freyja_active_open_sessrumnir_choice", "tiamat_active_summon_choice", "mummu_entropy_choice", "nusku_active_core_flame_choice", "nusku_well_of_fire_choice", "apollyons_demiurge_choice", "habrok_breakout_choice":
+		"durinn_secondborn_choice", "first_sage_adapa_choice", "third_sage_enmedugga_choice", "fourth_sage_enmegalamma_choice", "sixth_sage_an_enlilda_choice", "seventh_sage_utuabzu_choice", "lailoken_reveal_choice", "masmassu_priest_reveal_choice", "rally_the_troops_choice", "terror_impact_choice", "fenrir_devour_choice", "gawain_healing_hands_choice", "tatzelwurm_dragon_heart_choice", "byggvir_reveal_choice", "harii_jarl_impact_choice", "gala_tura_destroyed_choice", "kur_jara_tree_of_life_choice", "hunting_tactics_choice", "blessed_knights_choice", "compelled_attack_choice", "tezcatlipoca_active_titlacauan_choice", "freyja_active_open_sessrumnir_choice", "tiamat_active_summon_choice", "mummu_entropy_choice", "nusku_active_core_flame_choice", "nusku_well_of_fire_choice", "apollyons_demiurge_choice", "celestial_mischief_choice", "habrok_breakout_choice":
 			_clear_reveal_auto_submit_for_command(move)
 			_apply_prompt_choice_feedback()
 			return
@@ -31161,6 +31255,10 @@ func _on_match_ui_interaction(player_index: int, type: String, data: Dictionary)
 					if chosen_card != null:
 						choices.append(chosen_card)
 				_show_apollyons_demiurge_choice_prompt(spell, choices, int(data.get("mill_count", 0)))
+		"celestial_mischief":
+			var spell := game_manager.get_card_by_uid(data.get("source_uid", "")) as CelestialMischief
+			if spell != null:
+				_show_celestial_mischief_choice_prompt(spell, data.get("options", []))
 		"ragnarok_discard":
 			var power := game_manager.get_card_by_uid(data.get("source_uid", "")) as Ragnarok
 			if power != null and player_index >= 0 and player_index < game_manager.players.size():
@@ -33706,6 +33804,10 @@ func _apply_ui_interaction(event_data: Dictionary) -> void:
 					if chosen_card != null:
 						choices.append(chosen_card)
 				_show_apollyons_demiurge_choice_prompt(spell, choices, int(payload.get("mill_count", 0)))
+		"celestial_mischief":
+			var spell := game_manager.get_card_by_uid(payload.get("source_uid", "")) as CelestialMischief
+			if spell != null:
+				_show_celestial_mischief_choice_prompt(spell, payload.get("options", []))
 		"ragnarok_discard":
 			var power := game_manager.get_card_by_uid(payload.get("source_uid", "")) as Ragnarok
 			var prompt_player_index := int(event_data.get("player_index", local_idx))

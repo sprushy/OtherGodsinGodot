@@ -1,0 +1,315 @@
+[gd_resource type="AnimationLibrary" load_steps=6 format=3]
+
+[sub_resource type="Animation" id="grave_1"]
+resource_name = "DuelToGrave01TL"
+length = 0.5
+step = 0.0166666667
+tracks/0/type = "bezier"
+tracks/0/imported = true
+tracks/0/enabled = true
+tracks/0/path = NodePath(".:position:x")
+tracks/0/interp = 1
+tracks/0/loop_wrap = false
+tracks/0/keys = {
+"handle_modes": PackedInt32Array(0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0555555533, 0, 0, -0.0555555533, 0, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.5)
+}
+tracks/1/type = "bezier"
+tracks/1/imported = true
+tracks/1/enabled = true
+tracks/1/path = NodePath(".:position:y")
+tracks/1/interp = 1
+tracks/1/loop_wrap = false
+tracks/1/keys = {
+"handle_modes": PackedInt32Array(0, 0),
+"points": PackedFloat32Array(0.075, 0, 0, 0.0555555533, 0, -0.00675, -0.0555555533, -1.90734867e-08, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.5)
+}
+tracks/2/type = "bezier"
+tracks/2/imported = true
+tracks/2/enabled = true
+tracks/2/path = NodePath(".:rotation_degrees:x")
+tracks/2/interp = 1
+tracks/2/loop_wrap = false
+tracks/2/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -44.99999, -0.0277777733, 22.500002, 0.02777778, -22.5000035, -90, -0.02777778, -5.9295602e-06, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/3/type = "bezier"
+tracks/3/imported = true
+tracks/3/enabled = true
+tracks/3/path = NodePath(".:rotation_degrees:z")
+tracks/3/interp = 1
+tracks/3/loop_wrap = false
+tracks/3/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -180, -0.0277777733, -4.06901074e-05, 0.02777778, 0, -180, -0.02777778, 0, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/4/type = "bezier"
+tracks/4/imported = true
+tracks/4/enabled = true
+tracks/4/path = NodePath(".:scale:x")
+tracks/4/interp = 1
+tracks/4/loop_wrap = false
+tracks/4/keys = {
+"handle_modes": PackedInt32Array(0, 0),
+"points": PackedFloat32Array(1, 0, 0, 0.0555555533, 0, 0.4, -0.0555555533, -1.58945727e-07, 0, 0),
+"times": PackedFloat32Array(0.25, 0.41666666)
+}
+metadata/unity_clip = "Recorded @-8245956833453197657.anim"
+
+[sub_resource type="Animation" id="grave_2"]
+resource_name = "DuelToGrave02TL"
+length = 0.5
+step = 0.0166666667
+tracks/0/type = "bezier"
+tracks/0/imported = true
+tracks/0/enabled = true
+tracks/0/path = NodePath(".:position:x")
+tracks/0/interp = 1
+tracks/0/loop_wrap = false
+tracks/0/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0, 0),
+"points": PackedFloat32Array(0.25, 0, 0, 0.02777778, 0, 0.124999953, -0.02777778, 0.0624999976, 0.0277777733, -0.0624999974, 0, -0.0277777733, 6.25477011e-09, 0.02777778, 0, 0, -0.02777778, 0, 0, 0),
+"times": PackedFloat32Array(0.25, 0.33333334, 0.41666666, 0.5)
+}
+tracks/1/type = "bezier"
+tracks/1/imported = true
+tracks/1/enabled = true
+tracks/1/path = NodePath(".:position:y")
+tracks/1/interp = 1
+tracks/1/loop_wrap = false
+tracks/1/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0, 0),
+"points": PackedFloat32Array(0.075, 0, 0, 0.02777778, 0, 0.075, -0.02777778, 0, 0.0277777733, 0, 0.046224003, -0.0277777733, 0.0136249966, 0.02777778, -0.0136250011, -0.00675, -0.02777778, -4.76837163e-09, 0, 0),
+"times": PackedFloat32Array(0.25, 0.33333334, 0.41666666, 0.5)
+}
+tracks/2/type = "bezier"
+tracks/2/imported = true
+tracks/2/enabled = true
+tracks/2/path = NodePath(".:rotation_degrees:x")
+tracks/2/interp = 1
+tracks/2/loop_wrap = false
+tracks/2/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -44.99999, -0.0277777733, 22.500002, 0.02777778, -22.5000035, -90, -0.02777778, -5.9295602e-06, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/3/type = "bezier"
+tracks/3/imported = true
+tracks/3/enabled = true
+tracks/3/path = NodePath(".:rotation_degrees:z")
+tracks/3/interp = 1
+tracks/3/loop_wrap = false
+tracks/3/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -180, -0.0277777733, -4.06901074e-05, 0.02777778, 0, -180, -0.02777778, 0, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/4/type = "bezier"
+tracks/4/imported = true
+tracks/4/enabled = true
+tracks/4/path = NodePath(".:scale:x")
+tracks/4/interp = 1
+tracks/4/loop_wrap = false
+tracks/4/keys = {
+"handle_modes": PackedInt32Array(0, 0),
+"points": PackedFloat32Array(1, 0, 0, 0.0555555533, 0, 0.4, -0.0555555533, -1.58945727e-07, 0, 0),
+"times": PackedFloat32Array(0.25, 0.41666666)
+}
+metadata/unity_clip = "Recorded @-5373600284132426886.anim"
+
+[sub_resource type="Animation" id="grave_3"]
+resource_name = "DuelToGrave03TL"
+length = 0.5
+step = 0.0166666667
+tracks/0/type = "bezier"
+tracks/0/imported = true
+tracks/0/enabled = true
+tracks/0/path = NodePath(".:position:x")
+tracks/0/interp = 1
+tracks/0/loop_wrap = false
+tracks/0/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0, 0),
+"points": PackedFloat32Array(0.5, 0, 0, 0.02777778, 0, 0.249999907, -0.02777778, 0.124999991, 0.0277777733, -0.124999999, 0, -0.0277777733, 1.25095402e-08, 0.02777778, 0, 0, -0.02777778, 0, 0, 0),
+"times": PackedFloat32Array(0.25, 0.33333334, 0.41666666, 0.5)
+}
+tracks/1/type = "bezier"
+tracks/1/imported = true
+tracks/1/enabled = true
+tracks/1/path = NodePath(".:position:y")
+tracks/1/interp = 1
+tracks/1/loop_wrap = false
+tracks/1/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0, 0),
+"points": PackedFloat32Array(0.075, 0, 0, 0.02777778, 0, 0.075, -0.02777778, 0, 0.0277777733, 0, 0.046224003, -0.0277777733, 0.0136249966, 0.02777778, -0.0136250011, -0.00675, -0.02777778, -4.76837163e-09, 0, 0),
+"times": PackedFloat32Array(0.25, 0.33333334, 0.41666666, 0.5)
+}
+tracks/2/type = "bezier"
+tracks/2/imported = true
+tracks/2/enabled = true
+tracks/2/path = NodePath(".:rotation_degrees:x")
+tracks/2/interp = 1
+tracks/2/loop_wrap = false
+tracks/2/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -44.99999, -0.0277777733, 22.500002, 0.02777778, -22.5000035, -90, -0.02777778, -5.9295602e-06, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/3/type = "bezier"
+tracks/3/imported = true
+tracks/3/enabled = true
+tracks/3/path = NodePath(".:rotation_degrees:z")
+tracks/3/interp = 1
+tracks/3/loop_wrap = false
+tracks/3/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -180, -0.0277777733, -4.06901074e-05, 0.02777778, 0, -180, -0.02777778, 0, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/4/type = "bezier"
+tracks/4/imported = true
+tracks/4/enabled = true
+tracks/4/path = NodePath(".:scale:x")
+tracks/4/interp = 1
+tracks/4/loop_wrap = false
+tracks/4/keys = {
+"handle_modes": PackedInt32Array(0, 0),
+"points": PackedFloat32Array(1, 0, 0, 0.0555555533, 0, 0.4, -0.0555555533, -1.58945727e-07, 0, 0),
+"times": PackedFloat32Array(0.25, 0.41666666)
+}
+metadata/unity_clip = "Recorded @-4661834844363013665.anim"
+
+[sub_resource type="Animation" id="grave_4"]
+resource_name = "DuelToGrave04TL"
+length = 0.5
+step = 0.0166666667
+tracks/0/type = "bezier"
+tracks/0/imported = true
+tracks/0/enabled = true
+tracks/0/path = NodePath(".:position:x")
+tracks/0/interp = 1
+tracks/0/loop_wrap = false
+tracks/0/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0, 0),
+"points": PackedFloat32Array(0.75, 0, 0, 0.02777778, 0, 0.374999867, -0.02777778, 0.187500015, 0.0277777733, -0.187499989, 0, -0.0277777733, 1.40548674e-08, 0.02777778, 0, 0, -0.02777778, 0, 0, 0),
+"times": PackedFloat32Array(0.25, 0.33333334, 0.41666666, 0.5)
+}
+tracks/1/type = "bezier"
+tracks/1/imported = true
+tracks/1/enabled = true
+tracks/1/path = NodePath(".:position:y")
+tracks/1/interp = 1
+tracks/1/loop_wrap = false
+tracks/1/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0, 0),
+"points": PackedFloat32Array(0.075, 0, 0, 0.02777778, 0, 0.075, -0.02777778, 0, 0.0277777733, 0, 0.046224003, -0.0277777733, 0.0136249966, 0.02777778, -0.0136250011, -0.00675, -0.02777778, -4.76837163e-09, 0, 0),
+"times": PackedFloat32Array(0.25, 0.33333334, 0.41666666, 0.5)
+}
+tracks/2/type = "bezier"
+tracks/2/imported = true
+tracks/2/enabled = true
+tracks/2/path = NodePath(".:rotation_degrees:x")
+tracks/2/interp = 1
+tracks/2/loop_wrap = false
+tracks/2/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -44.99999, -0.0277777733, 22.500002, 0.02777778, -22.5000035, -90, -0.02777778, -5.9295602e-06, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/3/type = "bezier"
+tracks/3/imported = true
+tracks/3/enabled = true
+tracks/3/path = NodePath(".:rotation_degrees:z")
+tracks/3/interp = 1
+tracks/3/loop_wrap = false
+tracks/3/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -180, -0.0277777733, -4.06901074e-05, 0.02777778, 0, -180, -0.02777778, 0, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/4/type = "bezier"
+tracks/4/imported = true
+tracks/4/enabled = true
+tracks/4/path = NodePath(".:scale:x")
+tracks/4/interp = 1
+tracks/4/loop_wrap = false
+tracks/4/keys = {
+"handle_modes": PackedInt32Array(0, 0),
+"points": PackedFloat32Array(1, 0, 0, 0.0555555533, 0, 0.4, -0.0555555533, -1.58945727e-07, 0, 0),
+"times": PackedFloat32Array(0.25, 0.41666666)
+}
+metadata/unity_clip = "Recorded @-2221384875970913209.anim"
+
+[sub_resource type="Animation" id="grave_5"]
+resource_name = "DuelToGrave05TL"
+length = 0.5
+step = 0.0166666667
+tracks/0/type = "bezier"
+tracks/0/imported = true
+tracks/0/enabled = true
+tracks/0/path = NodePath(".:position:x")
+tracks/0/interp = 1
+tracks/0/loop_wrap = false
+tracks/0/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0, 0),
+"points": PackedFloat32Array(1, 0, 0, 0.02777778, 0, 0.4999998, -0.02777778, 0.249999983, 0.0277777733, -0.249999997, 0, -0.0277777733, 2.50190803e-08, 0.02777778, 0, 0, -0.02777778, 0, 0, 0),
+"times": PackedFloat32Array(0.25, 0.33333334, 0.41666666, 0.5)
+}
+tracks/1/type = "bezier"
+tracks/1/imported = true
+tracks/1/enabled = true
+tracks/1/path = NodePath(".:position:y")
+tracks/1/interp = 1
+tracks/1/loop_wrap = false
+tracks/1/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0, 0),
+"points": PackedFloat32Array(0.075, 0, 0, 0.02777778, 0, 0.075, -0.02777778, 0, 0.0277777733, 0, 0.046224003, -0.0277777733, 0.0136249966, 0.02777778, -0.0136250011, -0.00675, -0.02777778, -4.76837163e-09, 0, 0),
+"times": PackedFloat32Array(0.25, 0.33333334, 0.41666666, 0.5)
+}
+tracks/2/type = "bezier"
+tracks/2/imported = true
+tracks/2/enabled = true
+tracks/2/path = NodePath(".:rotation_degrees:x")
+tracks/2/interp = 1
+tracks/2/loop_wrap = false
+tracks/2/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -44.99999, -0.0277777733, 22.500002, 0.02777778, -22.5000035, -90, -0.02777778, -5.9295602e-06, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/3/type = "bezier"
+tracks/3/imported = true
+tracks/3/enabled = true
+tracks/3/path = NodePath(".:rotation_degrees:z")
+tracks/3/interp = 1
+tracks/3/loop_wrap = false
+tracks/3/keys = {
+"handle_modes": PackedInt32Array(0, 0, 0),
+"points": PackedFloat32Array(0, 0, 0, 0.0277777733, 0, -180, -0.0277777733, -4.06901074e-05, 0.02777778, 0, -180, -0.02777778, 0, 0, 0),
+"times": PackedFloat32Array(0.33333334, 0.41666666, 0.5)
+}
+tracks/4/type = "bezier"
+tracks/4/imported = true
+tracks/4/enabled = true
+tracks/4/path = NodePath(".:scale:x")
+tracks/4/interp = 1
+tracks/4/loop_wrap = false
+tracks/4/keys = {
+"handle_modes": PackedInt32Array(0, 0),
+"points": PackedFloat32Array(1, 0, 0, 0.0555555533, 0, 0.4, -0.0555555533, -1.58945727e-07, 0, 0),
+"times": PackedFloat32Array(0.25, 0.41666666)
+}
+metadata/unity_clip = "Recorded @4800025100699151664.anim"
+
+[resource]
+_data = {
+&"grave_1": SubResource("grave_1"),
+&"grave_2": SubResource("grave_2"),
+&"grave_3": SubResource("grave_3"),
+&"grave_4": SubResource("grave_4"),
+&"grave_5": SubResource("grave_5")
+}
