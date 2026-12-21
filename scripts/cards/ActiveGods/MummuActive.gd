@@ -12,7 +12,7 @@ func _init() -> void:
 	super._init()
 	linked_god_name = LINKED_GOD_NAME
 	card_name = "Mummu, Active God"
-	card_types = ["Active God", "Divine Manifestation", "God"]
+	card_types = ["Active God", "Divine Manifestation", "God", "Primordial", "Spirit", "Aqueous"]
 	level = 7
 	mana_cost = 11
 	speed = 1

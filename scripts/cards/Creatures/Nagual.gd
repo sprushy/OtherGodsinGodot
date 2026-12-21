@@ -18,7 +18,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 17
 	strength = 17
-	ability_text = "[b]Shift[/b] ([b]Activate[/b], [b]Minor Action[/b], once per turn): Switch between Human, Mage, Shaman, Shapeshifter and Animal, Feline, Mage, Shaman, Shapeshifter.\nTonal Strengths ([b]Passive[/b]): Feline form gets +4 STR and +1 SPD. Human form gets +5 RES."
+	ability_text = "[b]Shift[/b]\n[b]Tonal Strengths[/b] ([b]Passive[/b]): Feline form gets +4 STR and +1 SPD. Human form gets +5 RES."
 	flavor_text = ""
 	culture = "Nahuatl"
 	artist = "Ricardo Zoppello"

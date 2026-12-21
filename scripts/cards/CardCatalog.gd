@@ -244,6 +244,7 @@ const CARD_SCRIPT_PATHS := [
 	"res://scripts/cards/Spells/FalloftheMighty.gd",
 "res://scripts/cards/Spells/FairyBlast.gd",
 	"res://scripts/cards/Spells/Famine.gd",
+	"res://scripts/cards/Spells/Feast.gd",
 	"res://scripts/cards/Spells/FiresOfJudgment.gd",
 	"res://scripts/cards/Spells/FoolishOptimism.gd",
 	"res://scripts/cards/Spells/HeavySnow.gd",

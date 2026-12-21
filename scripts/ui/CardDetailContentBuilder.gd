@@ -31,6 +31,19 @@ static func _get_keyword_tag_regex() -> RegEx:
 		_keyword_tag_regex = RegEx.create_from_string("\\[b\\](.*?)\\[/b\\]")
 	return _keyword_tag_regex
 
+static func is_display_type_label(label: String) -> bool:
+	return label.strip_edges().to_lower() not in ["", "god", "creature"]
+
+static func display_type_tags(types: Array[String], primary: String = "") -> Array[String]:
+	var labels: Array[String] = []
+	if is_display_type_label(primary):
+		labels.append(primary)
+	for type in types:
+		var label := type.strip_edges()
+		if is_display_type_label(label) and label not in labels:
+			labels.append(label)
+	return labels
+
 static func build_visual_hover_body(card: Card, viewer: Player, config: Dictionary = {}) -> Control:
 	var content_width := float(config.get("content_width", 300.0))
 	var display_mana_cost := int(config.get("display_mana_cost", card.mana_cost))
@@ -63,7 +76,7 @@ static func build_visual_hover_body(card: Card, viewer: Player, config: Dictiona
 	if card.is_publicly_identified(game_manager):
 		vbox.add_child(_make_label(PUBLICLY_IDENTIFIED_HOVER_TEXT, 14, Color(1.0, 0.72, 0.72), true))
 
-	var subtypes := card.get_subtypes()
+	var subtypes := display_type_tags(card.get_subtypes())
 	if not subtypes.is_empty():
 		var type_lbl := _make_label(
 			_BULLET_SEPARATOR.join(subtypes),
@@ -560,12 +573,7 @@ static func build_board_popup_body(card: Card, viewer: Player, config: Dictionar
 		header_row.add_child(culture_lbl)
 
 	if not is_hidden_card:
-		var type_parts: Array[String] = []
-		if type_label != "":
-			type_parts.append(type_label)
-		for card_type_name in card.get_subtypes():
-			if card_type_name not in type_parts:
-				type_parts.append(card_type_name)
+		var type_parts := display_type_tags(card.get_subtypes(), type_label)
 		if type_parts.size() > 0:
 			vbox.add_child(_make_label(
 				_BULLET_SEPARATOR.join(type_parts),

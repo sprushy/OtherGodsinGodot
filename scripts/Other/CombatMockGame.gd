@@ -13027,12 +13027,7 @@ func _build_hand_info_sections(card: Card) -> Array[Dictionary]:
 	var sections: Array[Dictionary] = []
 	if card == null:
 		return sections
-	var display_types: Array[String] = []
-	for card_type in card.get_subtypes():
-		var normalized := str(card_type).strip_edges()
-		if normalized.is_empty() or normalized in display_types:
-			continue
-		display_types.append(normalized)
+	var display_types := CardDetailContentBuilderScript.display_type_tags(card.get_subtypes())
 	if not display_types.is_empty():
 		sections.append({
 			"title": "",
@@ -14000,9 +13995,10 @@ func _get_tiamat_slot_hover_text(zone: Zone) -> String:
 	var lines: Array[String] = []
 	var total_level := 0
 	for card in zone.cards:
-		var type_str := ", ".join(card.get_subtypes())
 		lines.append("%s — Lv%d" % [card.card_name, card.get_effective_level()])
-		lines.append("  %s" % type_str)
+		var type_tags := CardDetailContentBuilderScript.display_type_tags(card.get_subtypes())
+		if not type_tags.is_empty():
+			lines.append("  %s" % ", ".join(type_tags))
 		lines.append("  SPD %d / RES %d / STR %d" % [
 			card.get_effective_speed(),
 			card.get_effective_resilience(),
@@ -14021,11 +14017,11 @@ func _get_tiamat_slot_hover_bbcode(zone: Zone) -> String:
 	var sections: Array[String] = []
 	var total_level := 0
 	for card in zone.cards:
-		var type_str := " · ".join(card.get_subtypes())
-		var entry := "[b]%s[/b]  Lv%d\n%s\nSPD %d / RES %d / STR %d" % [
-			card.card_name,
-			card.get_effective_level(),
-			type_str,
+		var entry := "[b]%s[/b]  Lv%d" % [card.card_name, card.get_effective_level()]
+		var type_tags := CardDetailContentBuilderScript.display_type_tags(card.get_subtypes())
+		if not type_tags.is_empty():
+			entry += "\n" + " · ".join(type_tags)
+		entry += "\nSPD %d / RES %d / STR %d" % [
 			card.get_effective_speed(),
 			card.get_effective_resilience(),
 			card.get_effective_strength()

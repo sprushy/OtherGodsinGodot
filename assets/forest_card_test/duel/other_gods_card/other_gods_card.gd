@@ -38,6 +38,8 @@ enum FaceMode { FLAT, LIT, LIT_BEVEL }
 @export_group("Card Content")
 @export var card_name: String = "MUMMU"
 @export var type_line: String = "OTHER GOD  ·  ABYSS"
+@export var type_runs: Array = []
+@export var stat_previews: Dictionary = {}
 @export var art_texture: Texture2D = DEFAULT_ART
 ## Source rectangle inside [member art_texture]. The default crops the Mummu
 ## illustration to the 432:594 art-window aspect (centre 1364 px of 1586).
@@ -92,7 +94,7 @@ var _combat_badge: COMBAT_BADGE
 var _stealth_effect: STEALTH_EFFECT
 var _stealthed := false
 var _defending := false
-var _face_mode := FaceMode.LIT_BEVEL
+var _face_mode := FaceMode.LIT
 var _dissolve_progress := 0.0
 var _has_mummu_art := false
 var _art_animation_enabled := true
@@ -195,6 +197,8 @@ func _build_face_viewport() -> void:
 	_face_composite.configure({
 		"card_name": card_name,
 		"type_line": type_line,
+		"type_runs": type_runs,
+		"stat_previews": stat_previews,
 		"art_texture": art_texture,
 		"art_region": art_region,
 		"art_only": art_only,

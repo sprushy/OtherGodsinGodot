@@ -1070,7 +1070,10 @@ static func additive_combat_stats(bot, source: Card, target: Card) -> Vector3i:
 static func _projected_combat_score(bot, action: CardAction, stats: Dictionary) -> int:
 	return bot._score_attack_economy(bot._estimate_projected_attack_economy(action, stats))
 
-static func target_score(bot, card: Card, target: Card, action: CardAction = null) -> int:
+# projected_frontline lets the bot price Ancient Pyre's frontline-only reduce
+# mode before the structure is built (placement planner). Live ability scoring
+# keeps the default, which reads the card's real zone.
+static func target_score(bot, card: Card, target: Card, action: CardAction = null, projected_frontline: bool = false) -> int:
 	if target == null:
 		return BAD
 	var own: bool = target.get_controller() == bot.bot_player
@@ -1246,7 +1249,7 @@ static func target_score(bot, card: Card, target: Card, action: CardAction = nul
 					score -= int(buff.get("str", 0)) * 100 + int(buff.get("res", 0)) * 50 + int(buff.get("spd", 0)) * 200
 			return score
 		"AncientPyre":
-			if target.is_god or not card.is_frontline():
+			if target.is_god or (not card.is_frontline() and not projected_frontline):
 				return BAD
 			if visible(bot, target) and target.get_effective_resilience() <= AncientPyre.EFFECT_AMOUNT:
 				if own and can_remove_from_board(bot, card, target, true):

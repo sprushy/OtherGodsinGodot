@@ -1496,15 +1496,17 @@ func _make_card_item(card: Card) -> Control:
 	card_body.add_child(name_lbl)
 
 	# Type badge (top-left)
-	var type_lbl := Label.new()
-	type_lbl.name = "TypeLabel"
-	type_lbl.text = _get_type_label(card)
-	type_lbl.add_theme_font_size_override("font_size", 10)
-	type_lbl.add_theme_color_override("font_color", tc)
-	type_lbl.anchor_left  = 0; type_lbl.anchor_top  = 0
-	type_lbl.offset_left  = 4; type_lbl.offset_top  = 4
-	type_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card_body.add_child(type_lbl)
+	var type_label := _get_type_label(card)
+	if CardDetailContentBuilder.is_display_type_label(type_label):
+		var type_lbl := Label.new()
+		type_lbl.name = "TypeLabel"
+		type_lbl.text = type_label
+		type_lbl.add_theme_font_size_override("font_size", 10)
+		type_lbl.add_theme_color_override("font_color", tc)
+		type_lbl.offset_left = 4
+		type_lbl.offset_top = 4
+		type_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card_body.add_child(type_lbl)
 
 	# Cost badge (top-right)
 	if card.has_listed_play_costs():
@@ -4735,10 +4737,13 @@ func _show_preview(card: Card, force: bool = false) -> void:
 
 	_prev_name.text = card.get_display_name_for_control(_prev_name)
 
-	var type_parts: PackedStringArray = [_get_type_label(card)]
+	var type_parts := PackedStringArray()
+	var primary_type := _get_type_label(card)
+	if CardDetailContentBuilder.is_display_type_label(primary_type):
+		type_parts.append(primary_type)
 	if card.culture != "":
 		type_parts.append(card.culture)
-	var subtypes := card.card_types
+	var subtypes := CardDetailContentBuilder.display_type_tags(card.card_types)
 	if not subtypes.is_empty():
 		type_parts.append(" / ".join(subtypes))
 	_prev_type.text = " · ".join(type_parts)

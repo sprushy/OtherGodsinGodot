@@ -5921,6 +5921,71 @@ func _best_equipment_attack(attacks: Array[Dictionary], mana: int, hidden_hexes:
 			best = line
 	return best
 
+# Choose a structure's build lane by scoring both legal rows. Structures
+# default to the safe reserve row; a frontline-gated ability (Ancient Pyre's
+# Ritual Flame reduce) earns a frontline lane when its projected line beats
+# the reserve conversion line net of the exposure of sitting in attack range.
+func _best_structure_placement(card: Card) -> Dictionary:
+	var best_score := CardStrategy.structure_score(self, card)
+	var best_zone := _get_first_open_reserve_zone(bot_player)
+	if card is AncientPyre:
+		var frontline_zone := _get_central_open_zone(bot_player.frontline_zones)
+		if frontline_zone != null and frontline_zone != best_zone \
+				and game_manager.can_play_card(bot_player, card, frontline_zone):
+			var play_cost := _get_play_cost(card, false)
+			var bonus := _projected_ancient_pyre_frontline_gain(card, frontline_zone, play_cost)
+			if bonus > 0:
+				bonus = maxi(bonus - _structure_frontline_exposure(card), 0)
+				if bonus > 0:
+					var frontline_score := best_score + bonus
+					if best_score <= CardStrategy.BAD:
+						# Conversion alone does not fund the build; the frontline
+						# reduce line is its own reason to build, priced like
+						# structure_score: gain minus the body's card value and
+						# the play mana.
+						frontline_score = bonus - CardStrategy.CARD_VALUE \
+								- CardStrategy.mana_penalty(self, play_cost)
+					if frontline_score > best_score:
+						best_zone = frontline_zone
+						best_score = frontline_score
+	return {"zone": best_zone, "score": best_score}
+
+# Value of the reduce half of Ritual Flame, which only exists in a frontline
+# lane. Reuses the live target scoring with projected_frontline so the build
+# decision sees exactly what the ability planner will score once the Pyre
+# stands frontlined; the activation mana is charged for parity with that loop.
+func _projected_ancient_pyre_frontline_gain(card: AncientPyre, zone: Zone, play_cost: int) -> int:
+	if zone == null or zone.zone_type != Zone.ZoneType.FRONTLINE:
+		return 0
+	if bot_player.mana - play_cost < AncientPyre.ACTIVATION_COST:
+		return 0
+	var best := 0
+	for target in CardStrategy.targets(self, card):
+		if not (target is Card):
+			continue
+		var score := CardStrategy.target_score(self, card, target, null, true)
+		if score <= 0:
+			continue
+		score -= CardStrategy.mana_penalty(self, AncientPyre.ACTIVATION_COST)
+		best = maxi(best, score)
+	return best
+
+# Cost of building in attack range: one visible, awake enemy frontline
+# attacker that can engage and out-damage the body prices half its economic
+# value, mirroring the threat scan _structure_ward_plan uses for projections.
+func _structure_frontline_exposure(structure: Card) -> int:
+	var resilience := structure.get_effective_resilience()
+	for attacker in _get_board_creatures(opponent):
+		if attacker.current_zone not in opponent.frontline_zones or not CardStrategy.visible(self, attacker) \
+				or _status_persists_to_next_turn(attacker, "sleep") \
+				or _status_persists_to_next_turn(attacker, "cannot_attack"):
+			continue
+		if not game_manager.can_cards_engage_each_other(attacker, structure, false):
+			continue
+		if _get_combat_strength(attacker, structure) > resilience:
+			return int(_get_card_economic_value(structure) * 0.5)
+	return 0
+
 func _plan_strategy_support(danger: int = -1) -> Dictionary:
 	var best_card: Card = null
 	var best_zone: Zone = null
@@ -5940,10 +6005,11 @@ func _plan_strategy_support(danger: int = -1) -> Dictionary:
 					discard = null
 					best_score = score
 		elif card is StructureCard:
-			var zone := _get_first_open_reserve_zone(bot_player)
+			var placement := _best_structure_placement(card)
+			var zone := placement["zone"] as Zone
 			if zone == null or not game_manager.can_play_card(bot_player, card, zone):
 				continue
-			var score := CardStrategy.structure_score(self, card)
+			var score := int(placement["score"])
 			if score <= CardStrategy.BAD:
 				continue
 			var payment: Card = null

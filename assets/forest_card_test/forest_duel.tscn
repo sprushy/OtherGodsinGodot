@@ -33,7 +33,7 @@ position = Vector3(-0.2625, 0.009, -0.101)
 [node name="ForestAmbience" type="Node3D" parent="."]
 script = ExtResource("5_ambience")
 center_trim = 0.05
-shaft_strength = 0.0
+shaft_strength = 0.34
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment_forest")

@@ -27,7 +27,7 @@ func _init() -> void:
 	culture = "Nahuatl"
 	# flavor_text = "Smoke and sacrifice crown the god of night when he walks the field."
 	flavor_text = ""
-	ability_text = "[b]Shift[/b] ([b]Activate[/b], [b]Minor Action[/b], once per turn): Switch between Divine Manifestation, God, Shapeshifter and Divine Manifestation, God, Animal, Feline, Jaguar, Shapeshifter.\n[b]Jaguar Form[/b] ([b]Passive[/b]): While in Jaguar form, Tezcatlipoca's stats become SPD 3 / RES 24 / STR 35.\n[b]The Smoking Mirror[/b] ([b]Passive[/b]): Instead of damaging followers, convert half of those that would have been destroyed.\n[b]Titlacauan[/b] ([b]Impact[/b]): Enslave up to 2 creatures whose total levels are less than or equal to the total levels sacrificed for Necoc Yaotl."
+	ability_text = "[b]Shift[/b]\n[b]Jaguar Form[/b] ([b]Passive[/b]): While in Jaguar form, Tezcatlipoca's stats become SPD 3 / RES 24 / STR 35.\n[b]The Smoking Mirror[/b] ([b]Passive[/b]): Instead of damaging followers, convert half of those that would have been destroyed.\n[b]Titlacauan[/b] ([b]Impact[/b]): Enslave up to 2 creatures whose total levels are less than or equal to the total levels sacrificed for Necoc Yaotl."
 	artist = "Ricardo Zoppello"
 	art_path = JAGUAR_FORM_ART_PATH
 	name_at_bottom = true
@@ -332,6 +332,54 @@ func get_hover_detail_lines(_viewer: Player = null) -> Array[String]:
 		"[b]Jaguar[/b]: Divine Manifestation, God, Animal, Feline, Jaguar, Shapeshifter; SPD 3 / RES 24 / STR 35.",
 		"[b]The Smoking Mirror[/b]: Convert half the Followers that would have been destroyed instead.",
 	]
+
+func get_face_type_runs() -> Array[Dictionary]:
+	return [
+		{"text": "Active God"},
+		{"text": " · "},
+		{"text": "Divine Manifestation"},
+		{"text": " · "},
+		{"text": "Darkness"},
+		{"text": " · "},
+		{"text": "Storms"},
+		{"text": " · "},
+		{"text": "Shapeshifter"},
+		{"text": " | "},
+		{"text": "Animal", "color": "orange"},
+		{"text": " · "},
+		{"text": "Feline", "color": "orange"},
+		{"text": " · "},
+		{"text": "Jaguar", "color": "orange"},
+		{"text": " / "},
+		{"text": "Mage", "color": "blue"},
+		{"text": " · "},
+		{"text": "Oracle", "color": "blue"},
+	]
+
+func get_face_stat_previews() -> Dictionary:
+	var base_speed := super.get_effective_speed()
+	var base_strength := super.get_effective_strength()
+	var base_resilience := super.get_effective_resilience()
+	if in_jaguar_form:
+		return {
+			"spd": {"current": get_effective_speed(), "target": base_speed},
+			"str": {"current": get_effective_strength(), "target": base_strength},
+			"res": {"current": get_effective_resilience(), "target": base_resilience},
+		}
+	return {
+		"spd": {
+			"current": base_speed,
+			"target": clampi(base_speed + JAGUAR_FORM_SPEED_BONUS, 1, 7),
+		},
+		"str": {
+			"current": base_strength,
+			"target": max(0, base_strength + JAGUAR_FORM_STRENGTH_BONUS),
+		},
+		"res": {
+			"current": base_resilience,
+			"target": max(0, base_resilience + JAGUAR_FORM_RESILIENCE_DELTA),
+		},
+	}
 
 func _is_valid_titlacauan_target(game_manager: GameManager, target: Card, check_space: bool) -> bool:
 	return target != null \

@@ -18,7 +18,7 @@ func _init() -> void:
 	speed = 2
 	resilience = 26
 	strength = 26
-	ability_text = "[b]Shift[/b] ([b]Activate[/b], [b]Minor Action[/b], once per turn): Switch between Human, Mage, Shapeshifter and Animal, Anguine, Shapeshifter.\nMedicine ([b]Activate[/b], [b]Spd[/b] 2): Negate enemy effects targeting your cards until end of turn."
+	ability_text = "[b]Shift[/b]\n[b]Medicine[/b] ([b]Activate[/b], [b]Spd[/b] 2): Negate enemy effects targeting your cards until end of turn."
 	flavor_text = ""
 	culture = "Tian"
 	artist = "Ricardo Zoppello"

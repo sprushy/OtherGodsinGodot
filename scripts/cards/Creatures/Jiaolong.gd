@@ -16,7 +16,7 @@ func _init() -> void:
 	resilience = 16
 	strength = 22
 	sacrifice_cost = 0
-	ability_text = "[b]Shift[/b] ([b]Activate[/b], [b]Minor Action[/b], once per turn): Switch Jiaolong between Dragon, Animal, Piscine, Aqueous and Human, Aqueous, Shapeshifter."
+	ability_text = "[b]Shift[/b]"
 	flavor_text = ""
 	culture = "Tian"
 	artist = "Riccardo Zoppello"
