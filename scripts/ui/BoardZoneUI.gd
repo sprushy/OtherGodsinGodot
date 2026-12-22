@@ -617,6 +617,7 @@ var follower_protection_flash_started_msec: int = -1:
 		if is_instance_valid(_follower_count_badge):
 			_follower_count_badge.show_protection_flash(value)
 var _follower_count_badge: FollowerCountBadgeScript
+var _active_stat_badge: Control = null
 var zone_index: int
 var _drop_callback: Callable
 var _is_enemy: bool = false
@@ -5423,6 +5424,16 @@ func _get_card_hover_avoid_rect() -> Rect2:
 func get_visual_anchor_global() -> Vector2:
 	return get_card_visual_global_rect().get_center()
 
+func get_active_stat_badge_global_center() -> Vector2:
+	if is_instance_valid(_active_stat_badge) and _active_stat_badge.is_inside_tree():
+		return _active_stat_badge.get_global_transform() * (_active_stat_badge.size * 0.5)
+	return get_visual_anchor_global()
+
+func get_follower_count_badge_global_center() -> Vector2:
+	if is_instance_valid(_follower_count_badge) and _follower_count_badge.is_inside_tree():
+		return _follower_count_badge.get_global_transform() * (_follower_count_badge.size * 0.5)
+	return get_visual_anchor_global()
+
 func _get_minimum_size() -> Vector2:
 	return get_zone_size()
 
@@ -5724,6 +5735,7 @@ func _refresh_display() -> void:
 	_hide_ability_popup()
 	_hide_badge_hover_popup()
 	_clickable_badges.clear()
+	_active_stat_badge = null
 	_stop_prepared_magical_hover_shake()
 	_defense_overlay = null
 	_raised_overlay = null
@@ -6254,6 +6266,7 @@ func _refresh_display() -> void:
 				-6,
 				left_font_color
 			)
+			_active_stat_badge = left_badge
 			var left_breakdown := card.get_full_stat_breakdown(left_stat, excluded_buffs)
 			if left_badge != null and left_breakdown != "":
 				left_badge.tooltip_text = left_breakdown

@@ -19,6 +19,7 @@ signal god_power_activated(turn_number: int, player: Player, god: Card, target: 
 signal card_summoned(player: Player, card: Card, from_zone: Zone, to_zone: Zone, summon_source: Card, face_down: bool, stealth: bool)
 signal hand_card_entered_play(player: Player, card: Card)
 signal followers_converted(from_player: Player, to_player: Player, amount: int)
+signal combat_follower_damage_dealt(losing_creature: Card, damaged_player: Player, amount: int)
 @warning_ignore("unused_signal")
 signal board_effect_requested(effect_name: String, target_player: Player)
 signal card_effect_requested(effect_name: String, target_zone: Zone, source_zone: Zone, source_uid: String)
@@ -2700,7 +2701,9 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 					"%s − %s" % [
 						_format_follower_damage_stat(attacker_str, "STR", attacker_label),
 						_format_strength_for_damage(defender_str_for_damage, defender_str_real, defender_label),
-					]
+					],
+					[],
+					defender
 				)
 				print("	" + defender.card_name + " defeated! " + defender_controller.player_name + " loses " + str(diff) + " followers")
 				_combat_kill(attacker, defender)
@@ -2714,7 +2717,9 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 					"%s − %s" % [
 						_format_follower_damage_stat(defender_str_real, "STR", defender_label),
 						_format_strength_for_damage(attacker_str_for_damage, attacker_str, attacker_label),
-					]
+					],
+					[],
+					attacker
 				)
 				print("	" + attacker.card_name + " defeated! " + attacker_controller.player_name + " loses " + str(diff) + " followers")
 				_combat_kill(defender, attacker)
@@ -2755,7 +2760,8 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 						_format_follower_damage_stat(defender_res_real, "RES", defender_label),
 						_format_strength_for_damage(attacker_str_for_conversion, attacker_str_vs_res, attacker_label),
 					],
-					defender
+					defender,
+					attacker
 				)
 				var diff_gain: int = defender_res_real - attacker_str_vs_res
 				print("	" + str(diff_damage) + " followers convert to " + defender_controller.player_name)
@@ -2876,7 +2882,8 @@ func resolve_united_front_combat(
 						combined_strength_text,
 						_format_strength_for_damage(defender_str_for_damage, defender_str_real, defender_label),
 					],
-					active_attackers
+					active_attackers,
+					defender
 				)
 				print("	%s defeated! %s loses %d followers" % [defender.card_name, attack_damage_recipient.player_name, diff])
 				_combat_kill_deferred(primary, defender, finish, support)
@@ -2888,7 +2895,9 @@ func resolve_united_front_combat(
 					"%s − (%s)" % [
 						_format_follower_damage_stat(defender_str_real, "STR", defender_label),
 						combined_strength_for_damage_text,
-					]
+					],
+					[],
+					primary
 				)
 				print("	United Front loses! %s loses %d followers" % [defense_damage_recipient.player_name, diff])
 				if is_warded_from_combat_destruction(primary, defender) or is_warded_from_combat_destruction(support, defender):
@@ -2932,7 +2941,8 @@ func resolve_united_front_combat(
 					maxi(0, defender_res_real - attacker_str_for_conversion),
 					combat_follower_damage_halving_sources(primary, defender, support, true),
 					"%s − (%s)" % [_format_follower_damage_stat(defender_res_real, "RES", defender_label), conversion_strength_text],
-					defender
+					defender,
+					primary
 				)
 				print("	%d followers convert to %s" % [diff_damage, attack_damage_recipient.player_name])
 				if _ferocious_defence_triggers(defender, attacker_str_vs_res, defender_res_real):
@@ -3054,7 +3064,9 @@ func resolve_combat_with_continuation(
 						"%s − %s" % [
 							_format_follower_damage_stat(attacker_str, "STR", attacker_label),
 							_format_strength_for_damage(defender_str_for_damage, defender_str_real, defender_label),
-						]
+						],
+						[],
+						defender
 					)
 					print("	" + defender.card_name + " defeated! " + attack_damage_recipient.player_name + " loses " + str(diff) + " followers")
 					return _combat_kill_deferred(attacker, defender, finish)
@@ -3065,7 +3077,9 @@ func resolve_combat_with_continuation(
 						"%s − %s" % [
 							_format_follower_damage_stat(defender_str_real, "STR", defender_label),
 							_format_strength_for_damage(attacker_str_for_damage, attacker_str, attacker_label),
-						]
+						],
+						[],
+						attacker
 					)
 					print("	" + attacker.card_name + " defeated! " + defense_damage_recipient.player_name + " loses " + str(diff) + " followers")
 					return _combat_kill_deferred(defender, attacker, finish)
@@ -3096,7 +3110,8 @@ func resolve_combat_with_continuation(
 						_format_follower_damage_stat(defender_res_real, "RES", defender_label),
 						_format_strength_for_damage(attacker_str_for_conversion, attacker_str_vs_res, attacker_label),
 					],
-					defender
+					defender,
+					attacker
 				)
 				print("	" + str(diff_damage) + " followers convert to " + attack_damage_recipient.player_name)
 				if _ferocious_defence_triggers(defender, attacker_str_vs_res, defender_res_real):
@@ -3227,7 +3242,9 @@ func _resolve_committed_combat_snapshot(
 					"%s − %s" % [
 						_format_follower_damage_stat(attacker_str, "STR", attacker_label),
 						_format_strength_for_damage(defender_str_for_damage, defender_str, defender_label),
-					]
+					],
+					[],
+					defender
 				)
 				kill_if_present.call(attacker, defender, finish)
 				return true
@@ -3241,7 +3258,9 @@ func _resolve_committed_combat_snapshot(
 					"%s − %s" % [
 						_format_follower_damage_stat(defender_str, "STR", defender_label),
 						_format_strength_for_damage(attacker_str_for_damage, attacker_str, attacker_label),
-					]
+					],
+					[],
+					attacker
 				)
 				kill_if_present.call(defender, attacker, finish)
 				return true
@@ -3268,7 +3287,8 @@ func _resolve_committed_combat_snapshot(
 					_format_follower_damage_stat(defender_res, "RES", defender_label),
 					_format_strength_for_damage(attacker_str_for_conversion, attacker_str_vs_res, attacker_label),
 				],
-				defender
+				defender,
+				attacker
 			)
 		if bool(snapshot.get("ferocious_defence", false)):
 			kill_if_present.call(defender, attacker, finish)
@@ -3555,7 +3575,8 @@ func convert_followers(from_player: Player, to_player: Player, amount: int, sour
 	return actual
 
 func _convert_combat_follower_damage(
-	from_player: Player, to_player: Player, amount: int, halving_sources: PackedStringArray, damage_basis: String, source_card: Card
+	from_player: Player, to_player: Player, amount: int, halving_sources: PackedStringArray,
+	damage_basis: String, source_card: Card, losing_creature: Card = null
 ) -> int:
 	if from_player == null or to_player == null or amount <= 0:
 		return 0
@@ -3571,9 +3592,12 @@ func _convert_combat_follower_damage(
 	var previous_sources: Array[Card] = match_statistics.damage_sources
 	var conversion_sources: Array[Card] = [source_card]
 	match_statistics.damage_sources = conversion_sources
+	var followers_before := from_player.followers
 	from_player.lose_followers(actual)
+	var actual_loss := maxi(0, followers_before - from_player.followers)
 	match_statistics.damage_sources = previous_sources
 	to_player.gain_followers(actual)
+	_notify_combat_follower_damage_number(losing_creature, from_player, actual_loss)
 	return actual
 
 func _source_converts_combat_follower_damage(source_card: Card) -> bool:
@@ -3597,7 +3621,7 @@ func _get_combat_follower_conversion_amount(source_card: Card, damage: int, rema
 
 func _apply_combat_follower_damage(
 	source_card: Card, damaged_player: Player, amount: int, halving_sources: PackedStringArray,
-	damage_basis: String = "", attribution_sources: Array[Card] = []
+	damage_basis: String = "", attribution_sources: Array[Card] = [], losing_creature: Card = null
 ) -> int:
 	if damaged_player == null or amount <= 0:
 		return 0
@@ -3624,10 +3648,19 @@ func _apply_combat_follower_damage(
 			return 0
 		var converted := convert_followers(damaged_player, source_controller, conversion_amount)
 		match_statistics.damage_sources = previous_sources
+		_notify_combat_follower_damage_number(losing_creature, damaged_player, converted)
 		return converted
+	var followers_before := damaged_player.followers
 	damaged_player.lose_followers(adjusted_amount)
+	var actual_loss := maxi(0, followers_before - damaged_player.followers)
 	match_statistics.damage_sources = previous_sources
+	_notify_combat_follower_damage_number(losing_creature, damaged_player, actual_loss)
 	return adjusted_amount
+
+func _notify_combat_follower_damage_number(losing_creature: Card, damaged_player: Player, amount: int) -> void:
+	if losing_creature == null or damaged_player == null or amount <= 0:
+		return
+	combat_follower_damage_dealt.emit(losing_creature, damaged_player, amount)
 
 func _record_match_summon(player: Player, _card: Card, _from: Zone, _to: Zone, _source: Card, _face_down: bool, _stealth: bool) -> void:
 	if not is_game_over:

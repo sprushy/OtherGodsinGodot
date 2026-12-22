@@ -47,6 +47,7 @@ func _connect_signals() -> void:
 	game_manager.board_effect_requested.connect(_on_board_effect_requested)
 	game_manager.card_effect_requested.connect(_on_card_effect_requested)
 	game_manager.field_effect_requested.connect(_on_field_effect_requested)
+	game_manager.combat_follower_damage_dealt.connect(_on_combat_follower_damage_dealt)
 	for player in game_manager.players:
 		player.card_moved.connect(_on_ragnarok_card_moved)
 	match_manager.request_ui_interaction.connect(_on_ui_interaction_requested)
@@ -98,6 +99,25 @@ func _on_field_effect_requested(effect_name: String, source_card: Card) -> void:
 	network_manager.broadcast_event_to_all("field_effect", {
 		"effect_name": effect_name,
 		"source_uid": source_card.uid,
+	})
+
+func _on_combat_follower_damage_dealt(losing_creature: Card, damaged_player: Player, amount: int) -> void:
+	if network_manager == null or game_manager == null:
+		return
+	if losing_creature == null or damaged_player == null or amount <= 0:
+		return
+	var losing_zone := CardAction._zone_to_dict(losing_creature.current_zone, game_manager)
+	if losing_zone.is_empty():
+		return
+	var damaged_player_index := game_manager.players.find(damaged_player)
+	if damaged_player_index < 0:
+		return
+	# Cosmetic only: identify the public losing slot and badge target, never
+	# the creature or cards involved.
+	network_manager.broadcast_event_to_all("combat_damage_number", {
+		"losing_zone": losing_zone,
+		"damaged_player_index": damaged_player_index,
+		"amount": amount,
 	})
 
 func _on_ragnarok_card_moved(card: Card, _from_zone: Zone, to_zone: Zone) -> void:
@@ -351,6 +371,8 @@ func shutdown() -> void:
 			game_manager.card_effect_requested.disconnect(_on_card_effect_requested)
 		if game_manager.field_effect_requested.is_connected(_on_field_effect_requested):
 			game_manager.field_effect_requested.disconnect(_on_field_effect_requested)
+		if game_manager.combat_follower_damage_dealt.is_connected(_on_combat_follower_damage_dealt):
+			game_manager.combat_follower_damage_dealt.disconnect(_on_combat_follower_damage_dealt)
 	# Previously queued callbacks belong to the game that just shut down.
 	network_manager = null
 

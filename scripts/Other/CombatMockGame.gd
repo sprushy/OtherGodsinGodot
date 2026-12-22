@@ -7231,6 +7231,8 @@ func _connect_game_and_player_ui_signals() -> void:
 		game_manager.god_power_activated.connect(_on_god_power_activated)
 	if not game_manager.followers_converted.is_connected(_on_followers_converted):
 		game_manager.followers_converted.connect(_on_followers_converted)
+	if not game_manager.combat_follower_damage_dealt.is_connected(_on_combat_follower_damage_dealt):
+		game_manager.combat_follower_damage_dealt.connect(_on_combat_follower_damage_dealt)
 	game_manager.board_effect_requested.connect(_on_board_effect_requested)
 	game_manager.card_effect_requested.connect(_on_card_effect_requested)
 	game_manager.field_effect_requested.connect(_on_field_effect_requested)
@@ -30900,7 +30902,7 @@ func _clear_resolution_effects() -> void:
 	_board_scorch_marks.clear()
 	_snowball_piles.clear()
 	for child in get_children():
-		if child.is_in_group(&"snowball_impact_feedback") or child.get_script() in [MeteorStormEffectScript, DivineLightningEffectScript, SnowballThrowEffectScript, SnowballPileEffectScript, OccultSingularityEffectScript, RagnarokSerpentEffectScript, BoardScorchMarksScript]:
+		if child.is_in_group(&"snowball_impact_feedback") or child.is_in_group(&"combat_damage_number_feedback") or child.get_script() in [MeteorStormEffectScript, DivineLightningEffectScript, SnowballThrowEffectScript, SnowballPileEffectScript, OccultSingularityEffectScript, RagnarokSerpentEffectScript, BoardScorchMarksScript]:
 			child.queue_free()
 
 func _on_match_action_resolved(action: CardAction) -> void:
@@ -33563,6 +33565,8 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 			)
 		"field_effect":
 			_play_field_effect(str(data.get("effect_name", "")), str(data.get("source_uid", "")))
+		"combat_damage_number":
+			_play_combat_damage_number_from_event(data)
 		"turn_started":
 			_sync_priority_control_turn_boundary()
 		"priority_offered":
@@ -33703,6 +33707,7 @@ func _should_ignore_local_host_network_event(event_type: String) -> bool:
 		"board_effect",
 		"card_effect",
 		"field_effect",
+		"combat_damage_number",
 		"turn_started",
 		"upkeep_needed",
 		"game_ended",
@@ -35353,6 +35358,62 @@ func _show_followers_attack_result_on_god(player: Player, follower_delta: int) -
 	var zone_ui := _get_zone_ui_for_zone(player.god_zone)
 	if zone_ui != null and is_instance_valid(zone_ui):
 		zone_ui.show_followers_attack_result(follower_delta, STACK_ACTION_LINGER_SECONDS)
+
+func _on_combat_follower_damage_dealt(losing_creature: Card, damaged_player: Player, amount: int) -> void:
+	if _is_networked_client or game_manager == null:
+		return
+	if losing_creature == null or damaged_player == null or amount <= 0:
+		return
+	var losing_zone := losing_creature.current_zone
+	if losing_zone == null or not losing_zone.is_board_zone():
+		return
+	_play_combat_damage_number(losing_zone, damaged_player, amount)
+
+func _play_combat_damage_number_from_event(data: Dictionary) -> void:
+	if game_manager == null:
+		return
+	var losing_zone := CardAction._dict_to_zone(data.get("losing_zone", {}), game_manager)
+	var damaged_player_index := int(data.get("damaged_player_index", -1))
+	if losing_zone == null or damaged_player_index < 0 or damaged_player_index >= game_manager.players.size():
+		return
+	_play_combat_damage_number(losing_zone, game_manager.players[damaged_player_index], int(data.get("amount", 0)))
+
+func _play_combat_damage_number(losing_zone: Zone, damaged_player: Player, amount: int) -> void:
+	if losing_zone == null or damaged_player == null or amount <= 0 or _series_between_games_active:
+		return
+	if _post_game_board_refresh_locked or damaged_player.god_zone == null:
+		return
+	var losing_zone_ui := _get_zone_ui_for_zone(losing_zone)
+	var damaged_god_zone_ui := _get_zone_ui_for_zone(damaged_player.god_zone)
+	if losing_zone_ui == null or not is_instance_valid(losing_zone_ui) \
+			or damaged_god_zone_ui == null or not is_instance_valid(damaged_god_zone_ui):
+		return
+	var inverse := get_global_transform().affine_inverse()
+	var start_position := inverse * losing_zone_ui.get_active_stat_badge_global_center()
+	var target_position := inverse * damaged_god_zone_ui.get_follower_count_badge_global_center()
+	var label := Label.new()
+	label.text = "-%d" % amount
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.z_as_relative = false
+	label.z_index = HAND_OVERLAY_Z_INDEX + 40
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 30)
+	label.add_theme_color_override("font_color", Color(1.0, 0.30, 0.24))
+	label.add_theme_color_override("font_outline_color", Color(0.20, 0.03, 0.04, 0.95))
+	label.add_theme_constant_override("outline_size", 6)
+	label.add_to_group(&"combat_damage_number_feedback")
+	add_child(label)
+	label.size = label.get_combined_minimum_size()
+	label.pivot_offset = label.size * 0.5
+	label.position = start_position - label.size * 0.5
+	label.scale = Vector2.ONE * 0.72
+	var flight_seconds := 0.62
+	var tween := label.create_tween().set_parallel(true)
+	tween.tween_property(label, "scale", Vector2.ONE, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tween.tween_property(label, "position", target_position - label.size * 0.5, flight_seconds).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+	tween.tween_property(label, "modulate:a", 0.0, 0.18).set_delay(flight_seconds - 0.18)
+	tween.chain().tween_callback(label.queue_free)
 
 func _get_last_known_followers(player: Player, fallback_followers: int) -> int:
 	# Must be read before _sync_follower_casualties_for_player updates the tracker,
