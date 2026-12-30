@@ -54,11 +54,13 @@ var _cursor_inside := false
 var _blink := -1.0
 var _blink_wait := 12.0
 var _enabled := false
+var _magical := false
 
 
-func configure(card_size: Vector2, face: ShaderMaterial) -> void:
+func configure(card_size: Vector2, face: ShaderMaterial, magical: bool = false) -> void:
 	_card_size = card_size
 	_face = face
+	_magical = magical
 	_face.set_shader_parameter("stealth_face", FACE)
 	_face.set_shader_parameter("stealth_eyes", EYES)
 	_face.set_shader_parameter("stealth_breath_mask", BREATH_MASK)
@@ -75,7 +77,8 @@ func configure(card_size: Vector2, face: ShaderMaterial) -> void:
 		material.set_shader_parameter("cloud_texture", CLOUD)
 		material.set_shader_parameter("detail_texture", DETAIL)
 		material.set_shader_parameter("phase", float(index) * 2.1)
-		material.set_shader_parameter("fog_alpha", 0.35 - float(index) * 0.06)
+		material.set_shader_parameter("fog_alpha", (0.35 - float(index) * 0.06) * (0.55 if magical else 1.0))
+		material.set_shader_parameter("silver_magic", 1.0 if magical else 0.0)
 		var layer := MeshInstance3D.new()
 		layer.name = "Mist%d" % (index + 1)
 		layer.mesh = quad
@@ -105,6 +108,7 @@ func _build_edge_fog() -> void:
 	_edge_material.set_shader_parameter("box_height", box_height)
 	_edge_material.set_shader_parameter("smoke_texture", SMOKE)
 	_edge_material.set_shader_parameter("cloud_texture", CLOUD)
+	_edge_material.set_shader_parameter("silver_magic", 1.0 if _magical else 0.0)
 	_edge_fog = MeshInstance3D.new()
 	_edge_fog.name = "EdgeFogVolume"
 	_edge_fog.mesh = box
@@ -132,9 +136,10 @@ func _process(delta: float) -> void:
 	_amount = move_toward(_amount, 1.0 if _enabled else 0.0, delta * 2.5)
 	if _amount != previous_amount:
 		var opacity := smoothstep(0.0, 1.0, _amount)
-		_face.set_shader_parameter("stealth_amount", opacity)
+		if not _magical:
+			_face.set_shader_parameter("stealth_amount", opacity)
 		for material in _brush_materials:
-			material.set_shader_parameter("amount", opacity)
+			material.set_shader_parameter("amount", opacity * (0.55 if _magical and material == _edge_material else 1.0))
 	if _amount <= 0.0 and not _enabled:
 		_reset_brush()
 		_cursor_inside = false
@@ -153,7 +158,8 @@ func _process(delta: float) -> void:
 	_elapsed += delta
 	_edge_material.set_shader_parameter("motion", _elapsed)
 	_update_brush(delta)
-	_animate_face(delta)
+	if not _magical:
+		_animate_face(delta)
 	_animate_fog()
 
 
@@ -299,7 +305,7 @@ func _reset_brush() -> void:
 
 func _animate_fog() -> void:
 	var cycle := fposmod(_elapsed, BREATH_PERIOD) / BREATH_PERIOD
-	var exhale := 2.8 * smoothstep(0.0, 0.20, cycle) * (1.0 - smoothstep(0.34, 0.68, cycle))
+	var exhale := 0.0 if _magical else 2.8 * smoothstep(0.0, 0.20, cycle) * (1.0 - smoothstep(0.34, 0.68, cycle))
 	for layer in _layers:
 		layer.set_shader_parameter("motion", _elapsed)
 		layer.set_shader_parameter("exhale", exhale)

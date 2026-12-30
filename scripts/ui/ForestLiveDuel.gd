@@ -590,8 +590,11 @@ func _compute_board_debuffs(card: Card) -> Array:
 		var status_name := str(status.get("name", ""))
 		if status_name in ["", "temporarily_revealed", "blessed_ward", Card.EXTERNAL_EFFECT_NEGATION_STATUS]:
 			continue
-		if status_name == "sleep" and str(status.get("source", "")) != "Gidim Ensi":
-			continue
+		if status_name == "sleep":
+			var sleep_source := status.get("source_card") as Card
+			var sleep_source_name := sleep_source.card_name if sleep_source != null else str(status.get("source", ""))
+			if sleep_source_name not in ["Gidim Ensi", "Gidim Ensi Guardian", "Alu"]:
+				continue
 		if status_name not in ["sleep", "poison", Card.ABILITY_NEGATED_STATUS, Card.NON_PASSIVE_MUTED_STATUS, "cannot_attack", "cannot_intercept", "cannot_move", "activation_locked", "silence", "paralyzed", "paralyze", "doomed", "petrified", "enslaved"] and not status_name.contains("poison"):
 			continue
 		_add_board_debuff(groups, status, status_name)
@@ -728,6 +731,7 @@ func _sync_board() -> Array:
 				node.set_defending(res_only or (known and card.card_type == Card.CardType.CREATURE and not card.is_in_attacking_stance()))
 				node.set_stance_switch_enabled(known and card.card_type == Card.CardType.CREATURE and not card.is_petrified())
 				node.set_stealth(card.is_stealth)
+				node.set_prepared_magic(card.is_prepared and not card.is_stealth and card.card_type in [Card.CardType.SPELL, Card.CardType.HEX, Card.CardType.CHARM])
 				if card.is_face_down and not card.is_stealth:
 					node.rotation.z = PI
 				_sync_sleep_glyphs(node, known and card.card_type == Card.CardType.CREATURE and card.is_sleeping, uid)
@@ -1544,14 +1548,22 @@ func _hand_drag_started(uid: int, _pos: Vector2) -> void:
 	_hand_drag_uid = uid
 	_hand_drag_stealth = Input.is_key_pressed(KEY_S)
 	_hand_drag_defensive = _hand_drag_stealth or Input.is_key_pressed(KEY_D) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-	if _live_hand.has(uid) and (_live_hand[uid] as Card).card_type == Card.CardType.CREATURE:
-		_hud.set_drag_stance_preview(_hand_drag_defensive, _hand_drag_stealth)
+	if _live_hand.has(uid):
+		var card: Card = _live_hand[uid]
+		if card.card_type == Card.CardType.CREATURE:
+			_hud.set_drag_stance_preview(_hand_drag_defensive, _hand_drag_stealth)
+		elif card.card_type == Card.CardType.SPELL or card is CharmCard:
+			_hand_drag_stealth = _hand_drag_defensive
+			_hud.set_drag_prepare_preview(_hand_drag_stealth)
+		elif card.card_type == Card.CardType.HEX:
+			_hud.set_drag_prepare_preview(true)
 
 func handle_hand_drag_stance_input(event: InputEvent) -> bool:
 	if _hand_drag_uid == -1 or not _live_hand.has(_hand_drag_uid):
 		return false
 	var card: Card = _live_hand[_hand_drag_uid]
-	if card.card_type != Card.CardType.CREATURE:
+	var magical := card.card_type == Card.CardType.SPELL or card is CharmCard
+	if card.card_type != Card.CardType.CREATURE and not magical:
 		return false
 	var stealth := false
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
@@ -1563,6 +1575,10 @@ func handle_hand_drag_stance_input(event: InputEvent) -> bool:
 			return false
 	else:
 		return false
+	if magical:
+		_hand_drag_stealth = not _hand_drag_stealth
+		_hud.set_drag_prepare_preview(_hand_drag_stealth)
+		return true
 	if stealth:
 		_hand_drag_stealth = not _hand_drag_stealth
 		_hand_drag_defensive = _hand_drag_stealth
@@ -1577,9 +1593,7 @@ func _hand_dropped(uid: int, pos: Vector2) -> void:
 	var zone := _zone(_slot_at(pos))
 	if zone != null and _live_hand.has(uid):
 		var card: Card = _live_hand[uid]
-		var defensive := _hand_drag_defensive if card.card_type == Card.CardType.CREATURE else Input.is_key_pressed(KEY_D)
-		var stealth := _hand_drag_stealth if card.card_type == Card.CardType.CREATURE else Input.is_key_pressed(KEY_S)
-		host.call("_on_card_dropped_to_zone", card, zone, defensive, stealth)
+		host.call("_on_card_dropped_to_zone", card, zone, _hand_drag_defensive, _hand_drag_stealth)
 	_hand_drag_uid = -1
 	_hand_drag_defensive = false
 	_hand_drag_stealth = false

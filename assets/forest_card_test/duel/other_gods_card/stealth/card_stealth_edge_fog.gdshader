@@ -11,6 +11,7 @@ uniform vec2 card_size;
 uniform float box_height;
 uniform float amount = 0.0;
 uniform float motion = 0.0;
+uniform float silver_magic = 0.0;
 
 varying vec3 local_exit;
 varying flat mat4 view_to_box;
@@ -114,5 +115,6 @@ void fragment() {
 	}
 	float light = upper_column / max(column, 0.0001 / transmission);
 	ALBEDO = mix(vec3(0.39, 0.46, 0.54), vec3(0.73, 0.81, 0.87), light);
+	ALBEDO = mix(ALBEDO, mix(vec3(0.65, 0.72, 0.80), vec3(0.96, 0.98, 1.0), light), silver_magic);
 	ALPHA = 1.0 - exp(-column * step_size * transmission * 5.3 * amount);
 }

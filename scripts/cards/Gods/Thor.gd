@@ -7,7 +7,7 @@ const THOR_ACTIVE_SCRIPT := preload("res://scripts/cards/ActiveGods/ThorActive.g
 func _init() -> void:
 	super._init()
 	card_name = "Thor"
-	card_types = ["Divine Manifestation", "Human", "Warrior"]
+	card_types = ["Human", "Warrior"]
 	mana_cost = 0
 	culture = "Norse"
 	# flavor_text = "Thunder echoes across Midgard wherever he walks."

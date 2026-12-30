@@ -100,7 +100,9 @@ var _rim_material: ShaderMaterial
 var _combat_badge: COMBAT_BADGE
 var _speed_indicator: SPEED_INDICATOR
 var _stealth_effect: STEALTH_EFFECT
+var _prepared_effect: STEALTH_EFFECT
 var _stealthed := false
+var _prepared_magic := false
 var _defending := false
 var _face_mode := FaceMode.LIT
 var _dissolve_progress := 0.0
@@ -222,10 +224,13 @@ func rebuild() -> void:
 	_build_body()
 	_dissolve_progress = 0.0
 	_stealth_effect = null
+	_prepared_effect = null
 	_combat_badge = null
 	_speed_indicator = null
 	if _stealthed:
 		set_stealth(true)
+	if _prepared_magic:
+		set_prepared_magic(true)
 	_build_combat_badge()
 	_build_speed_indicator()
 	_build_face_viewport()
@@ -716,6 +721,19 @@ func set_stealth(enabled: bool) -> void:
 	_update_combat_badge_visibility()
 
 
+func set_prepared_magic(enabled: bool) -> void:
+	_prepared_magic = enabled
+	if _prepared_effect == null:
+		if not enabled or _body == null:
+			return
+		_prepared_effect = STEALTH_EFFECT.new()
+		_prepared_effect.name = "PreparedMagicFog"
+		_prepared_effect.position.z = get_thickness() * 0.5
+		_body.add_child(_prepared_effect)
+		_prepared_effect.configure(get_card_size(), _front_material, true)
+	_prepared_effect.set_active(enabled)
+
+
 func _update_combat_badge_visibility() -> void:
 	if _combat_badge != null:
 		_combat_badge.visible = _dissolve_progress <= 0.0
@@ -770,6 +788,8 @@ func set_dissolve(progress: float) -> void:
 	_update_combat_badge_visibility()
 	if _stealth_effect != null:
 		_stealth_effect.visible = progress <= 0.0
+	if _prepared_effect != null:
+		_prepared_effect.visible = progress <= 0.0
 	for material in [_front_material, _back_material, _rim_material]:
 		if material != null:
 			(material as ShaderMaterial).set_shader_parameter("dissolve", progress)

@@ -78,6 +78,8 @@ var _hand_uids: Array[int] = []
 var _hand_list: Array = []
 var _previous_hand_poses: Dictionary = {}
 var _drag_ghost: Control
+var _drag_ghost_card: OTHER_GODS_CARD
+var _drag_ghost_details: Control
 var _selected_hand_uid := -1
 var _dragging_hand_uid := -1
 
@@ -713,7 +715,7 @@ func _show_drag_ghost(def_id: String, screen_pos: Vector2, uid: int = -1) -> voi
 	ghost.pivot_offset = size_px * 0.5
 	ghost.scale = Vector2.ONE * 1.04
 	var config: Dictionary = _live_face_configs.get(uid, {}) if live_mode else CATALOG.face_config(def_id)
-	var card: Node3D = OTHER_GODS_CARD.new()
+	var card: OTHER_GODS_CARD = OTHER_GODS_CARD.new()
 	OTHER_GODS_CARD.configure_from_face(card, OTHER_GODS_CARD.hud_face_config(config))
 	card.set_face_mode(OTHER_GODS_CARD.FaceMode.LIT_BEVEL)
 	var viewport := OTHER_GODS_CARD.create_hud_viewport(card, INSPECTOR_RESOLUTION)
@@ -731,6 +733,7 @@ func _show_drag_ghost(def_id: String, screen_pos: Vector2, uid: int = -1) -> voi
 	var details: Resource = _live_details.get(uid, null)
 	if details != null:
 		var overlay := FOREST_CARD_PREVIEW.new()
+		_drag_ghost_details = overlay
 		overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		face.add_child(overlay)
 		overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -742,25 +745,22 @@ func _show_drag_ghost(def_id: String, screen_pos: Vector2, uid: int = -1) -> voi
 	ghost.position = screen_pos - size_px * 0.5
 	_surface.add_child(ghost)
 	_drag_ghost = ghost
-	OTHER_GODS_CARD.refresh_hud_view(viewport)
+	_drag_ghost_card = card
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 
 
 func set_drag_stance_preview(defensive: bool, stealth: bool) -> void:
-	if not is_instance_valid(_drag_ghost):
+	if not is_instance_valid(_drag_ghost_card):
 		return
-	var label := _drag_ghost.get_node_or_null("StancePreview") as Label
-	if label == null:
-		label = Label.new()
-		label.name = "StancePreview"
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_drag_ghost.add_child(label)
-		label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-		label.offset_top = -32.0
-		label.add_theme_font_size_override("font_size", 18)
-		label.add_theme_color_override("font_outline_color", Color.BLACK)
-		label.add_theme_constant_override("outline_size", 4)
-	label.text = "STEALTH" if stealth else ("DEFENSIVE" if defensive else "AGGRESSIVE")
+	_drag_ghost_card.set_defending(defensive)
+	_drag_ghost_card.set_stealth(stealth)
+	if is_instance_valid(_drag_ghost_details):
+		_drag_ghost_details.visible = not stealth
+
+
+func set_drag_prepare_preview(preparing: bool) -> void:
+	if is_instance_valid(_drag_ghost_card):
+		_drag_ghost_card.set_prepared_magic(preparing)
 
 
 func _move_drag_ghost(screen_pos: Vector2) -> void:
@@ -772,6 +772,8 @@ func _clear_drag_ghost() -> void:
 	if _drag_ghost != null and is_instance_valid(_drag_ghost):
 		_drag_ghost.queue_free()
 	_drag_ghost = null
+	_drag_ghost_card = null
+	_drag_ghost_details = null
 
 
 func get_opponent_panel_target() -> Dictionary:

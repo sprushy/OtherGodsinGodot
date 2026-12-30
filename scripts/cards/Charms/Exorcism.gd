@@ -15,7 +15,7 @@ func _init() -> void:
 	mana_cost = 0
 	speed = 3
 	targets = true
-	ability_text = "Cannot be Silenced. Remove all effects from a creature. Silence ongoing effects and destroy any attached sources."
+	ability_text = "Cannot be Silenced. Remove all effects from a creature. Silence ongoing effects and destroy their sources."
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH
 
@@ -49,6 +49,8 @@ func resolve(game_manager: GameManager, target = null) -> void:
 	if game_manager == null:
 		return
 
+	# Capture the sources before clearing the effects that identify them.
+	var sources := get_ongoing_effect_sources(game_manager, target)
 	target.clear_effects_except_equipment()
 	target.add_status_effect(
 		Card.EXTERNAL_EFFECT_NEGATION_STATUS,
@@ -60,19 +62,19 @@ func resolve(game_manager: GameManager, target = null) -> void:
 		}
 	)
 
-	var destroyed_cards := _destroy_attached_sources(game_manager, target)
 	var viewer: Player = game_manager.get_feedback_viewer()
 	var target_name: String = target.get_target_log_display_name(viewer)
-	var feedback: String = "%s exorcised %s, clearing effects and silencing ongoing effects except Equipment effects." % [card_name, target_name]
-	if not destroyed_cards.is_empty():
+	game_manager.request_send_cards_to_graveyard(sources, func(_count: int) -> void:
+		var feedback: String = "%s exorcised %s, clearing effects and silencing ongoing effects." % [card_name, target_name]
 		var names: Array[String] = []
-		for destroyed_card in destroyed_cards:
-			if destroyed_card != null:
-				names.append(game_manager.get_resolved_destruction_log_name(destroyed_card, viewer, destroyed_card.card_name))
+		for source in sources:
+			if game_manager.reached_public_destroyed_destination(source):
+				names.append(game_manager.get_resolved_destruction_log_name(source, viewer, source.card_name))
 		if not names.is_empty():
 			feedback += " Destroyed: " + ", ".join(names) + "."
-	game_manager.note_player_feedback(feedback)
-	print(feedback)
+		game_manager.note_player_feedback(feedback)
+		print(feedback)
+	, false, true)
 
 func _get_cleared_effect_labels(entries: Array) -> Array[String]:
 	var labels: Array[String] = []
@@ -107,19 +109,52 @@ func _get_cleared_effect_labels(entries: Array) -> Array[String]:
 				labels.append(stat_label)
 	return labels
 
-func _destroy_attached_sources(game_manager: GameManager, target: Card) -> Array[Card]:
-	var destroyed: Array[Card] = []
+func get_ongoing_effect_sources(game_manager: GameManager, target: Card) -> Array[Card]:
+	var sources: Array[Card] = []
+	if game_manager == null or target == null:
+		return sources
+	for entry in target._get_effective_statuses() + target._get_effective_buffs():
+		var source := entry.get("source_card", null) as Card
+		if source == null or source == target or source == self or source in sources:
+			continue
+		if not _is_continuing_source_effect(source, entry):
+			continue
+		if (source.current_zone != null and source.current_zone.is_in_play_zone()) or game_manager.is_card_on_field(source):
+			sources.append(source)
+	for equipment_card in target.equipment:
+		if equipment_card != null and equipment_card not in sources:
+			sources.append(equipment_card)
+	var type_aura := game_manager.get_metamorphosis_aura(target)
+	if type_aura != null and type_aura not in sources:
+		sources.append(type_aura)
 	for card in game_manager.get_field_cards():
+		if card != target and card is EnkiLordOfEridu \
+				and card in target.get_controller_passive_cards() \
+				and card.protects_from_hex(target) and card not in sources:
+			sources.append(card)
+		if card != target and card is TheChainedGhostOfAthens \
+				and card.get_controller() != target.get_controller() \
+				and card.is_activation_lock_active() and card not in sources:
+			sources.append(card)
 		if not (card is PermanentHexCard):
 			continue
 		var attached_hex := card as PermanentHexCard
 		if not _same_card(attached_hex.attached_target, target):
 			continue
-		game_manager.request_send_to_graveyard(attached_hex, func() -> void:
-			if game_manager.reached_public_destroyed_destination(attached_hex) and attached_hex not in destroyed:
-				destroyed.append(attached_hex)
-		, false, true)
-	return destroyed
+		if attached_hex not in sources:
+			sources.append(attached_hex)
+	return sources
+
+func _is_continuing_source_effect(source: Card, entry: Dictionary) -> bool:
+	# Timed effects and Poison can outlast their creator; removing those does
+	# not destroy that creator. These effects instead depend on the source.
+	if entry.get("requires_face_up_source", false):
+		return true
+	if source is Alu or source is SleepOfTheDuat:
+		return entry.get("name", "") == "sleep"
+	return source is HeavySnow or source is Storm or source is SummonedSap \
+		or source is Thor or source is ThorActive or source is Cernunnos \
+		or source is ThirdSageEnmedugga or source is GududPriest
 
 func _same_card(candidate, target: Card, target_uid: String = "") -> bool:
 	if not (candidate is Card) or target == null:

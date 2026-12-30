@@ -1241,13 +1241,12 @@ static func target_score(bot, card: Card, target: Card, action: CardAction = nul
 			if not own:
 				return BAD
 			var score := 0
-			for effect in bot.game_manager.get_field_cards(bot.opponent):
-				if effect is PermanentHexCard and effect.attached_target == target:
+			for effect in (card as Exorcism).get_ongoing_effect_sources(bot.game_manager, target):
+				if effect.get_controller() == bot.opponent:
 					score += value(bot, effect) + 3000
-			# Ongoing negation covers enemy hexes still attached to the creature
-			# and outside buffs already on it. Queued one-shot actions (Dalkhu
-			# Break-style reveals) are not ongoing effects, so neither a save
-			# nor a destroyed source is credited here.
+				else:
+					score -= value(bot, effect) + 3000
+			# Queued one-shot actions are not ongoing effects.
 			for buff in target.active_buffs:
 				if buff.get("source_card") != target:
 					score -= int(buff.get("str", 0)) * 100 + int(buff.get("res", 0)) * 50 + int(buff.get("spd", 0)) * 200

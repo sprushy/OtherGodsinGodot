@@ -2676,6 +2676,8 @@ func load_alu_test_scenario() -> void:
 	# which should wake the Bear because Alu's Sleep ends when it leaves play.
 	_add_test_hand_card(player1, FallOfTheMighty.new())
 	_add_test_hand_card(player1, Alu.new())
+	_add_test_hand_card(player1, Exorcism.new())
+	_add_test_hand_card(player1, SleepOfTheDuat.new())
 
 	player1.spend_mana(player1.mana)
 	player1.gain_mana(12)
@@ -2705,7 +2707,9 @@ func load_alu_test_scenario() -> void:
 		"Alu Test. Choose an upkeep option, then activate Alu's Stupefy (Major Action) and choose P2's Brown Bear: "
 		+ "the Bear falls asleep, changes to Defensive, and cannot attack or intercept. "
 		+ "P2's Rabisu is immune to Sleep and can still be chosen as a target, but Stupefy whiffs, spends Alu's Major Action, and leaves Rabisu unchanged. "
-		+ "Then cast Fall of the Mighty: Alu is the highest-STR face-up creature, so it is destroyed and the sleeping Bear wakes when Alu leaves the field."
+		+ "Use Exorcism on the Bear to remove Sleep and destroy Alu, its ongoing source. "
+		+ "Summon Sleep of the Duat and end the turn to test its Sleep effect. "
+		+ "Alternatively, cast Fall of the Mighty while the Bear is asleep: Alu is destroyed and the Bear wakes when Alu leaves the field."
 	)
 	update_ui()
 

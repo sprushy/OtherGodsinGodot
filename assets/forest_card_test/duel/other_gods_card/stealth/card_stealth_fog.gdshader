@@ -8,6 +8,7 @@ uniform sampler2D cloud_texture : filter_linear, repeat_enable;
 uniform sampler2D detail_texture : filter_linear, repeat_enable;
 uniform float amount = 0.0;
 uniform float fog_alpha = 0.42;
+uniform float silver_magic = 0.0;
 uniform float motion = 0.0;
 uniform float phase = 0.0;
 uniform float exhale = 0.0;
@@ -43,5 +44,7 @@ void fragment() {
 	vec2 edge = min(UV, vec2(1.0) - UV);
 	float feather = smoothstep(0.0, 0.15, edge.x) * smoothstep(0.0, 0.13, edge.y);
 	ALBEDO = mix(vec3(0.32, 0.37, 0.43), vec3(0.73, 0.80, 0.86), cloud * 0.65 + smoke * 0.25);
+	float wisps = pow(clamp(smoke * (0.55 + detail * 0.65), 0.0, 1.0), 3.0);
+	ALBEDO = mix(ALBEDO, vec3(0.78, 0.84, 0.92) + wisps * vec3(0.20, 0.20, 0.18), silver_magic);
 	ALPHA = density * feather * fog_alpha * amount;
 }
