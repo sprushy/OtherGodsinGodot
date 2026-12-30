@@ -11,7 +11,7 @@ func _init() -> void:
 	culture = "Norse"
 	# flavor_text = "Radiance and virtue gather the faithful to his side."
 	flavor_text = ""
-	ability_text = "Blessed One ([b]Passive[/b]): [b]Upkeep[/b]: Gain 5 followers."
+	ability_text = "[b]Blessed One[/b] ([b]Passive[/b]): [b]Upkeep[/b]: Gain 5 followers."
 	art_path = "res://images/card_art/gods/BaldrAIEdit.png"
 	name_at_bottom = true
 	artist = "Ricardo Zoppello"

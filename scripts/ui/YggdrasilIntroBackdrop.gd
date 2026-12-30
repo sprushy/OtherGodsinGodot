@@ -71,6 +71,9 @@ func _ready() -> void:
 func _add_layer(draw_layer: Callable, shader_material: ShaderMaterial = null) -> void:
 	var layer := Control.new()
 	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# Size the layer to the full art so Godot's Control visibility rect stays
+	# on-screen when the backdrop is scaled/offset to cover a resized window.
+	layer.size = ART_SIZE
 	layer.material = shader_material
 	add_child(layer)
 	layer.draw.connect(draw_layer.bind(layer))

@@ -18,8 +18,8 @@ func _init() -> void:
 	culture = "Tian"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power"]
-	ability_text = "[b]Unlock[/b]: Gain %d tactic counters.\n[b]Activate[/b]: Spend %d tactic counter to shuffle either player's deck, or spend %d to prevent your opponent's next upkeep choice. They still gain their automatic turn mana." % [UNLOCK_COUNTERS, SHUFFLE_COST, PREVENT_UPKEEP_COST]
+	card_types = []
+	ability_text = "[b]Unlock[/b]: Gain %d tactic counters.\n%d tactic counter: [b]Shuffle[/b] either player's deck.\n%d tactic counters: Prevent your opponent's next [b]Upkeep[/b] choice." % [UNLOCK_COUNTERS, SHUFFLE_COST, PREVENT_UPKEEP_COST]
 	art_path = "res://images/card_art/powers/supply_disruption.png"
 
 func on_unlock(game_manager: GameManager) -> void:

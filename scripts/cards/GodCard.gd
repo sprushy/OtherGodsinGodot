@@ -16,14 +16,14 @@ func _init() -> void:
 	ability_immunity_tag = "powers"
 
 func is_effectively_active() -> bool:
-	return not is_muted
+	return not is_fully_muted()
 
 func can_use_god_power(game_manager: GameManager) -> bool:
 	if game_manager == null:
 		return false
 	if card_owner == null:
 		return false
-	if is_muted:
+	if is_fully_muted() or is_sleeping or is_face_down:
 		return false
 	if current_zone != card_owner.god_zone:
 		return false
@@ -136,7 +136,7 @@ func get_champions_call_failure_reason(game_manager: GameManager) -> String:
 	if game_manager == null:
 		return card_name + " cannot use Champion's Call right now."
 	if not can_use_god_power(game_manager):
-		if is_muted:
+		if is_fully_muted():
 			return card_name + " is muted."
 		if card_owner != game_manager.current_player:
 			return "It is not " + card_name + "'s turn to act."
@@ -329,8 +329,8 @@ func get_champions_call_open_zones(vacating: Array[Card] = []) -> Array[Zone]:
 		return zones
 	var preferred_frontline := [2, 1, 3, 0, 4]
 	for index in preferred_frontline:
-		if index >= 0 and index < card_owner.frontline_zones.size():
-			var zone := card_owner.frontline_zones[index]
+		if index >= 0 and index < card_owner.get_creature_summon_frontline_zones().size():
+			var zone := card_owner.get_creature_summon_frontline_zones()[index]
 			if zone.cards.all(func(card: Card) -> bool: return card in vacating):
 				zones.append(zone)
 	for index in preferred_frontline:
@@ -349,8 +349,8 @@ func get_champions_call_zone_from_command(command: Dictionary) -> Zone:
 		return null
 	match zone_type:
 		Zone.ZoneType.FRONTLINE:
-			if zone_index < card_owner.frontline_zones.size():
-				return card_owner.frontline_zones[zone_index]
+			if zone_index < card_owner.get_creature_summon_frontline_zones().size():
+				return card_owner.get_creature_summon_frontline_zones()[zone_index]
 		Zone.ZoneType.RESERVE:
 			if zone_index < card_owner.reserve_zones.size():
 				return card_owner.reserve_zones[zone_index]

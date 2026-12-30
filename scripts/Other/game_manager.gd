@@ -24,6 +24,8 @@ signal combat_follower_damage_dealt(losing_creature: Card, damaged_player: Playe
 signal board_effect_requested(effect_name: String, target_player: Player)
 signal card_effect_requested(effect_name: String, target_zone: Zone, source_zone: Zone, source_uid: String)
 @warning_ignore("unused_signal")
+signal poison_effect_requested(target: Card, source: Card)
+@warning_ignore("unused_signal")
 signal field_effect_requested(effect_name: String, source_card: Card)
 
 enum GamePhase { MULLIGAN, MAIN, COMBAT, END }
@@ -86,6 +88,7 @@ var turn_opponent_targeting_immunities: Dictionary = {} # player -> {expires_tur
 var died_this_turn: Array[Card] = []
 var destroyed_this_turn: Array[Card] = []
 var pending_resurrections: Array[Card] = []
+var _pending_resurrection_choices: Array[Dictionary] = []
 var combat_destroy_events_this_turn: Array[Dictionary] = []
 var last_hex_resolution_text: String = ""
 var last_player_feedback_text: String = ""
@@ -245,8 +248,8 @@ func _action_is_stale(action: CardAction) -> bool:
 			if action.event_name not in ["start_turn", "end_turn"] and _is_hidden_board_card(action.card):
 				return true
 		CardAction.Type.ATTACK:
-			var attacker_active := _can_continue_declared_attack(action.attacker)
-			var partner_active := _can_continue_declared_attack(action.united_front_partner)
+			var attacker_active := _can_continue_declared_attack(action.attacker, action.target)
+			var partner_active := _can_continue_declared_attack(action.united_front_partner, action.target)
 			return not attacker_active and not partner_active
 		CardAction.Type.SPELL, CardAction.Type.ABILITY, CardAction.Type.CHARM:
 			if action.card == null or action.card.current_zone == null:
@@ -390,7 +393,7 @@ func has_turn_destruction_ward(player: Player) -> bool:
 func is_warded_from_combat_destruction(victim: Card, killer: Card) -> bool:
 	return victim != null and victim.card_type == Card.CardType.CREATURE \
 		and has_turn_destruction_ward(victim.get_controller()) \
-		and (killer == null or not killer.can_destroy_combat_protected_creatures(victim))
+		and (_is_full_turn_immortality(victim.get_controller()) or killer == null or not killer.can_destroy_combat_protected_creatures(victim))
 
 func get_creature_ability_activation_block_source(card: Card) -> Card:
 	if card == null or card.card_type != Card.CardType.CREATURE:
@@ -407,6 +410,8 @@ func get_creature_ability_activation_block_source(card: Card) -> Card:
 	return null
 
 func get_creature_ability_activation_block_reason(card: Card) -> String:
+	if card != null and card.card_type == Card.CardType.CREATURE and card.has_status_effect(Card.NON_PASSIVE_MUTED_STATUS):
+		return card.card_name + " cannot activate while its non-passive abilities are muted."
 	var source := get_creature_ability_activation_block_source(card)
 	if source == null:
 		return ""
@@ -834,6 +839,8 @@ func can_card_respond_to_action(card: Card, top: CardAction, player: Player = nu
 		responding_card_player = card.card_owner
 	if responding_player == null or responding_card_player != responding_player:
 		return false
+	if card.is_magical_card() and card.is_activation_locked(self):
+		return false
 	if not _can_hand_card_respond_to_priority(card, top):
 		return false
 	if (card.is_power or card.is_god) and not can_player_use_powers(card.card_owner):
@@ -1048,6 +1055,7 @@ func start_turn() -> void:
 	died_this_turn.clear()
 	destroyed_this_turn.clear()
 	pending_resurrections.clear()
+	_pending_resurrection_choices.clear()
 	combat_destroy_events_this_turn.clear()
 	for player in players:
 		_notify_player_god_visual_state_changed(player)
@@ -1197,6 +1205,8 @@ func _has_gala_tura_graveward(target: Card, source: Card) -> bool:
 func is_immune_to_source(target: Card, source: Card, include_guardian: bool = true) -> bool:
 	if target == null or source == null:
 		return false
+	if target is BaldrActive and target.is_immune_to_creature_ability(source):
+		return true
 	# Guardian is a targeting restriction, so route it through the same
 	# immunity check most card target lists already use.
 	if include_guardian and is_guardian_protected(target, source):
@@ -1410,7 +1420,7 @@ func get_prepared_card_activation_mana_cost(player: Player, card: Card) -> int:
 	return get_card_play_mana_cost(player, card, true)
 
 func can_pay_prepared_card_activation_cost(card: Card, player: Player = null) -> bool:
-	if card == null:
+	if card == null or card.is_activation_locked(self):
 		return false
 	if not card.is_prepared:
 		return false
@@ -1423,7 +1433,7 @@ func can_pay_prepared_card_activation_cost(card: Card, player: Player = null) ->
 	return card.can_pay_costs_with_mana_cost(paying_player, mana_required)
 
 func activate_prepared_card(card: Card, player: Player = null) -> bool:
-	if card == null:
+	if card == null or card.is_activation_locked(self):
 		return false
 	if not card.is_prepared:
 		return false
@@ -1501,8 +1511,12 @@ func get_play_card_failure_reason(player: Player, card: Card, target_zone: Zone)
 		return "The selected card was not found."
 	if player == current_player and not has_resolved_turn_upkeep():
 		return "Resolve upkeep before taking other actions."
+	if card.card_type == Card.CardType.CREATURE and target_zone != null and target_zone.zone_type == Zone.ZoneType.FRONTLINE and creature_summons_require_reserve():
+		return "Heavy Snow requires creatures to be summoned on the reserve line."
 	if card.card_type == Card.CardType.SPELL and card.current_zone == player.hand_zone and spells_must_be_prepared():
 		return "Drought prevents spells from being cast from hand."
+	if card.is_magical_card() and card.is_activation_locked(self):
+		return card.card_name + " cannot be activated right now."
 	var card_failure_reason := ""
 	if card.has_method("get_play_failure_reason"):
 		card_failure_reason = str(card.call("get_play_failure_reason", self, player))
@@ -1802,6 +1816,8 @@ func summon_creature_by_effect(
 		return false
 	if target_zone not in player.frontline_zones and target_zone not in player.reserve_zones:
 		return false
+	if target_zone.zone_type == Zone.ZoneType.FRONTLINE and creature_summons_require_reserve():
+		return false
 	if not target_zone.cards.is_empty():
 		return false
 	var using_extra_normal_summon := false
@@ -1872,6 +1888,12 @@ func _trigger_board_summon(
 		return
 	if not is_instance_valid(card) or not is_instance_valid(player) or not is_instance_valid(target_zone):
 		return
+	# Movement callbacks run before some summon paths set the final stance.
+	# Refresh continuous Weather Sleep after that setup, before summon abilities.
+	if card.card_type == Card.CardType.CREATURE:
+		for weather in get_field_cards(null, false):
+			if weather is HeavySnow:
+				weather.refresh_creature_sleep(card)
 	if card.card_type == Card.CardType.STRUCTURE and not face_down and not stealth and not card.is_face_down:
 		if sfx_enabled:
 			StructureBuildSoundPlayerScript.play_sound()
@@ -1881,7 +1903,7 @@ func _trigger_board_summon(
 	var should_trigger_impact := not face_down \
 		and trigger_impact \
 		and _should_trigger_summon_impact(card, from_zone, summon_source) \
-		and not card.abilities_suppressed()
+		and not card.non_passive_abilities_suppressed()
 	if should_trigger_impact and card.has_method("on_impact"):
 		card.on_impact(self)
 	card_summoned.emit(player, card, from_zone, target_zone, summon_source, face_down, stealth)
@@ -1936,15 +1958,22 @@ func spells_must_be_prepared() -> bool:
 				return true
 	return false
 
+func creature_summons_require_reserve(removed: Array = []) -> bool:
+	for card in get_field_cards(null, false):
+		if card not in removed and card is HeavySnow and card.current_zone != null and card.current_zone.is_board_zone() and not card.is_face_down and not card.abilities_suppressed():
+			return true
+	return false
+
 func is_first_turn_attack_blocked_by_weather(creature: Card, projecting_summon: bool = false, removed: Array = []) -> bool:
-	if creature == null or creature.card_type != Card.CardType.CREATURE or (not projecting_summon and not creature.summoned_this_turn):
+	# Heavy Snow no longer imposes a summon-turn attack restriction. For bot
+	# forecasts only, predict the normal Sleep that eligible new creatures gain.
+	if not projecting_summon or creature == null:
 		return false
 	for card in get_field_cards():
 		if card in removed or not (card is HeavySnow) or card.is_face_down or card.abilities_suppressed():
 			continue
-		if creature.has_method("blocks_weather_effect") and creature.blocks_weather_effect(card, 0, 0, 0):
-			continue
-		return true
+		if card.affects_creature(creature):
+			return true
 	return false
 
 func get_creature_action_mana_cost(creature: Card, _action_name: String = "") -> int:
@@ -2363,17 +2392,18 @@ func creature_attack(attacker: Card, target) -> void:
 	var attacker_controller := attacker.get_controller()
 	if attacker_controller == null:
 		return
-	if is_first_turn_attack_blocked_by_weather(attacker):
+	var ignores_attack_prevention := attacker.cannot_be_prevented_from_attacking()
+	if not ignores_attack_prevention and is_first_turn_attack_blocked_by_weather(attacker):
 		note_player_feedback(attacker.card_name + " cannot attack this turn because Heavy Snow blocks creatures on the turn they enter play.")
 		return
 	if attacker.summoned_after_first_attack_this_turn:
 		note_player_feedback(attacker.card_name + " cannot attack because it was summoned after your first attack resolved this turn.")
 		return
-	if attack_restrictions.has(attacker_controller):
+	if not ignores_attack_prevention and attack_restrictions.has(attacker_controller):
 		note_player_feedback(attacker_controller.player_name + " cannot attack for " + str(attack_restrictions[attacker_controller].turns) + " more turn(s).")
 		return
 	var cannot_attack_status := attacker.get_status_effect("cannot_attack")
-	if not cannot_attack_status.is_empty():
+	if not ignores_attack_prevention and not cannot_attack_status.is_empty():
 		var source_name := str(cannot_attack_status.get("source", "an effect"))
 		note_player_feedback(attacker.card_name + " cannot attack because of " + source_name + ".")
 		return
@@ -2386,8 +2416,8 @@ func creature_attack(attacker: Card, target) -> void:
 		note_player_feedback(attacker.card_name + " cannot attack because it has already used its major action this turn.")
 		return
 	
-	if attacker.current_zone.zone_type != Zone.ZoneType.FRONTLINE:
-		note_player_feedback(attacker.card_name + " cannot attack from the reserve row; move it to the frontline first.")
+	if not attacker.can_attack_from_current_position(target):
+		note_player_feedback(attacker.card_name + " cannot attack that target from its current row.")
 		return
 
 	if not attacker.is_in_attacking_stance():
@@ -2423,7 +2453,7 @@ func creature_attack(attacker: Card, target) -> void:
 			resolve_combat(attacker, target)
 		attack_resolved = true
 	elif target is Player:
-		resolve_followers_attack(_get_active_united_front_attackers(attacker, united_front_partner), target)
+		resolve_followers_attack(_get_active_united_front_attackers(attacker, united_front_partner, target), target)
 		attack_resolved = true
 	if attack_resolved and (attacker_controller == current_player):
 		note_attack_resolved()
@@ -2437,7 +2467,7 @@ func resolve_followers_attack(attackers: Array[Card], defending_player: Player) 
 		return 0
 	var active_attackers: Array[Card] = []
 	for combatant in attackers:
-		if _can_continue_declared_attack(combatant):
+		if _can_continue_declared_attack(combatant, defending_player):
 			active_attackers.append(combatant)
 	if active_attackers.is_empty():
 		return 0
@@ -2684,7 +2714,7 @@ func resolve_combat(attacker: Card, defender: Card, continue_callback: Callable 
 		var combatants: Array[Card] = [attacker, defender]
 		var attacker_label := _follower_damage_card_label(attacker, combatants)
 		var defender_label := _follower_damage_card_label(defender, combatants)
-		if defender.creature_mode == Card.CreatureMode.AGGRESSIVE:
+		if defender.creature_mode == Card.CreatureMode.AGGRESSIVE or (defender.creature_mode == Card.CreatureMode.DEFENSIVE and _has_ferocious_defence(defender.get_controller())):
 			# Strength vs Strength — real stats determine who wins; disdain halves for damage only
 			var defender_str_real: int = maxi(0, defender.get_combat_strength() + _loving_presence_stat_delta(defender, [attacker]))
 			var defender_str_for_damage: int = _get_giants_disdain_damage_stat(defender, [attacker], defender_str_real)
@@ -2789,7 +2819,7 @@ func resolve_united_front_combat(
 	defender: Card,
 	continue_callback: Callable = Callable()
 ) -> void:
-	var active_attackers: Array[Card] = _get_active_united_front_attackers(attacker, partner)
+	var active_attackers: Array[Card] = _get_active_united_front_attackers(attacker, partner, defender)
 	if active_attackers.is_empty() or defender == null:
 		if continue_callback.is_valid():
 			continue_callback.call()
@@ -2869,7 +2899,7 @@ func resolve_united_front_combat(
 			_format_strength_for_damage(primary_str_for_damage, primary_strength, primary_label),
 			_format_strength_for_damage(support_str_for_damage, support_strength, support_label),
 		]
-		if defender.creature_mode == Card.CreatureMode.AGGRESSIVE:
+		if defender.creature_mode == Card.CreatureMode.AGGRESSIVE or (defender.creature_mode == Card.CreatureMode.DEFENSIVE and _has_ferocious_defence(defender.get_controller())):
 			var defender_str_real: int = maxi(0, defender.get_combat_strength() + _loving_presence_stat_delta(defender, active_attackers))
 			var defender_str_for_damage: int = _get_giants_disdain_damage_stat(defender, active_attackers, defender_str_real)
 			print("	Combined STR vs STR: %d vs %d" % [combined_strength, defender_str_real])
@@ -3052,7 +3082,7 @@ func resolve_combat_with_continuation(
 			var combatants: Array[Card] = [attacker, defender]
 			var attacker_label := _follower_damage_card_label(attacker, combatants)
 			var defender_label := _follower_damage_card_label(defender, combatants)
-			if defender.creature_mode == Card.CreatureMode.AGGRESSIVE:
+			if defender.creature_mode == Card.CreatureMode.AGGRESSIVE or (defender.creature_mode == Card.CreatureMode.DEFENSIVE and _has_ferocious_defence(defender.get_controller())):
 				var defender_str_real: int = maxi(0, defender.get_combat_strength() + _loving_presence_stat_delta(defender, [attacker]))
 				var defender_str_for_damage: int = _get_giants_disdain_damage_stat(defender, [attacker], defender_str_real)
 				var attacker_str_for_damage: int = _get_giants_disdain_damage_stat(attacker, [defender], attacker_str)
@@ -3320,6 +3350,10 @@ func _combat_kill_routed_deferred(
 	killer_controller_override: Player = null,
 	victim_controller_override: Player = null
 ) -> bool:
+	if victim != null and _has_destruction_guard(victim, killer):
+		if continue_callback.is_valid():
+			continue_callback.call()
+		return true
 	if _prevent_warded_combat_destruction(killer, victim) or _try_replace_combat_destruction(killer, victim, do_void, conversion):
 		if continue_callback.is_valid():
 			continue_callback.call()
@@ -3353,6 +3387,7 @@ func _combat_kill_routed_deferred(
 				"victim_owner": victim_controller,
 				"killer": killer,
 				"victim": victim,
+				"was_slain": victim.current_zone == victim.card_owner.graveyard_zone if victim.card_owner != null else false,
 			})
 			_notify_player_god_visual_state_changed(killer_controller)
 		if killer != null and killer_controller != null and victim_controller != killer_controller and victim_counts_as_creature_kill and victim_reached_destroyed_destination:
@@ -3371,8 +3406,6 @@ func _combat_kill_routed_deferred(
 			victim.last_board_zone_type  = victim.current_zone.zone_type
 			victim.last_board_zone_index = victim.current_zone.zone_index
 		victim.process_board_leave_hooks(self)
-		if victim.has_method("on_death") and not victim.post_field_abilities_suppressed():
-			victim.on_death(self)
 		died_this_turn.append(victim)
 		destroyed_this_turn.append(victim)
 		for equip in victim.equipment.duplicate():
@@ -3408,6 +3441,8 @@ func _combat_kill_sequence_deferred(kills: Array[Dictionary], continue_callback:
 	)
 
 func _notify_after_combat(attacker: Card, defender: Card) -> void:
+	if attacker != null and attacker.has_method("on_attack_resolved"):
+		attacker.on_attack_resolved(self, defender)
 	if attacker != null and attacker.has_method("on_after_combat"):
 		attacker.on_after_combat(self, defender)
 	if defender != null and defender.has_method("on_after_combat"):
@@ -3458,6 +3493,8 @@ func _notify_creature_enters_combat(attacker: Card, defender: Card) -> void:
 
 func _notify_after_united_front_combat(attacker: Card, partner: Card, defender: Card) -> void:
 	_notify_after_combat(attacker, defender)
+	if partner != null and partner != attacker and partner.has_method("on_attack_resolved"):
+		partner.on_attack_resolved(self, defender)
 	if partner != null and partner != attacker and partner.has_method("on_after_combat"):
 		partner.on_after_combat(self, defender)
 	_notify_friendly_creature_after_combat(partner, defender)
@@ -3495,6 +3532,10 @@ func _expire_after_combat_effects(card: Card) -> void:
 	if card == null:
 		return
 	card.remove_effects_expiring_after_combat()
+	for player in players:
+		for grave_card in player.graveyard_zone.cards.duplicate():
+			if grave_card is FifaTheMagicalArrow:
+				grave_card.on_archer_combat_resolved(self, card)
 
 func _destroy_tokens_after_combat(combatants: Array[Card]) -> void:
 	for card in combatants:
@@ -3531,13 +3572,13 @@ func _clear_combat_engagement_state(defender: Card) -> void:
 	defender.remove_meta("combat_was_sleeping_when_engaged")
 	defender.remove_meta("combat_declared_attackers")
 
-func _get_active_united_front_attackers(attacker: Card, partner: Card) -> Array[Card]:
+func _get_active_united_front_attackers(attacker: Card, partner: Card, target: Variant = null) -> Array[Card]:
 	var active_attackers: Array[Card] = []
 	var controller := attacker.get_controller() if attacker != null else null
 	for candidate in [attacker, partner]:
 		if candidate == null:
 			continue
-		if not _can_continue_declared_attack(candidate):
+		if not _can_continue_declared_attack(candidate, target):
 			continue
 		if controller != null and candidate.get_controller() != controller:
 			continue
@@ -3546,11 +3587,10 @@ func _get_active_united_front_attackers(attacker: Card, partner: Card) -> Array[
 		active_attackers.append(candidate)
 	return active_attackers
 
-func _can_continue_declared_attack(attacker: Card) -> bool:
+func _can_continue_declared_attack(attacker: Card, target: Variant = null) -> bool:
 	return attacker != null \
 		and attacker.card_type == Card.CardType.CREATURE \
-		and attacker.current_zone != null \
-		and attacker.current_zone.zone_type == Zone.ZoneType.FRONTLINE \
+		and attacker.can_attack_from_current_position(target) \
 		and attacker.is_in_attacking_stance()
 func add_to_stack(action: CardAction) -> void:
 	action_stack.append(action)
@@ -3728,6 +3768,12 @@ func end_turn() -> void:
 	for card in _get_all_turn_event_cards():
 		card.remove_expired_buffs(turn_number)
 		card.remove_expired_statuses(turn_number)
+	# Radiate can trigger Sulak's turn-limited strength bonus outside the field.
+	for player in players:
+		for zone in [player.hand_zone, player.deck_zone]:
+			for card in zone.cards:
+				if card is SulakTheUnclean:
+					card.remove_expired_buffs(turn_number)
 	_clear_expired_turn_destruction_wards(turn_number)
 	_clear_expired_turn_follower_loss_preventions(turn_number)
 	_clear_expired_turn_opponent_targeting_immunities(turn_number)
@@ -3784,6 +3830,9 @@ func _notify_controller_turn_start(player: Player) -> void:
 	for card in _get_player_turn_event_cards(player):
 		if card.has_method("on_turn_start"):
 			card.on_turn_start(self)
+	for card in _get_all_turn_event_cards():
+		if card.has_method("on_any_turn_start"):
+			card.on_any_turn_start(self, player)
 
 func _get_sorted_upkeep_cards_for_player(player: Player, method_name: String) -> Array[Card]:
 	var cards: Array[Card] = []
@@ -4002,6 +4051,7 @@ func _combat_kill_routed(
 				"victim_owner": victim_controller,
 				"killer": killer,
 				"victim": victim,
+				"was_slain": victim.current_zone == victim.card_owner.graveyard_zone if victim.card_owner != null else false,
 			})
 			_notify_player_god_visual_state_changed(killer_controller)
 		if killer != null and killer_controller != null and victim_controller != killer_controller and victim_counts_as_creature_kill and victim_reached_destroyed_destination:
@@ -4018,8 +4068,6 @@ func _combat_kill_routed(
 			victim.last_board_zone_type  = victim.current_zone.zone_type
 			victim.last_board_zone_index = victim.current_zone.zone_index
 		victim.process_board_leave_hooks(self)
-		if victim.has_method("on_death") and not victim.post_field_abilities_suppressed():
-			victim.on_death(self)
 		died_this_turn.append(victim)
 		for equip in victim.equipment.duplicate():
 			_send_to_abyss_with_hook(equip)
@@ -4037,6 +4085,16 @@ func player_destroyed_creature_by_combat_this_turn(player: Player) -> bool:
 			and victim != null \
 			and victim.card_type == Card.CardType.CREATURE \
 			and not victim.is_petrified():
+			return true
+	return false
+
+func player_slayed_this_turn(player: Player) -> bool:
+	for event in combat_destroy_events_this_turn:
+		var victim := event.get("victim", null) as Card
+		if event.get("killer_owner", null) == player \
+				and event.get("victim_owner", null) != player \
+				and bool(event.get("was_slain", false)) \
+				and victim != null and victim.is_creature_card():
 			return true
 	return false
 
@@ -4069,13 +4127,7 @@ func card_destroyed_attack_target_since(card: Card, from_event_index: int = 0) -
 func _is_protected_from_enslavement(creature: Card) -> bool:
 	if creature == null:
 		return false
-	if creature.negates_external_effects():
-		return true
-	for player in players:
-		for god in player.god_zone.cards:
-			if god != null and god.has_method("prevents_enslave") and god.prevents_enslave(creature):
-				return true
-	return false
+	return creature.negates_external_effects()
 
 func get_enslave_failure_reason(creature: Card, new_controller: Player, check_space: bool = true) -> String:
 	if creature == null or new_controller == null:
@@ -4247,6 +4299,9 @@ func ascend_creature(creature: Card, player: Player, mode: String = "replace") -
 			creature.card_types.append("Active God")
 		creature.level = 7
 		creature.is_god = false
+		match base_key:
+			"JormungandrTheWorldSerpent":
+				creature.ability_text = "[b]World of Eitr[/b] ([b]Passive[/b]): [b]Poison[/b] all creatures entering the field."
 		note_player_feedback("%s ascends as an Active God." % creature.card_name)
 		return
 	var god_name := creature.card_name
@@ -4261,6 +4316,12 @@ func ascend_creature(creature: Card, player: Player, mode: String = "replace") -
 		"PaiLongAutumnKing":
 			god_name = "Pai Long"
 			god_ability = "Discard a weather spell to add any card from your deck to your hand."
+		"Nidhoggr":
+			god_name = "Níðhöggr"
+			god_ability = "Ascension: [b]Mill[/b] 20 cards from both players' decks.\n[b]Corpse Dredge[/b] (once per turn): [b]Void[/b] a creature from either player's grave and summon a [b]Corpse[/b] token."
+		"JormungandrTheWorldSerpent":
+			god_name = "Jörmungandr"
+			god_ability = "[b]World of Eitr[/b] ([b]Passive[/b]): [b]Poison[/b] all creatures entering the field."
 	for old_god in player.god_zone.cards.duplicate():
 		player.move_card(old_god, player.graveyard_zone)
 	if creature.current_zone != null and creature.current_zone.is_board_zone():
@@ -4275,6 +4336,8 @@ func ascend_creature(creature: Card, player: Player, mode: String = "replace") -
 	creature.is_stealth = false
 	creature.is_sleeping = false
 	creature.wake_up()
+	if creature.has_method("on_ascended"):
+		creature.on_ascended(self)
 	note_player_feedback("%s ascends to replace your God." % god_name)
 
 func _find_creature_control_destination(player: Player, zone_type: int, zone_index: int, open_zones: Variant = null) -> Zone:
@@ -4301,7 +4364,7 @@ func _try_replace_combat_destruction(killer: Card, victim: Card, do_void: bool, 
 	if not conversion.is_valid():
 		return false
 	if not do_void:
-		if _has_destruction_guard(victim):
+		if _has_destruction_guard(victim, killer):
 			return false
 		if victim is BaseCard and not victim.abilities_suppressed_by_effects() \
 				and not killer.can_destroy_combat_protected_creatures(victim):
@@ -4503,8 +4566,9 @@ func get_resolved_destruction_log_name(
 		return card.get_display_name()
 	return unresolved_fallback if not unresolved_fallback.is_empty() else card.get_target_log_display_name(viewer)
 
-func _has_destruction_guard(card: Card) -> bool:
-	return card.has_status_effect("berserker_rage_guard") \
+func _has_destruction_guard(card: Card, source: Card = null) -> bool:
+	return (card is BaldrActive and card.has_immortality_against(source)) \
+		or card.has_status_effect("berserker_rage_guard") \
 		or card.has_status_effect("berserker_mead_guard") \
 		or card.has_status_effect("en_hedu_anna_exaltation_guard")
 
@@ -4520,11 +4584,11 @@ func _send_to_graveyard_with_hook_resolved(
 	var ward_source := class_rend_source if class_rend_source != null else get_effect_source_card()
 	if destruction and not combat_death and _is_turn_destruction_ward_protected(card, ward_source):
 		match_statistics.cancel_destruction(card)
-		print(card.card_name + " resists destruction from " + ward_source.card_name + " this turn.")
+		print(card.card_name + " resists destruction this turn.")
 		if continue_callback.is_valid():
 			continue_callback.call()
 		return false
-	if destruction and _has_destruction_guard(card):
+	if destruction and _has_destruction_guard(card, ward_source):
 		match_statistics.cancel_destruction(card)
 		print(card.card_name + " resists destruction this turn.")
 		if continue_callback.is_valid():
@@ -4560,14 +4624,21 @@ func _send_to_graveyard_with_hook_resolved(
 	if destruction and allow_self_graveyard_hooks and card.has_method("on_destroyed"):
 		card.on_destroyed(self)
 	card.process_board_leave_hooks(self)
-	if combat_death and card.has_method("on_death") and not card.post_field_abilities_suppressed():
-		card.on_death(self)
+	# Slain requires combat destruction and actual arrival in the Graveyard.
+	# Snapshot suppression before moving, since leaving play clears statuses.
+	var trigger_slain := combat_death and card.has_method("on_death") and not card.post_field_abilities_suppressed()
+	if card is AgainWalker and card.is_again_suppressed():
+		trigger_slain = false
 
 	died_this_turn.append(card)
 	if destruction or combat_death:
 		destroyed_this_turn.append(card)
 	if replacement_zone != null:
 		card.card_owner.move_card(card, replacement_zone)
+		if trigger_slain and card.current_zone == card.card_owner.graveyard_zone:
+			if card is AgainWalker and _request_again_resurrection_choice(card, continue_callback):
+				return false
+			card.on_death(self)
 		if replacement_zone == card.card_owner.hand_zone:
 			print("%s returns to %s's hand instead." % [card.card_name, card.card_owner.player_name])
 		if continue_callback.is_valid():
@@ -4592,10 +4663,49 @@ func _send_to_graveyard_with_hook_resolved(
 		card.card_owner.move_card(card, card.card_owner.abyss_zone)
 	else:
 		card.card_owner.move_card(card, card.card_owner.graveyard_zone)
+	if trigger_slain and card.current_zone == card.card_owner.graveyard_zone:
+		if card is AgainWalker and _request_again_resurrection_choice(card, continue_callback):
+			note_creature_death(card, was_aerial)
+			return false
+		card.on_death(self)
 	if combat_death:
 		note_creature_death(card, was_aerial)
 	if continue_callback.is_valid():
 		continue_callback.call()
+	return true
+
+func has_pending_resurrection_choice() -> bool:
+	return not _pending_resurrection_choices.is_empty()
+
+func _request_again_resurrection_choice(card: AgainWalker, continue_callback: Callable) -> bool:
+	if is_game_over or card.card_owner == null or card.current_zone != card.card_owner.graveyard_zone:
+		return false
+	var cost := card.get_resurrection_mana_cost(self)
+	if card.card_owner.mana < cost:
+		return false
+	_pending_resurrection_choices.append({
+		"card": card,
+		"cost": cost,
+		"continue": continue_callback,
+		"effect_source": get_effect_source_card(),
+	})
+	decision_requested.emit(card.card_owner, "resurrection", {"card_uid": card.uid, "mana_cost": cost})
+	return true
+
+func resolve_pending_resurrection_choice(card: Card, confirm: bool) -> bool:
+	if not has_pending_resurrection_choice() or _pending_resurrection_choices[0].get("card") != card:
+		return false
+	var choice: Dictionary = _pending_resurrection_choices.pop_front()
+	var cost := int(choice.get("cost", AgainWalker.RESURRECTION_COST))
+	if confirm and card.card_owner != null and card.current_zone == card.card_owner.graveyard_zone:
+		if card.card_owner.spend_mana(cost):
+			pending_resurrections.append(card)
+			note_player_feedback("%s will resurrect at End of Turn." % card.card_name)
+		else:
+			note_player_feedback("%s cannot pay to resurrect." % card.card_name)
+	var continue_callback: Callable = choice.get("continue", Callable())
+	if continue_callback.is_valid():
+		run_with_effect_source(choice.get("effect_source") as Card, continue_callback)
 	return true
 
 func has_pending_return_to_hand_choice() -> bool:
@@ -4682,12 +4792,20 @@ func _clear_pending_return_to_hand_choice() -> void:
 	_pending_return_to_hand_continue = Callable()
 	_pending_return_to_hand_steal_actor = null
 
+func _is_full_turn_immortality(player: Player) -> bool:
+	if not has_turn_destruction_ward(player):
+		return false
+	var ward: Dictionary = turn_destruction_wards[player]
+	return ward.get("source_card") is NamburbiApotropaeon
+
 func _is_turn_destruction_ward_protected(card: Card, source_card: Card) -> bool:
 	if card == null or card.card_type != Card.CardType.CREATURE:
 		return false
 	var protected_player := card.get_controller()
 	if protected_player == null or not has_turn_destruction_ward(protected_player):
 		return false
+	if _is_full_turn_immortality(protected_player):
+		return true
 	if source_card == null:
 		return false
 	var source_controller := source_card.get_controller()
@@ -4793,6 +4911,8 @@ func send_to_deck_bottom_with_hook(card: Card) -> void:
 func _on_player_card_moved(card: Card, from_zone: Zone, to_zone: Zone) -> void:
 	if card == null:
 		return
+	if from_zone != null and from_zone.zone_type == Zone.ZoneType.GRAVEYARD and to_zone != from_zone:
+		pending_resurrections.erase(card)
 	if not is_game_over:
 		match_statistics.record_card_move(card, to_zone)
 	card.remove_status_effects_with_flag("clear_on_card_move")
@@ -4984,8 +5104,6 @@ func _resolve_destroy_at_turn_end_statuses() -> void:
 
 func notify_card_revealed_by_effect(revealed_card: Card, source_card: Card) -> void:
 	if revealed_card == null or source_card == null:
-		return
-	if not _is_reveal_effect_source(source_card):
 		return
 	for player in players:
 		for zone in [player.god_zone] + player.power_zones + player.frontline_zones + player.reserve_zones:
@@ -5274,41 +5392,38 @@ func _get_active_powers() -> Array[PowerCard]:
 				active_powers.append(power)
 	return active_powers
 
-func _is_face_up_awake_god_for_player(card: Card, player: Player) -> bool:
+func is_face_up_god_for_player(card: Card, player: Player) -> bool:
 	return card != null \
 		and player != null \
 		and card.get_controller() == player \
 		and (card.is_god or card.has_type("Active God")) \
 		and not card.is_face_down \
-		and not card.is_stealth \
-		and not card.is_sleeping
+		and not card.is_stealth
 
 func player_has_normal_god(player: Player) -> bool:
 	if player == null or player.god_zone == null:
 		return false
 	for card in player.god_zone.cards:
-		if _is_face_up_awake_god_for_player(card, player):
+		if is_face_up_god_for_player(card, player):
 			return true
 	return false
 
-func player_has_face_up_awake_active_god(player: Player) -> bool:
+func player_has_face_up_active_god(player: Player) -> bool:
 	if player == null:
 		return false
-	for zone in player.frontline_zones + player.reserve_zones:
-		for card in zone.cards:
-			if _is_face_up_awake_god_for_player(card, player):
-				return true
+	for card in get_field_cards(player):
+		if is_face_up_god_for_player(card, player):
+			return true
 	return false
 
 func can_player_use_powers(player: Player) -> bool:
-	if player == null:
-		return false
-	return not is_player_under_god_death(player)
+	# God Death affects upkeep only; individual Powers still enforce their own restrictions.
+	return player != null
 
 func is_player_under_god_death(player: Player) -> bool:
 	if player == null or not player.has_had_god_in_play:
 		return false
-	return not (player_has_normal_god(player) or player_has_face_up_awake_active_god(player))
+	return not (player_has_normal_god(player) or player_has_face_up_active_god(player))
 
 func has_active_laws_of_civilization() -> bool:
 	for power in _get_active_powers():

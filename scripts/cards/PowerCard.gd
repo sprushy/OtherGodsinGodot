@@ -20,7 +20,7 @@ var is_publicly_revealed: bool = false:
 		return _is_publicly_revealed
 var _pending_activation_discards: Array[Card] = []
 var has_activated_ability: bool = false
-# Compiled once: unlock-cost text rewriting runs for every rendered power.
+# Compiled once: printed unlock-cost stripping runs for every rendered power.
 static var _unlock_cost_regex: RegEx
 
 func _init() -> void:
@@ -35,7 +35,7 @@ func _init() -> void:
 func can_unlock(game_manager: GameManager) -> bool:
 	if not is_face_down:
 		return false
-	if is_muted:
+	if is_fully_muted():
 		return false
 	if game_manager != null and card_owner != null and game_manager.has_method("can_player_use_powers") and not game_manager.can_player_use_powers(card_owner):
 		return false
@@ -72,7 +72,7 @@ func can_activate(game_manager: GameManager) -> bool:
 		return false
 	if is_face_down:
 		return false
-	if is_muted:
+	if is_fully_muted():
 		return false
 	if game_manager != null and card_owner != null and game_manager.has_method("can_player_use_powers") and not game_manager.can_player_use_powers(card_owner):
 		return false
@@ -98,11 +98,10 @@ func get_unlock_display_cost_shorthand(
 ) -> String:
 	return get_cost_shorthand(get_unlock_display_mana_cost(game_manager), force_show_mana)
 
-func should_include_unlock_cost_summary_line(game_manager: GameManager = null) -> bool:
-	var unlock_cost := get_unlock_display_mana_cost(game_manager)
-	if unlock_cost <= 0:
-		return true
-	return not _mentions_inline_unlock_mana_cost(get_display_ability_text(game_manager).to_lower(), unlock_cost)
+func should_include_unlock_cost_summary_line(_game_manager: GameManager = null) -> bool:
+	# The displayed ability text strips the printed unlock cost because power
+	# faces already show it in the cost corner. Cost-list surfaces always list it.
+	return true
 
 func get_unlock_display_cost_lines(game_manager: GameManager = null) -> Array[String]:
 	var lines: Array[String] = []
@@ -245,40 +244,37 @@ func _replace_display_ability_cost_text(
 	updated_text = updated_text.replace("pay %d mana" % base_cost, "pay " + replacement_amount)
 	updated_text = updated_text.replace("(%d mana" % base_cost, "(" + replacement_amount)
 	updated_text = updated_text.replace(", %d mana" % base_cost, ", " + replacement_amount)
+	updated_text = updated_text.replace("%d mana:" % base_cost, replacement_amount + ":")
 	return updated_text
 
-func _replace_display_unlock_cost_text(text: String, replacement_amount: String) -> String:
+func _strip_display_unlock_cost_text(text: String) -> String:
 	if _unlock_cost_regex == null:
 		var regex := RegEx.new()
-		if regex.compile("(\\[b\\]Unlock\\[/b\\]\\s*\\()\\d+(\\))") != OK:
+		if regex.compile("(?i)\\[b\\]Unlock\\[/b\\](?:\\s*\\([^)]*\\)|\\s*\\d+(?:\\s+mana\\b)?)?[ \\t]*(?::[ \\t]*|\\r?\\n)?") != OK:
 			return text
 		_unlock_cost_regex = regex
 	var updated_text := text
 	var matches := _unlock_cost_regex.search_all(text)
 	for match_index in range(matches.size() - 1, -1, -1):
 		var match_result: RegExMatch = matches[match_index]
-		var replacement := match_result.get_string(1) + replacement_amount + match_result.get_string(2)
 		updated_text = (
 			updated_text.substr(0, match_result.get_start())
-			+ replacement
 			+ updated_text.substr(match_result.get_end())
 		)
 	return updated_text
 
 func get_display_ability_text(game_manager: GameManager = null) -> String:
 	var cost_data: Dictionary = _get_display_ability_cost_data(game_manager)
-	var display_text := ability_text
+	var display_text := _strip_display_unlock_cost_text(ability_text)
 	if not cost_data.is_empty():
 		var base_cost: int = int(cost_data.get("base_cost", 0))
 		var current_cost: int = int(cost_data.get("current_cost", base_cost))
 		display_text = _replace_display_ability_cost_text(display_text, base_cost, "%d mana" % current_cost)
-	if game_manager != null:
-		display_text = _replace_display_unlock_cost_text(display_text, str(get_unlock_display_mana_cost(game_manager)))
 	return display_text
 
 func get_display_ability_bbcode_text(game_manager: GameManager = null) -> String:
 	var cost_data: Dictionary = _get_display_ability_cost_data(game_manager)
-	var display_text := ability_text
+	var display_text := _strip_display_unlock_cost_text(ability_text)
 	if not cost_data.is_empty():
 		var base_cost: int = int(cost_data.get("base_cost", 0))
 		var current_cost: int = int(cost_data.get("current_cost", base_cost))
@@ -288,37 +284,23 @@ func get_display_ability_bbcode_text(game_manager: GameManager = null) -> String
 		elif current_cost > base_cost:
 			replacement_amount = "[color=#ff6666]%s[/color]" % replacement_amount
 		display_text = _replace_display_ability_cost_text(display_text, base_cost, replacement_amount)
-	if game_manager != null:
-		var unlock_cost := get_unlock_display_mana_cost(game_manager)
-		var unlock_replacement := str(unlock_cost)
-		if unlock_cost < mana_cost:
-			unlock_replacement = "[color=#66ff66]%s[/color]" % unlock_replacement
-		elif unlock_cost > mana_cost:
-			unlock_replacement = "[color=#ff6666]%s[/color]" % unlock_replacement
-		display_text = _replace_display_unlock_cost_text(display_text, unlock_replacement)
 	return display_text
-
-func _mentions_inline_unlock_mana_cost(display_text: String, mana_amount: int) -> bool:
-	if display_text == "" or mana_amount <= 0:
-		return false
-	return display_text.contains("[b]unlock[/b] (%d" % mana_amount)
 
 func _mentions_inline_activation_mana_cost(display_text: String, mana_amount: int) -> bool:
 	if display_text == "" or mana_amount <= 0:
 		return false
 	return display_text.contains("pay %d mana" % mana_amount) \
 		or display_text.contains("(%d mana" % mana_amount) \
-		or display_text.contains(", %d mana" % mana_amount)
+		or display_text.contains(", %d mana" % mana_amount) \
+		or display_text.contains("%d mana:" % mana_amount)
 
 func get_unlock_failure_reason(game_manager: GameManager) -> String:
 	if game_manager == null:
 		return card_name + " cannot unlock right now."
 	if not is_face_down:
 		return card_name + " is already unlocked."
-	if is_muted:
+	if is_fully_muted():
 		return card_name + " is muted."
-	if card_owner != null and game_manager.has_method("can_player_use_powers") and not game_manager.can_player_use_powers(card_owner):
-		return "[b]God Death[/b] prevents powers from being used."
 	if is_activation_locked(game_manager):
 		return card_name + " cannot be unlocked this turn."
 	if card_owner != game_manager.current_player:
@@ -337,10 +319,8 @@ func get_activation_failure_reason(game_manager: GameManager) -> String:
 		return card_name + " cannot activate right now."
 	if is_face_down:
 		return card_name + " must be unlocked first."
-	if is_muted:
+	if is_fully_muted():
 		return card_name + " is muted."
-	if card_owner != null and game_manager.has_method("can_player_use_powers") and not game_manager.can_player_use_powers(card_owner):
-		return "[b]God Death[/b] prevents powers from being used."
 	if is_activation_locked(game_manager):
 		return card_name + " cannot be activated this turn."
 	if card_owner != game_manager.current_player:
@@ -357,7 +337,7 @@ func relock() -> void:
 	_mute_applied_owner_turn_number = -1
 
 func is_effectively_active() -> bool:
-	return not is_face_down and not is_muted
+	return not is_face_down and not is_fully_muted()
 
 func reveal_while_face_down() -> void:
 	is_publicly_revealed = true

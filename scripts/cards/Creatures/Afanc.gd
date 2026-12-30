@@ -15,7 +15,7 @@ func _init() -> void:
 	resilience = 40
 	strength = 20
 	flavor_text = ""
-	ability_text = "Toxic Emergence ([b]Reveal[/b]): Give all opposing creatures [b]Poison[/b]."
+	ability_text = "[b]Reveal[/b]: [b]Poison[/b] all opposing creatures."
 	culture = "Triskelion"
 	artist = "User provided art"
 	art_path = ART_PATH
@@ -25,6 +25,14 @@ func on_reveal(game_manager: GameManager) -> void:
 		return
 	if current_zone == null or not current_zone.is_board_zone():
 		return
+	_queue_toxic_emergence(game_manager, false)
+
+func on_radiate_reveal(game_manager: GameManager) -> void:
+	if game_manager == null or abilities_suppressed():
+		return
+	_queue_toxic_emergence(game_manager, true)
+
+func _queue_toxic_emergence(game_manager: GameManager, radiate: bool) -> void:
 	var controller := get_controller()
 	if controller == null:
 		return
@@ -32,7 +40,7 @@ func on_reveal(game_manager: GameManager) -> void:
 		"source_uid": uid,
 		"queue_with_priority": true,
 		"event_name": "afanc_reveal",
-		"resolve_method": "resolve_toxic_emergence",
+		"resolve_method": "resolve_radiate_toxic_emergence" if radiate else "resolve_toxic_emergence",
 	})
 
 func resolve_toxic_emergence(game_manager: GameManager) -> String:
@@ -40,7 +48,16 @@ func resolve_toxic_emergence(game_manager: GameManager) -> String:
 		return ""
 	if current_zone == null or not current_zone.is_board_zone():
 		return ""
+	return _resolve_toxic_emergence_effect(game_manager)
 
+func resolve_radiate_toxic_emergence(game_manager: GameManager) -> String:
+	if game_manager == null or abilities_suppressed() or current_zone == null:
+		return ""
+	if not (current_zone.is_board_zone() or is_revealed_in_hand() or (current_zone.zone_type == Zone.ZoneType.DECK and current_zone.is_deck_card_publicly_known(self))):
+		return ""
+	return _resolve_toxic_emergence_effect(game_manager)
+
+func _resolve_toxic_emergence_effect(game_manager: GameManager) -> String:
 	var controller := get_controller()
 	if controller == null:
 		return ""

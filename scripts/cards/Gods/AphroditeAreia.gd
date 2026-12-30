@@ -15,7 +15,7 @@ func _init() -> void:
 	targets = true
 	# flavor_text = "Love and slaughter walk hand in hand."
 	flavor_text = ""
-	ability_text = "Violent Delights (%d mana): If you destroyed an opponent's creature in combat this turn, [b]Enslave[/b] a face-up creature." % ACTIVATION_COST
+	ability_text = "[b]Violent Delights[/b] %d mana: If you [b]Slay[/b]ed this turn, [b]Enslave[/b] a face-up creature." % ACTIVATION_COST
 	art_path = ART_PATH
 	artist = "Ricarrdo Zoppello"
 	name_at_bottom = true
@@ -97,8 +97,8 @@ func get_valid_enslave_targets(game_manager: GameManager) -> Array[Card]:
 	return valid_targets
 
 func _has_destroyed_enemy_by_combat_this_turn(game_manager: GameManager) -> bool:
-	if game_manager.has_method("player_destroyed_creature_by_combat_this_turn"):
-		return game_manager.player_destroyed_creature_by_combat_this_turn(card_owner)
+	if game_manager != null:
+		return game_manager.player_slayed_this_turn(card_owner)
 	return false
 
 func on_turn_end(game_manager: GameManager) -> void:

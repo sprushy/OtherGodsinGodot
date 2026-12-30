@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 32
 	strength = 27
-	ability_text = "Master Plan ([b]Impact[/b]): [b]Acquire[/b] a structure."
+	ability_text = "[b]Master Plan[/b] ([b]Impact[/b]): [b]Acquire[/b] a Structure from your deck."
 	flavor_text = ""
 	culture = "Norse"
 	artist = "Tim Nguyen"

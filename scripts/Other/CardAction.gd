@@ -30,6 +30,17 @@ var event_name: String = ""
 var event_speed: int = 0
 var event_data: Dictionary = {}
 
+func is_attack_response_window() -> bool:
+	return (type == Type.ATTACK and attacker != null) \
+		or (type == Type.EVENT and event_name == "gugalanna_celestial_charge" and card != null)
+
+func get_attack_response_source() -> Card:
+	if type == Type.ATTACK:
+		return attacker
+	if type == Type.EVENT and event_name == "gugalanna_celestial_charge":
+		return card
+	return null
+
 func get_timing_speed() -> int:
 	match type:
 		Type.ATTACK:

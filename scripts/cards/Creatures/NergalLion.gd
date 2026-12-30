@@ -16,7 +16,7 @@ func _init() -> void:
 	artist = "Ricardo Zoppello"
 	art_path = ART_PATH
 	targets = true
-	ability_text = "[b]Immolate[/b] ([b]Impact[/b]): Prepare a [b]Destruction[/b] card from your Graveyard that can destroy a physical card. Its mana cost is 0."
+	ability_text = "[b]Immolate[/b] ([b]Impact[/b]): [b]Prepare[/b] a [b]Destruction[/b] card from your Grave that can destroy a [b]Physical[/b] card. Its mana cost is 0."
 
 func on_impact(game_manager: GameManager) -> void:
 	var valid_targets := get_valid_immolate_targets(game_manager)

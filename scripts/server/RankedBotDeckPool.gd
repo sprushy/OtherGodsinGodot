@@ -255,6 +255,10 @@ func start_ranked_season(roster: Dictionary) -> void:
 			var canonical: Array = NAME_POOLS.get(god, [])
 			if not bool(list.get("is_community_bot", false)) and list["deck_name"].trim_prefix(god + ": ") not in canonical:
 				_ensure_season_name(pool, list)
+		for held: Dictionary in pool["quarantined_lists"]:
+			if bool(held.get("season_qualified", false)) and not bool(held.get("is_community_bot", false)) \
+					and _is_generic_bot_name(str(held.get("deck_name", ""))):
+				_ensure_season_name(pool, held)
 	_season_start = _by_god.duplicate(true)
 	_replayed_match_count = 0
 	_last_replayed_id = ""
@@ -896,7 +900,7 @@ func get_league_status() -> Dictionary:
 		for list: Dictionary in pool.get("quarantined_lists", []):
 			if _is_league_bot_list_id(str(list.get("list_id", ""))):
 				league_bots.append(_league_bot_summary(list))
-		league_bots.sort_custom(func(first, second): return _is_stronger_record(second, first))
+		league_bots.sort_custom(func(left, right): return _is_stronger_record(right, left))
 		var god_matches := 0
 		for bot in league_bots:
 			god_matches += int(bot["matches"])
@@ -1307,6 +1311,7 @@ func load_state(path: String) -> bool:
 		_restore_legacy_holds(pool)
 	if _fixed_season_roster:
 		_rebalance_ladder()
+		_repair_season_placeholder_names()
 		return true
 	if int(loaded.get("star_rules_version", 1)) < STAR_RULES_VERSION:
 		# Records saved under older star math are replayed from the full
@@ -1319,6 +1324,38 @@ func load_state(path: String) -> bool:
 	_trim_quarantined_lists()
 	_rebalance_ladder()
 	return true
+
+# Season checkpoints predate some roster naming repairs. Restore the opening
+# roster's name for a placeholder without replaying matches or changing IDs.
+# This runs only when a checkpoint is loaded, not on each ladder refresh.
+func _repair_season_placeholder_names() -> void:
+	for god_name: String in _by_god:
+		var pool: Dictionary = _by_god[god_name]
+		var opening: Dictionary = _season_start.get(god_name, {})
+		var entries: Array = (pool["lists"] as Array).duplicate()
+		if not pool["challenger"].is_empty():
+			entries.append(pool["challenger"])
+		for held: Dictionary in pool["quarantined_lists"]:
+			if bool(held.get("season_qualified", false)):
+				entries.append(held)
+		for deck: Dictionary in entries:
+			if bool(deck.get("is_community_bot", false)) or not str(deck.get("owner_name", "")).strip_edges().is_empty() \
+					or not _is_generic_bot_name(str(deck.get("deck_name", ""))):
+				continue
+			var original := _find_list_by_id(opening, str(deck["list_id"]))
+			if original.is_empty():
+				for held: Dictionary in opening.get("quarantined_lists", []):
+					if held["list_id"] == deck["list_id"]:
+						original = held
+						break
+			var original_name := str(original.get("deck_name", ""))
+			var god := display_god_name(god_name)
+			if original_name.trim_prefix(god + ": ") in NAME_POOLS.get(god, []):
+				deck["deck_name"] = original_name
+			else:
+				_ensure_season_name(pool, deck)
+			if not _is_generic_bot_name(str(deck["deck_name"])):
+				_state_changed = true
 
 # Restore holds created before quarantine was limited to trial eliminations.
 func _restore_legacy_holds(pool: Dictionary) -> void:
@@ -1864,6 +1901,7 @@ func sync_shared_identities(other, self_is_primary: bool) -> Dictionary:
 	# Phase 3: resolve one display name per identity, primary claims first.
 	var resolved_names: Array = []
 	var name_origins: Array = []
+	var placeholders_to_name: Array[int] = []
 	for identity in identities:
 		var resolved := ""
 		var origin := ""
@@ -1882,12 +1920,18 @@ func sync_shared_identities(other, self_is_primary: bool) -> Dictionary:
 					origin = str(side_info[0])
 					break
 		if origin.is_empty():
-			# Every claim was generic; keep the primary side's current name.
+			# A placeholder is not a permanent name. Defer naming active bots
+			# until both formats' established names have been reserved. Archived
+			# anonymous decks need no new name until they return to the ladder.
 			var fallback: Dictionary = _first_entry_on_side(identity, primary)
 			if fallback.is_empty():
 				fallback = _first_entry_on_side(identity, secondary)
 			resolved = str(fallback.get("deck_name", ""))
 			origin = "primary"
+			if _is_generic_bot_name(resolved) and (identity["entries"] as Array).any(
+					func(side: Dictionary) -> bool: return side["location"] in ["lists", "challenger"]):
+				placeholders_to_name.append(resolved_names.size())
+				resolved = ""
 		resolved_names.append(resolved)
 		name_origins.append(origin)
 	# Phase 4: settle name collisions. Owner submissions are never renamed;
@@ -1925,6 +1969,13 @@ func sync_shared_identities(other, self_is_primary: bool) -> Dictionary:
 			resolved_names[index] = renamed_value
 			used_names[renamed_value.to_lower()] = true
 			renamed += 1
+	for index in placeholders_to_name:
+		var identity: Dictionary = identities[index]
+		var god := display_god_name(str(identity["god_name"]))
+		var name := _make_unique_bot_name(god, _first_entry_of(identity), used_names)
+		resolved_names[index] = name
+		used_names[name.to_lower()] = true
+		renamed += 1
 	# Phase 5: write the resolved names into both pools' entries and assigned
 	# name maps. One shared map keeps future replays, naming passes, and the
 	# two ladders in agreement about which name belongs to which identity.

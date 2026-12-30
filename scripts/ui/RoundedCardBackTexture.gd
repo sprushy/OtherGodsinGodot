@@ -15,12 +15,12 @@ extends ImageTexture
 func _refresh_texture() -> void:
 	if artwork == null:
 		return
-	var image := artwork.get_image()
-	if image == null or image.is_empty():
+	var artwork_image := artwork.get_image()
+	if artwork_image == null or artwork_image.is_empty():
 		return
-	image.convert(Image.FORMAT_RGBA8)
-	var width := image.get_width()
-	var height := image.get_height()
+	artwork_image.convert(Image.FORMAT_RGBA8)
+	var width := artwork_image.get_width()
+	var height := artwork_image.get_height()
 	for corner in range(4):
 		var radius := clampf(corner_radii[corner], 0.0, minf(width, height) * 0.5)
 		var extent := ceili(radius)
@@ -34,7 +34,7 @@ func _refresh_texture() -> void:
 					continue
 				var px := width - 1 - x if on_right else x
 				var py := height - 1 - y if on_bottom else y
-				var pixel := image.get_pixel(px, py)
+				var pixel := artwork_image.get_pixel(px, py)
 				pixel.a *= coverage
-				image.set_pixel(px, py, pixel)
-	set_image(image)
+				artwork_image.set_pixel(px, py, pixel)
+	set_image(artwork_image)

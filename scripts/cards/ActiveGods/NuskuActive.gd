@@ -14,7 +14,7 @@ func _init() -> void:
 	super._init()
 	linked_god_name = LINKED_GOD_NAME
 	card_name = "Nusku, Active God"
-	card_types = ["Active God", "Divine Manifestation", "God"]
+	card_types = ["Active God", "Divine Manifestation", "God", "Pyro"]
 	level = 7
 	mana_cost = 12
 	speed = 2
@@ -23,7 +23,7 @@ func _init() -> void:
 	culture = "Ancient"
 	# flavor_text = "Nusku's fire offers revelation now or judgment later."
 	flavor_text = ""
-	ability_text = "Core Flame ([b]Impact[/b]): You may [b]Mill[/b] 7. Add a magical card milled this way to your hand.\nCelestial Light ([b]Perish[/b]): If you declined Core Flame, [b]Convert[/b] followers equal to your grave size."
+	ability_text = "[b]Core Flame[/b] ([b]Impact[/b]): You may [b]Mill[/b] 7. [b]Acquire[/b] a [b]Magical[/b] card Milled this way.\n[b]Celestial Light[/b] ([b]Perish[/b]): If you declined Core Flame, [b]Convert[/b] followers equal to your grave count."
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricardo Zoppello"

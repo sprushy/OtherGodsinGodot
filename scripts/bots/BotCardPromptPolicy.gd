@@ -147,6 +147,8 @@ static func build_command(bot, type: String, data: Dictionary) -> Dictionary:
 					best_score = score
 					best_option = option
 			command.merge({"type": "byggvir_reveal_choice", "choice": best_option})
+		"dellingr_radiate_reveal":
+			command.merge({"type": "dellingr_radiate_reveal_choice", "target_uids": []})
 		"celestial_mischief":
 			var options: Array = data.get("options", [])
 			if options.is_empty():
@@ -262,6 +264,11 @@ static func build_command(bot, type: String, data: Dictionary) -> Dictionary:
 				"type": "gala_tura_destroyed_choice",
 				"chosen_uids": _select_uids(bot, data, GalaTura.MAX_RETURN_COUNT),
 			})
+		"nidhoggr_ravening", "nidhoggr_ravening_impact":
+			command.merge({
+				"type": "nidhoggr_ravening_choice",
+				"chosen_uids": _select_uids(bot, data, Nidhoggr.RAVENING_MAX_CREATURES),
+			})
 		"kur_jara_tree_of_life":
 			if not data.has("required_count") and not (source is KurJara):
 				return {}
@@ -306,6 +313,9 @@ static func build_command(bot, type: String, data: Dictionary) -> Dictionary:
 			var card: Card = bot.game_manager.get_card_by_uid(card_uid)
 			var pay_cost: bool = card != null and card.has_method("can_offer_return_to_hand_replacement") and card.can_offer_return_to_hand_replacement(bot.game_manager)
 			command = {"type": "return_to_hand_choice", "card_uid": card_uid, "pay_cost": pay_cost}
+		"fifa_buyback":
+			var fifa := bot.game_manager.get_card_by_uid(str(data.get("card_uid", ""))) as FifaTheMagicalArrow
+			command = {"type": "fifa_graveyard_buyback", "card_uid": str(data.get("card_uid", "")), "confirm": fifa != null and fifa.can_activate_from_graveyard(bot.game_manager)}
 		"resurrection":
 			var has_reserve_space := false
 			for zone in bot.bot_player.reserve_zones:
@@ -314,7 +324,7 @@ static func build_command(bot, type: String, data: Dictionary) -> Dictionary:
 					break
 			command = {
 				"type": "resurrection_choice", "card_uid": str(data.get("card_uid", "")),
-				"confirm": has_reserve_space and bot.bot_player.mana >= AgainWalker.RESURRECTION_COST,
+				"confirm": has_reserve_space and bot.bot_player.mana >= int(data.get("mana_cost", AgainWalker.RESURRECTION_COST)),
 			}
 		"doorway_choice":
 			var card_uid := str(data.get("card_uid", ""))
@@ -370,10 +380,6 @@ static func build_command(bot, type: String, data: Dictionary) -> Dictionary:
 			})
 		"hati_moon_hunt":
 			command.merge(bot._plan_moon_hunt(source as Hati))
-		"en_hedu_anna_exaltation":
-			if not (source is EnHeduAnna):
-				return {}
-			command.merge({"type": "en_hedu_anna_exaltation", "option": source.get_exaltation_options()[1]})
 		"oracles_sight":
 			command = {"type": "activate_power", "power_uid": str(data.get("source_uid", "")), "target_uid": _best_uid(bot, data, "target_uids", false)}
 		"book_of_life":

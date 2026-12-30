@@ -7,14 +7,14 @@ func _init() -> void:
 	super._init()
 	card_name = "Compelled by the Secret Name"
 	culture = "Ancient"
-	card_types = ["Charm", "Wisdom"]
+	card_types = ["Wisdom"]
 	level = 2
 	mana_cost = 0
 	speed = 2
 	targets = false
 	is_legendary = false
 	flavor_text = ""
-	ability_text = "Declare the name of any card that could appear in a main deck. If your opponent has any copies of the declared card in their hand, they discard all of them."
+	ability_text = "Declare a card name. If your opponent has any copies of the declared card in their hand, they discard all of them."
 	artist = "User-provided"
 	art_path = ART_PATH
 

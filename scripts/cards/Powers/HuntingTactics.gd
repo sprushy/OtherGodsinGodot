@@ -14,8 +14,8 @@ func _init() -> void:
 	culture = "Norse"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power", "Battle Modifier"]
-	ability_text = "If a friendly Lupine or Norse Human Warrior attacks, you may increase its Spd and Str by those of friendly Ravens; a Norse Human Warrior may also increase its Str by those of friendly Lupines. Creatures selected by these effects cannot attack this turn."
+	card_types = ["Battle Modifier"]
+	ability_text = "When a friendly Lupine or Norse Human Warrior attacks, it may gain a friendly Raven’s Str and Spd. A Norse Human Warrior may also gain a friendly Lupine’s Str. Supporting creatures cannot attack."
 	artist = "Ricardo Zoppello"
 	art_path = ART_PATH
 

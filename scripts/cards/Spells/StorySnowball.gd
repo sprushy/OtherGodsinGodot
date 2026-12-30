@@ -17,7 +17,7 @@ func _init() -> void:
 	targets = true
 	artist = "User provided"
 	art_path = ART_PATH
-	ability_text = "Reduce a creature's Str by 2 until end of turn."
+	ability_text = "[color=#b02028][b]Reduce[/b][/color] a creature's Str by [color=#b02028][b]2[/b][/color] until end of turn."
 
 func resolve(game_manager: GameManager, target = null) -> void:
 	_resolve_hit(game_manager, target as Card, false)

@@ -27,7 +27,7 @@ func _init() -> void:
 	culture = "Nahuatl"
 	# flavor_text = "Smoke and sacrifice crown the god of night when he walks the field."
 	flavor_text = ""
-	ability_text = "[b]Shift[/b]\n[b]Jaguar Form[/b] ([b]Passive[/b]): While in Jaguar form, Tezcatlipoca's stats become SPD 3 / RES 24 / STR 35.\n[b]The Smoking Mirror[/b] ([b]Passive[/b]): Instead of damaging followers, convert half of those that would have been destroyed.\n[b]Titlacauan[/b] ([b]Impact[/b]): Enslave up to 2 creatures whose total levels are less than or equal to the total levels sacrificed for Necoc Yaotl."
+	ability_text = "[b]Shift[/b]\n[b]The Smoking Mirror[/b] ([b]Passive[/b]): Instead of damaging followers, [b]Convert[/b] [b]Half[/b].\n[b]Titlacauan[/b] ([b]Impact[/b]): [b]Enslave[/b] up to 2 creatures whose levels are less than or equal to the levels sacrificed for Necoc Yaotl."
 	artist = "Ricardo Zoppello"
 	art_path = JAGUAR_FORM_ART_PATH
 	name_at_bottom = true
@@ -42,7 +42,7 @@ func can_activate(game_manager: GameManager) -> bool:
 		return false
 	if current_zone == null or not current_zone.is_board_zone():
 		return false
-	if abilities_suppressed():
+	if non_passive_abilities_suppressed():
 		return false
 	if is_shapeshift_locked():
 		return false
@@ -57,7 +57,7 @@ func get_activation_failure_reason(game_manager: GameManager) -> String:
 		return "It is not " + card_name + "'s turn to act."
 	if current_zone == null or not current_zone.is_board_zone():
 		return card_name + " must be on the field to shift."
-	if abilities_suppressed():
+	if non_passive_abilities_suppressed():
 		return card_name + " is suppressed."
 	if is_shapeshift_locked():
 		return card_name + " cannot shift right now."
@@ -335,13 +335,7 @@ func get_hover_detail_lines(_viewer: Player = null) -> Array[String]:
 
 func get_face_type_runs() -> Array[Dictionary]:
 	return [
-		{"text": "Active God"},
-		{"text": " · "},
 		{"text": "Divine Manifestation"},
-		{"text": " · "},
-		{"text": "Darkness"},
-		{"text": " · "},
-		{"text": "Storms"},
 		{"text": " · "},
 		{"text": "Shapeshifter"},
 		{"text": " | "},
@@ -356,7 +350,7 @@ func get_face_type_runs() -> Array[Dictionary]:
 		{"text": "Oracle", "color": "blue"},
 	]
 
-func get_face_stat_previews() -> Dictionary:
+func _get_uncolored_face_stat_previews() -> Dictionary:
 	var base_speed := super.get_effective_speed()
 	var base_strength := super.get_effective_strength()
 	var base_resilience := super.get_effective_resilience()
@@ -443,3 +437,7 @@ func _get_jaguar_form_types() -> Array[String]:
 		"Targeting",
 	]
 
+
+
+func get_face_stat_previews() -> Dictionary:
+	return BaseCard.color_shifter_stat_previews(_get_uncolored_face_stat_previews(), in_jaguar_form)

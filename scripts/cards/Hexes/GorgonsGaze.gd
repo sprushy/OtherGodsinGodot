@@ -14,7 +14,7 @@ func _init() -> void:
 	is_legendary = true
 	culture = "Olympic"
 	card_types = ["Legendary Destruction", "Petrification"]
-	ability_text = "Reveal all opposing face-down creatures, then [b]Petrify[/b] all opposing creatures."
+	ability_text = "[b]Reveal[/b] and [b]Petrify[/b] all opposing creatures."
 	flavor_text = ""
 	artist = ""
 	art_path = ART_PATH

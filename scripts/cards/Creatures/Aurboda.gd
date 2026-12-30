@@ -5,7 +5,7 @@ const PIERCE_FOLLOWERS := 7
 
 func _init() -> void:
 	super._init()
-	card_name = "Aurbo" + char(240) + "a"
+	card_name = "Daughter of Aurbo" + char(240) + "a"
 	card_types = ["Giant", "Warrior"]
 	level = 3
 	mana_cost = 0
@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 3
 	strength = 21
-	ability_text = "Pierce: [b]Slay[/b]: [b]Convert[/b] 7 followers."
+	ability_text = "[b]Pierce[/b]: [b]Slay[/b]: [b]Convert[/b] 7 followers."
 	flavor_text = ""
 	culture = "Norse"
 	art_path = "res://images/card_art/creatures/AurbodaAI.jpg"

@@ -18,7 +18,7 @@ func _init() -> void:
 	speed = 3
 	resilience = 26
 	strength = 21
-	ability_text = "Tree of Life ([b]Activate[/b]): Choose a Divine or Priest in your grave and send this to the grave.\nAfter 2 of your turns, [b]Resurrect[/b] both to your reserve line.\nThen destroy a friendly creature for each level the chosen card exceeds this one by."
+	ability_text = "[b]Tree of Life[/b] (1S Kur-Jara): Choose a Divine or Priest in your grave.\nAfter 2 of your turns, [b]Resurrect[/b] both to your reserve line.\nThen XS for each Lvl the chosen creature exceeds Kur-Jara by."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"
@@ -35,7 +35,7 @@ func can_activate(game_manager: GameManager) -> bool:
 		return false
 	if current_zone == null or not current_zone.is_board_zone():
 		return false
-	if abilities_suppressed() or is_sleeping:
+	if abilities_suppressed() or is_sleeping or not can_be_used_for_creature_sacrifice:
 		return false
 	return not get_valid_targets(game_manager).is_empty()
 
@@ -68,7 +68,8 @@ func activate(game_manager: GameManager, target: Card = null) -> void:
 	game_manager.note_player_feedback(
 		"%s activates Tree of Life, choosing %s, and enters the grave." % [card_name, target.card_name]
 	)
-	game_manager._send_to_graveyard_with_hook(self, false, false)
+	if game_manager._send_to_graveyard_with_hook(self, false, false):
+		game_manager.note_creature_sacrifice(self)
 
 func _on_controller_turn_ended(turn_number: int, player: Player) -> void:
 	if _tree_of_life_gm == null or card_owner == null:
@@ -107,13 +108,15 @@ func _resolve_tree_of_life() -> void:
 				card_owner,
 				self,
 				self_zone,
-				Card.CreatureMode.AGGRESSIVE,
+				Card.CreatureMode.DEFENSIVE,
 				false,
 				false,
 				self,
 				false,
 				false,
-				false
+				false,
+				true,
+				0
 			)
 			if not self_summoned:
 				gm.note_player_feedback("%s could not resurrect via Tree of Life." % card_name)
@@ -134,13 +137,15 @@ func _resolve_tree_of_life() -> void:
 				card_owner,
 				chosen,
 				chosen_zone,
-				Card.CreatureMode.AGGRESSIVE,
+				Card.CreatureMode.DEFENSIVE,
 				false,
 				false,
 				self,
 				false,
 				false,
-				false
+				false,
+				true,
+				0
 			)
 			if not chosen_summoned:
 				gm.note_player_feedback("Tree of Life: %s could not be resurrected." % chosen.card_name)
@@ -153,7 +158,7 @@ func _resolve_tree_of_life() -> void:
 		else:
 			gm.note_player_feedback("Tree of Life: no open zone for %s." % chosen.card_name)
 
-	# Destroy 1 friendly creature per level above Kur-Jara's level.
+	# Sacrifice one friendly creature per level above Kur-Jara.
 	if chosen != null:
 		var level_diff := chosen.get_effective_level() - get_effective_level()
 		if level_diff > 0:
@@ -175,9 +180,6 @@ func _find_open_board_zone(_gm: GameManager, exclude: Zone) -> Zone:
 	if card_owner == null:
 		return null
 	for zone in card_owner.reserve_zones:
-		if zone != exclude and zone.cards.is_empty():
-			return zone
-	for zone in card_owner.frontline_zones:
 		if zone != exclude and zone.cards.is_empty():
 			return zone
 	return null
@@ -202,7 +204,7 @@ func get_tree_of_life_destroy_candidates(gm: GameManager) -> Array[Card]:
 	for zone in card_owner.frontline_zones + card_owner.reserve_zones:
 		for card: Card in zone.cards:
 			if card != null and card.card_type == Card.CardType.CREATURE:
-				if gm.is_immune_to_source(card, self):
+				if not card.can_be_used_for_creature_sacrifice:
 					continue
 				friendly.append(card)
 	return friendly
@@ -219,12 +221,13 @@ func resolve_tree_of_life_destroy_selection(gm: GameManager, selected_cards: Arr
 	for card: Card in chosen_cards:
 		if destroyed_names.size() >= required:
 			break
-		if gm != null and gm._send_to_graveyard_with_hook(card, false, true, self):
+		if gm != null and gm._send_to_graveyard_with_hook(card, false, false, self):
+			gm.note_creature_sacrifice(card)
 			destroyed_names.append(card.card_name)
 	var remaining := maxi(0, required - destroyed_names.size())
 	var feedback_parts: Array[String] = []
 	if not destroyed_names.is_empty():
-		feedback_parts.append("Tree of Life destroys %s." % ", ".join(destroyed_names))
+		feedback_parts.append("Tree of Life sacrifices %s." % ", ".join(destroyed_names))
 	if remaining > 0:
 		feedback_parts.append(
 			"Tree of Life: not enough friendly creatures to fully pay the level cost (%d remaining)." % remaining
@@ -243,7 +246,7 @@ func get_effect_summary_lines() -> Array[String]:
 		lines.append("Tree of Life target: %s" % get_tree_of_life_target_name())
 		lines.append("Tree of Life own turns remaining: %d" % maxi(0, _tree_of_life_turns_remaining))
 	if _tree_of_life_pending_destroy_count > 0:
-		lines.append("Tree of Life destroy choices pending: %d" % _tree_of_life_pending_destroy_count)
+		lines.append("Tree of Life sacrifice choices pending: %d" % _tree_of_life_pending_destroy_count)
 	return lines
 
 func get_hover_detail_lines(viewer: Player = null) -> Array[String]:

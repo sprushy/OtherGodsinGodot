@@ -10,10 +10,10 @@ func _init() -> void:
 	super._init()
 	card_name = "Feast of Ambrosia and Nectar"
 	culture = "Olympic"
-	card_types = ["Power", "Cost Reduction"]
+	card_types = ["Cost Reduction"]
 	mana_cost = 0
 	discard_cost = 1
-	ability_text = "Once per turn, reduce an Olympic Power's flip cost and activation cost by 1 mana."
+	ability_text = "Once per turn, reduce an Olympic Power's flip cost and ability cost by 1 mana."
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH
 

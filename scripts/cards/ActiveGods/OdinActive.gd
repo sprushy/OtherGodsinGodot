@@ -5,11 +5,11 @@ func _init() -> void:
 	super._init()
 	linked_god_name = "Odin, the Allfather"
 	card_name = "Odin, Active God"
-	card_types = ["Active God", "Divine Manifestation", "God", "Ecstasy", "Wisdom", "Sorcery", "Death"]
+	card_types = ["Active God", "Divine Manifestation", "God"]
 	discard_cost = 3
 	speed = 2
 	culture = "Norse"
-	ability_text = "Odin's base STR and RES each equal the total Followers you have lost this match.\n[b]The Unkindness[/b] ([b]Impact[/b]): You may pay 1 mana per Raven to Summon that many Ravens from your deck."
+	ability_text = "Odin's base Str and Res equal the total Followers you have lost this game.\n[b]The Unkindness[/b] ([b]Impact[/b]): You may pay 1 mana per Raven to Summon that many Ravens from your deck."
 	art_path = "res://images/card_art/gods/OdinActive.png"
 	artist = "User-provided"
 	name_at_bottom = true
@@ -73,7 +73,7 @@ func summon_unkindness_ravens(game_manager: GameManager, player: Player, ravens:
 
 func _get_open_lanes(player: Player) -> Array[Zone]:
 	var lanes: Array[Zone] = []
-	for zone in player.frontline_zones + player.reserve_zones:
+	for zone in player.get_creature_summon_frontline_zones() + player.reserve_zones:
 		if zone.cards.is_empty():
 			lanes.append(zone)
 	return lanes

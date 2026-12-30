@@ -3,12 +3,11 @@ class_name HermesPsychopompus
 
 const CALL_OF_THE_CROSSING := "Call of the Crossing"
 const WINGS_OF_THE_DEPARTED := "Wings of the Departed"
-const SUMMON_MANA_COST := 2
+const SUMMON_MANA_COST := 1
 const ART_PATH := "res://images/card_art/gods/hermes_psychopompus_alt_art.png"
 const ALT_ART_PATH := "res://images/card_art/gods/hermes_psychopompus.png"
 
 var _call_last_used_turn: int = -1
-var _wings_last_used_turn: int = -1
 
 func _init() -> void:
 	super._init()
@@ -18,7 +17,7 @@ func _init() -> void:
 	speed = 7
 	culture = "Olympic"
 	targets = true
-	ability_text = "[b]%s[/b] ([b]Once per turn[/b], discard half the Ghost's Level, min 1, and %d mana): Summon a Ghost from your deck to an empty friendly lane in aggressive stance.\n[b]%s[/b] ([b]Once per turn[/b], X mana): Pay up to 1 mana for each Ghost in your Graveyard. Target face-up creature gains +1 SPD per mana paid until end of turn." % [CALL_OF_THE_CROSSING, SUMMON_MANA_COST, WINGS_OF_THE_DEPARTED]
+	ability_text = "[b]Call of the Crossing[/b] ([b]Once per turn[/b], discard a creature, 1 mana): Summon a Ghost from your deck with the discarded creature's LVL.\n[b]Wings of the Departed[/b]: Pay up to 1 mana per Ghost in your Graveyard. A face-up creature gains that much SPD until end of turn."
 	art_path = ART_PATH
 	art_variants = [ART_PATH, ALT_ART_PATH]
 	name_at_bottom = true
@@ -29,8 +28,7 @@ func is_own_active_god_card(active_god: ActiveGodCard) -> bool:
 func can_use_god_power(game_manager: GameManager) -> bool:
 	if not super.can_use_god_power(game_manager):
 		return false
-	return not _was_ability_used_this_turn(game_manager, CALL_OF_THE_CROSSING) \
-		or not _was_ability_used_this_turn(game_manager, WINGS_OF_THE_DEPARTED)
+	return true
 
 func can_activate(game_manager: GameManager) -> bool:
 	return can_summon_ghost(game_manager) or can_boost_speed(game_manager)
@@ -43,41 +41,35 @@ func can_summon_ghost(game_manager: GameManager) -> bool:
 
 func can_boost_speed(game_manager: GameManager) -> bool:
 	return can_use_god_power(game_manager) \
-		and not _was_ability_used_this_turn(game_manager, WINGS_OF_THE_DEPARTED) \
 		and get_max_speed_payment() > 0 \
 		and not get_speed_targets(game_manager).is_empty()
 
 func get_activation_failure_reason(game_manager: GameManager) -> String:
 	if not super.can_use_god_power(game_manager):
 		return card_name + " cannot activate right now."
-	if _was_ability_used_this_turn(game_manager, CALL_OF_THE_CROSSING) \
-			and _was_ability_used_this_turn(game_manager, WINGS_OF_THE_DEPARTED):
-		return card_name + " has already used both abilities this turn."
-	return "Call of the Crossing needs a Ghost in your deck, %d mana, enough cards in hand to discard, and an open lane. Wings of the Departed needs mana, a Ghost in your Graveyard, and a valid creature target." % SUMMON_MANA_COST
+	return "Call of the Crossing needs a Ghost in your deck, %d mana, a creature of the same Lvl in hand to discard, and an open lane. Wings of the Departed needs mana, a Ghost in your Graveyard, and a valid creature target." % SUMMON_MANA_COST
 
 func get_summonable_ghosts() -> Array[Card]:
 	var ghosts: Array[Card] = []
 	if card_owner == null or get_open_ghost_lanes().is_empty():
 		return ghosts
-	var available_discards := 0
-	if card_owner.hand_zone != null:
-		available_discards = card_owner.hand_zone.get_card_count()
 	for card in card_owner.deck_zone.get_unordered_deck_cards():
-		if _is_summonable_deck_ghost(card, available_discards):
+		if _is_summonable_deck_ghost(card):
 			ghosts.append(card)
 	return ghosts
 
 func get_ghost_discard_cost(ghost: Card) -> int:
 	if ghost == null:
 		return 0
-	return maxi(1, floori(maxi(0, ghost.get_effective_level()) / 2.0))
+	return 1
 
-func get_valid_ghost_discards() -> Array[Card]:
+func get_valid_ghost_discards(ghost: Card = null) -> Array[Card]:
 	var choices: Array[Card] = []
 	if card_owner == null or card_owner.hand_zone == null:
 		return choices
 	for card in card_owner.hand_zone.cards:
-		if card != null and card != self:
+		if card != null and card.is_creature_card() and not card.is_god \
+				and (ghost == null or card.get_effective_level() == ghost.get_effective_level()):
 			choices.append(card)
 	return choices
 
@@ -95,7 +87,7 @@ func get_ghost_discard_payment(game_manager: GameManager, command: Dictionary) -
 	var uids := raw_uids as Array
 	if uids.size() != cost:
 		return selected
-	var valid_discards := get_valid_ghost_discards()
+	var valid_discards := get_valid_ghost_discards(ghost)
 	for raw_uid in uids:
 		var discard := game_manager.get_card_by_uid(str(raw_uid))
 		if discard == null or discard not in valid_discards or discard in selected:
@@ -108,7 +100,7 @@ func get_open_ghost_lanes() -> Array[Zone]:
 	var lanes: Array[Zone] = []
 	if card_owner == null:
 		return lanes
-	for lane in card_owner.frontline_zones + card_owner.reserve_zones:
+	for lane in card_owner.get_creature_summon_frontline_zones() + card_owner.reserve_zones:
 		if lane.cards.is_empty():
 			lanes.append(lane)
 	return lanes
@@ -138,14 +130,12 @@ func get_ability_command_failure_reason(game_manager: GameManager, command: Dict
 				return CALL_OF_THE_CROSSING + " needs %d mana." % SUMMON_MANA_COST
 			var ghost := game_manager.get_card_by_uid(str(command.get("ghost_uid", "")))
 			if target != null or not _is_summonable_deck_ghost(ghost):
-				return CALL_OF_THE_CROSSING + " needs a Ghost in your deck."
+				return CALL_OF_THE_CROSSING + " needs a Ghost in your deck with a matching-Lvl creature in hand."
 			if _get_ghost_summon_lane(command) == null:
 				return CALL_OF_THE_CROSSING + " needs an empty friendly lane."
 			if get_ghost_discard_payment(game_manager, command).size() != get_ghost_discard_cost(ghost):
-				return CALL_OF_THE_CROSSING + " needs %d card(s) in hand to discard." % get_ghost_discard_cost(ghost)
+				return CALL_OF_THE_CROSSING + " needs one creature of the Ghost's Lvl in hand to discard."
 		WINGS_OF_THE_DEPARTED:
-			if _was_ability_used_this_turn(game_manager, WINGS_OF_THE_DEPARTED):
-				return WINGS_OF_THE_DEPARTED + " has already been used this turn."
 			var payment: Variant = command.get("mana_amount", 0)
 			if not (payment is int) or payment < 1 or payment > get_max_speed_payment():
 				return WINGS_OF_THE_DEPARTED + " needs a valid mana payment."
@@ -167,8 +157,8 @@ func activate_from_command(game_manager: GameManager, command: Dictionary) -> vo
 	if command["ability"] == CALL_OF_THE_CROSSING:
 		var ghost := game_manager.get_card_by_uid(str(command["ghost_uid"]))
 		var discards := get_ghost_discard_payment(game_manager, command)
-		var discard_cost := get_ghost_discard_cost(ghost)
-		if discards.size() != discard_cost:
+		var ghost_discard_cost := get_ghost_discard_cost(ghost)
+		if discards.size() != ghost_discard_cost:
 			game_manager.note_player_feedback(CALL_OF_THE_CROSSING + " needs a valid hand discard.")
 			return
 		if not card_owner.spend_mana(SUMMON_MANA_COST):
@@ -184,7 +174,7 @@ func activate_from_command(game_manager: GameManager, command: Dictionary) -> vo
 			return
 		_mark_ability_used(game_manager, CALL_OF_THE_CROSSING)
 		game_manager.note_player_feedback("%s spends %d mana and discards %d card(s) to summon %s." % [
-			CALL_OF_THE_CROSSING, SUMMON_MANA_COST, discard_cost, ghost.card_name
+			CALL_OF_THE_CROSSING, SUMMON_MANA_COST, ghost_discard_cost, ghost.card_name
 		])
 		notify_power_activated(game_manager, ghost)
 		return
@@ -194,19 +184,16 @@ func activate_from_command(game_manager: GameManager, command: Dictionary) -> vo
 		return
 	target.add_buff(WINGS_OF_THE_DEPARTED, 0, 0, payment, self, card_owner,
 		"hermes_wings_of_the_departed", {"expires_turn": game_manager.turn_number})
-	_mark_ability_used(game_manager, WINGS_OF_THE_DEPARTED)
 	game_manager.note_player_feedback("%s gives %s +%d SPD until end of turn." % [
 		WINGS_OF_THE_DEPARTED, target.get_target_log_display_name(game_manager.get_feedback_viewer()), payment
 	])
 	notify_power_activated(game_manager, target)
 
-func _is_summonable_deck_ghost(ghost: Card, available_discards: int = -1) -> bool:
+func _is_summonable_deck_ghost(ghost: Card) -> bool:
 	if ghost == null or card_owner == null or ghost.current_zone != card_owner.deck_zone \
 			or not ghost.is_creature_card() or not ghost.has_type("Ghost"):
 		return false
-	if available_discards < 0 and card_owner.hand_zone != null:
-		available_discards = card_owner.hand_zone.get_card_count()
-	return get_ghost_discard_cost(ghost) <= available_discards
+	return not get_valid_ghost_discards(ghost).is_empty()
 
 func _get_ghost_summon_lane(command: Dictionary) -> Zone:
 	if not (command.get("zone_type") is int) or not (command.get("zone_index") is int):
@@ -222,18 +209,15 @@ func _is_valid_speed_target(game_manager: GameManager, target: Card) -> bool:
 
 func on_removed(_game_manager: GameManager) -> void:
 	_call_last_used_turn = -1
-	_wings_last_used_turn = -1
 
 func get_serialized_state() -> Dictionary:
 	var state := super.get_serialized_state()
 	state["call_last_used_turn"] = _call_last_used_turn
-	state["wings_last_used_turn"] = _wings_last_used_turn
 	return state
 
 func apply_serialized_state(state: Dictionary) -> void:
 	super.apply_serialized_state(state)
 	_call_last_used_turn = int(state.get("call_last_used_turn", -1))
-	_wings_last_used_turn = int(state.get("wings_last_used_turn", -1))
 
 func _was_ability_used_this_turn(game_manager: GameManager, ability: String) -> bool:
 	if game_manager == null:
@@ -241,8 +225,6 @@ func _was_ability_used_this_turn(game_manager: GameManager, ability: String) -> 
 	match ability:
 		CALL_OF_THE_CROSSING:
 			return _call_last_used_turn == game_manager.turn_number
-		WINGS_OF_THE_DEPARTED:
-			return _wings_last_used_turn == game_manager.turn_number
 		_:
 			return false
 
@@ -252,5 +234,3 @@ func _mark_ability_used(game_manager: GameManager, ability: String) -> void:
 	match ability:
 		CALL_OF_THE_CROSSING:
 			_call_last_used_turn = game_manager.turn_number
-		WINGS_OF_THE_DEPARTED:
-			_wings_last_used_turn = game_manager.turn_number

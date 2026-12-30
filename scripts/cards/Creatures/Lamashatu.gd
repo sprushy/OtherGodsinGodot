@@ -21,7 +21,7 @@ func _init() -> void:
 	resilience = 26
 	strength = 23
 	targets = true
-	ability_text = "[b]Suckle[/b] ([b]Activate[/b], once per turn): Give another friendly Demon or Animal +1 LVL, +5 STR, +5 RES, and +1 SPD. These bonuses stack."
+	ability_text = "[b]Suckle[/b] (once per turn): Give another friendly Demon or Animal +1 Lvl, +5 Str, +5 Res, and +1 Spd."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"

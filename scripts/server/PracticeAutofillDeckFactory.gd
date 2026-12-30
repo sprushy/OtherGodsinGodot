@@ -675,6 +675,7 @@ func _fill_regular_cards_for_god(
 			focus_category = NON_CREATURE_CATEGORIES[rng.randi_range(0, NON_CREATURE_CATEGORIES.size() - 1)]
 		if rubric == RUBRIC_BALANCED or rubric == RUBRIC_CATEGORY:
 			var remaining := DEFAULT_REGULAR_CARD_COUNT - preloaded_regular_count - int(committed["regular"])
+			@warning_ignore("integer_division")
 			support_target = preloaded_support_count + int(committed["support"]) + remaining / 2
 	var regular_count := preloaded_regular_count + int(committed["regular"])
 	var legendary_count := preloaded_legendary_count + int(committed["legendary"])

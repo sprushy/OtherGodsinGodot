@@ -17,7 +17,7 @@ func _init() -> void:
 	speed = 1
 	strength = 0
 	sacrifice_cost = 0
-	ability_text = "Ritual Flame ([b]Activate[/b], Cost %d): [b]Convert[/b] %d. [b]Frontlined[/b]: You may instead reduce a creature's Res by %d; if it reaches 0, destroy it. Activate only %d times per turn." % [ACTIVATION_COST, EFFECT_AMOUNT, EFFECT_AMOUNT, USES_PER_TURN]
+	ability_text = "[b]Ritual Flame[/b] %d mana (%d times per turn): [b]Convert[/b] %d. [b]Frontlined[/b]: You may instead inflict -%d Res on a creature; if it reaches 0, destroy it." % [ACTIVATION_COST, USES_PER_TURN, EFFECT_AMOUNT, EFFECT_AMOUNT]
 	culture = "Ancient"
 	art_path = "res://images/card_art/structures/ancient_pyre.jpg"
 

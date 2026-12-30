@@ -21,7 +21,7 @@ func _init() -> void:
 	strength = 9
 	is_legendary = true
 	targets = false
-	ability_text = "[b]Patient Strategist[/b] ([b]Summon[/b]): Put 2 tactic counters on this.\n[b]Counterstroke[/b]: When this is targeted by an effect or attack, you may remove 2 tactic counters to negate it and destroy its source or attacker.\n[b]Fisher of Kings[/b] ([b]Activate[/b]): Remove 2 tactic counters to [b]Acquire[/b] a King or Legendary card."
+	ability_text = "[b]Patient Strategist[/b] ([b]Impact[/b]): Gain 2 tactic counters.\n[b]Counterstroke[/b] (2 tactic counters): When targeted by an effect or attack, you may negate it, then Mute and destroy its source or attacker.\n[b]Fisher of Kings[/b] (2 tactic counters): Acquire a King or Legendary card from your deck."
 	flavor_text = ""
 	culture = "Tian"
 	artist = "User provided art"
@@ -31,7 +31,7 @@ func _init() -> void:
 func get_activation_label() -> String:
 	return "Fisher of Kings"
 
-func on_summon(game_manager: GameManager) -> void:
+func on_impact(game_manager: GameManager) -> void:
 	tactic_counters += SUMMON_TACTIC_COUNTERS
 	_emit_visual_state_changed()
 	if game_manager != null:
@@ -187,6 +187,7 @@ func _resolve_counterstroke(game_manager: GameManager, threat: CardAction) -> vo
 			and source_card.current_zone != null \
 			and source_card.current_zone.zone_type not in [Zone.ZoneType.GRAVEYARD, Zone.ZoneType.ABYSS] \
 			and not game_manager.is_immune_to_source(source_card, self):
+		source_card.mute_permanently(game_manager)
 		destroyed = game_manager.request_send_to_graveyard(source_card, Callable(), false, true, false, self)
 
 	_emit_visual_state_changed()

@@ -12,9 +12,9 @@ func _init() -> void:
 	culture = "Neutral"
 	level = 0
 	mana_cost = 0
-	card_types = ["Power", "Summon - God", "Manifestation"]
+	card_types = ["Summon - God", "Manifestation"]
 	flavor_text = ""
-	ability_text = "[b]Unlock[/b]: Pay the summon requirements of a matching [b]Active God[/b] and summon it. When you do, your normal god leaves the field.\n[b]God Death[/b] ([b]Passive[/b]): After you have had a God in play, if you control no face-up, awake God on the field, you gain 1 less upkeep mana, cannot use powers, and lose 7 followers at upkeep."
+	ability_text = "Summon your Active God.\n[b]God Death[/b]"
 	artist = "Ricardo Zoppello"
 	art_path = ART_PATH
 
@@ -254,8 +254,8 @@ func _find_open_summon_zone() -> Zone:
 		return null
 	var preferred_frontline := [2, 1, 3, 0, 4]
 	for index in preferred_frontline:
-		if index >= 0 and index < card_owner.frontline_zones.size():
-			var zone := card_owner.frontline_zones[index]
+		if index >= 0 and index < card_owner.get_creature_summon_frontline_zones().size():
+			var zone := card_owner.get_creature_summon_frontline_zones()[index]
 			if zone.cards.is_empty():
 				return zone
 	for index in preferred_frontline:

@@ -14,7 +14,7 @@ func _init() -> void:
 	card_name = BUFF_SOURCE
 	mana_cost = UNLOCK_COST
 	culture = "Ancient"
-	card_types = ["Power", "Class Buff", "Mage"]
+	card_types = ["Class Buff", "Mage"]
 	ability_text = "When you play a spell, friendly Mages gain 5 Str until the end of your next turn."
 	art_path = ART_PATH
 

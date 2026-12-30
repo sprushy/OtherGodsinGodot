@@ -172,10 +172,10 @@ func _add_entrant_row(pairing: Dictionary, side: String, entrant: Dictionary, or
 		return
 	var won: bool = not id.is_empty() and id == pairing["winner_entrant_id"]
 	var eliminated: bool = not str(pairing["winner_entrant_id"]).is_empty() and not won
-	var seed := int(entrant.get("seed", 0))
+	var entrant_seed := int(entrant.get("seed", 0))
 	var badge: Dictionary = entrant.get("rank_badge", {})
 	var name_x := 34.0
-	var seed_text := str(seed) if seed > 0 else "–"
+	var seed_text := str(entrant_seed) if entrant_seed > 0 else "–"
 	_add_chip(seed_text, Rect2(origin + Vector2(0, 10), Vector2(27, 21)), Color("333b51"), PATH_COLOR if won else CARD_INK)
 	var rank_name := str(badge.get("rank_name", ""))
 	if not rank_name.is_empty():

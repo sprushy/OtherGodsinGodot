@@ -41,6 +41,7 @@ var _checking_subtype_aura: bool = false
 	get:
 		return _exhausted_art_path
 @export var ability_immunity_tag: String = ""
+@export var ranged: bool = false
 
 signal art_updated(new_path: String)
 signal visual_state_changed()
@@ -404,6 +405,7 @@ const PARALYZED_STATUS := "paralyzed"
 const ENSLAVED_STATUS := "enslaved"
 const EXTERNAL_EFFECT_NEGATION_STATUS := "external_effect_negation"
 const ABILITY_NEGATED_STATUS := "ability_negated"
+const NON_PASSIVE_MUTED_STATUS := "non_passive_muted"
 const DESTROY_AFTER_COMBAT_STATUS := "destroy_after_combat"
 const COST_KIND_POWER_UNLOCK := "power_unlock"
 const COST_KIND_POWER_ACTIVATION := "power_activation"
@@ -652,6 +654,44 @@ func get_status_effect(status_name: String) -> Dictionary:
 func is_petrified() -> bool:
 	return has_status_effect("petrified")
 
+const PETRIFIED_RECTANGULAR_ART_DIRECTORY := "res://images/card_art/petrified_rectangular/"
+static var _petrified_art_path_cache: Dictionary = {}
+
+static func _art_asset_exists(path: String) -> bool:
+	return ResourceLoader.exists(path, "Texture2D") or FileAccess.file_exists(path)
+
+## Art path to render for this card's current visual state. Petrified creatures
+## show their stone artwork instead of the illustration printed on the card.
+func get_display_art_path() -> String:
+	if not is_petrified():
+		return art_path
+	var petrified_path := _resolve_petrified_art_path()
+	return petrified_path if not petrified_path.is_empty() else art_path
+
+func _resolve_petrified_art_path() -> String:
+	var script := get_script() as Script
+	if script == null:
+		return ""
+	var script_name := script.resource_path.get_file().get_basename()
+	if script_name.is_empty():
+		return ""
+	if not _petrified_art_path_cache.has(script_name):
+		var base_path := PETRIFIED_RECTANGULAR_ART_DIRECTORY + script_name + ".png"
+		var alt_path := PETRIFIED_RECTANGULAR_ART_DIRECTORY + script_name + "Alt.png"
+		_petrified_art_path_cache[script_name] = {
+			"base": base_path if _art_asset_exists(base_path) else "",
+			"alt": alt_path if _art_asset_exists(alt_path) else "",
+		}
+	var entry := _petrified_art_path_cache[script_name] as Dictionary
+	var variants := get_art_variant_paths()
+	var variant_index := variants.find(art_path)
+	var uses_alt := variant_index > 0 or (variant_index < 0 and art_path.get_file().to_lower().contains("_alt"))
+	if uses_alt and not str(entry.get("alt", "")).is_empty():
+		return str(entry["alt"])
+	if not str(entry.get("base", "")).is_empty():
+		return str(entry["base"])
+	return str(entry.get("alt", ""))
+
 func is_paralyzed() -> bool:
 	return has_status_effect(PARALYZED_STATUS) or has_status_effect("paralyze")
 
@@ -724,6 +764,8 @@ func temporarily_reveal_until_end_of_turn(
 			game_manager.notify_card_revealed_by_effect(self, source_card)
 
 func is_activation_locked(game_manager: GameManager = null) -> bool:
+	if has_status_effect(NON_PASSIVE_MUTED_STATUS):
+		return true
 	if not has_status_effect("activation_locked"):
 		return false
 	if game_manager == null:
@@ -734,7 +776,8 @@ func is_activation_locked(game_manager: GameManager = null) -> bool:
 		var expires_turn = status.get("expires_turn", null)
 		if expires_turn == null:
 			return true
-		return int(expires_turn) >= game_manager.turn_number
+		if int(expires_turn) >= game_manager.turn_number:
+			return true
 	return false
 
 func lock_activation_until_end_of_turn(
@@ -743,7 +786,10 @@ func lock_activation_until_end_of_turn(
 	source_card: Card = null,
 	source_owner: Player = null
 ) -> void:
-	remove_status_effects_by_name("activation_locked")
+	# A turn-limited lock must not erase a separate ongoing lock.
+	active_statuses = active_statuses.filter(func(s):
+		return s.get("name", "") != "activation_locked" or s.get("requires_face_up_source", false)
+	)
 	add_status_effect(
 		"activation_locked",
 		source,
@@ -755,6 +801,12 @@ func lock_activation_until_end_of_turn(
 func is_silenced() -> bool:
 	return is_muted and mute_turns_remaining < 0
 
+func is_fully_muted() -> bool:
+	return is_muted or has_status_effect(ABILITY_NEGATED_STATUS)
+
+func non_passive_abilities_suppressed() -> bool:
+	return abilities_suppressed() or has_status_effect(NON_PASSIVE_MUTED_STATUS)
+
 func abilities_suppressed() -> bool:
 	return abilities_suppressed_by_effects() \
 		or _abilities_disabled_by_hidden_state()
@@ -762,8 +814,7 @@ func abilities_suppressed() -> bool:
 func abilities_suppressed_by_effects() -> bool:
 	return is_enslaved() \
 		or is_petrified() \
-		or is_muted \
-		or has_status_effect(ABILITY_NEGATED_STATUS)
+		or is_fully_muted()
 
 func post_field_abilities_suppressed() -> bool:
 	# Silence and generic ability negation only apply while the card remains in play.
@@ -956,6 +1007,8 @@ func get_effect_summary_lines() -> Array[String]:
 			parts.append(("SPD %+d" % spd_change))
 		if lvl_change != 0:
 			parts.append(("LVL %+d" % lvl_change))
+		if buff.get("suppresses_minor_actions", false):
+			parts.append("No Minor Actions")
 		if parts.size() == 0:
 			continue
 		lines.append(", ".join(parts) + " from " + _get_effect_summary_source(buff))
@@ -988,10 +1041,16 @@ func get_effect_summary_lines() -> Array[String]:
 			lines.append("Revealed while in hand by " + str(status.get("source", "?")))
 			continue
 		if raw_status_name == "activation_locked":
-			lines.append("Cannot activate this turn from " + str(status.get("source", "?")))
+			if status.get("requires_face_up_source", false):
+				lines.append("Cannot activate while Dellingr is face-up on the field.")
+			else:
+				lines.append("Cannot activate this turn from " + str(status.get("source", "?")))
 			continue
 		if raw_status_name == ABILITY_NEGATED_STATUS:
-			lines.append("Abilities negated from " + str(status.get("source", "?")))
+			lines.append("Muted by " + str(status.get("source", "?")))
+			continue
+		if raw_status_name == NON_PASSIVE_MUTED_STATUS:
+			lines.append("Non-passive abilities muted by " + str(status.get("source", "?")))
 			continue
 		if raw_status_name == DESTROY_AFTER_COMBAT_STATUS:
 			lines.append("Destroyed after its next combat")
@@ -1192,7 +1251,7 @@ func add_buff(
 	# Universal Exorcism-style negation: externally sourced buffs are suppressed
 	# while this creature negates external effects. The creature's own effects
 	# (source_card == self) and Exorcism's own marker are exempt.
-	if source_card != null and source_card != self and negates_external_effects():
+	if source_card != null and source_card != self and source_card.card_type != CardType.EQUIPMENT and negates_external_effects():
 		return
 	var buff := {
 		"source": source,
@@ -1222,7 +1281,7 @@ func add_status_effect(
 	# suppressed while this creature negates external effects. The creature's
 	# own effects and Exorcism's own marker are exempt.
 	if status_name != EXTERNAL_EFFECT_NEGATION_STATUS \
-			and source_card != null and source_card != self \
+			and source_card != null and source_card != self and source_card.card_type != CardType.EQUIPMENT \
 			and negates_external_effects():
 		return
 	var status := {
@@ -1371,8 +1430,14 @@ func apply_sleep(source_card: Card) -> void:
 	add_status_effect("sleep", source_card.card_name if source_card != null else "Sleep", source_card, source_card.card_owner if source_card != null else null)
 
 func wake_up() -> void:
-	# Explicit Wake effects clear all sleep; expiry must remove only its own source.
-	remove_status_effects_by_name("sleep")
+	# Wake clears individual Sleep effects, not an active continuous Weather aura.
+	var previous_count := active_statuses.size()
+	active_statuses = active_statuses.filter(func(s):
+		return s.get("name", "") != "sleep" or s.get("continuous_weather_sleep", false)
+	)
+	_sync_status_flags()
+	if active_statuses.size() != previous_count:
+		_emit_visual_state_changed()
 
 func apply_paralyze(source_card: Card) -> void:
 	# Refresh this source without replacing paralysis with independent durations.
@@ -1384,11 +1449,25 @@ func apply_paralyze(source_card: Card) -> void:
 		source_card.card_owner if source_card != null else null
 	)
 
+func clear_effects_except_equipment() -> void:
+	var keep_equipment := func(entry: Dictionary) -> bool:
+		var source := entry.get("source_card", null) as Card
+		return source != null and source.card_type == CardType.EQUIPMENT
+	var removed_statuses := active_statuses.filter(func(entry): return not keep_equipment.call(entry))
+	_restore_removed_status_side_effects(removed_statuses)
+	active_statuses = active_statuses.filter(func(entry): return keep_equipment.call(entry))
+	active_buffs = active_buffs.filter(func(entry): return keep_equipment.call(entry))
+	_sync_status_flags()
+	_emit_visual_state_changed()
+
 func clear_all_effects() -> void:
 	var had_changes := not active_buffs.is_empty() or not active_statuses.is_empty()
+	var continuous_statuses: Array[Dictionary] = []
+	if current_zone != null and current_zone.is_board_zone():
+		continuous_statuses = active_statuses.filter(func(s): return s.get("continuous_weather_sleep", false))
 	_restore_removed_status_side_effects(active_statuses)
 	active_buffs.clear()
-	active_statuses.clear()
+	active_statuses = continuous_statuses
 	_sync_status_flags()
 	if had_changes:
 		_emit_visual_state_changed()
@@ -1397,7 +1476,12 @@ func clear_board_leave_state() -> void:
 	# Some departures move the card under Kurnugia, where it still counts as fielded.
 	if not field_subtypes.is_empty() and (current_zone != null or not counts_as_on_field()):
 		field_subtypes.clear()
+	# Continued activation restrictions follow the revealed card into other zones.
+	var source_locks: Array[Dictionary] = active_statuses.filter(func(s):
+		return s.get("name", "") == "activation_locked" and s.get("requires_face_up_source", false)
+	)
 	clear_all_effects()
+	active_statuses.append_array(source_locks)
 	is_prepared = false
 	is_face_down = false
 	is_stealth = false
@@ -1512,7 +1596,7 @@ func _get_effective_statuses() -> Array[Dictionary]:
 	if not negates_external_effects():
 		var direct_statuses: Array[Dictionary] = []
 		for status in active_statuses:
-			if _is_blocked_by_source_immunity(status):
+			if not _has_required_face_up_source(status) or _is_blocked_by_source_immunity(status):
 				continue
 			direct_statuses.append(status)
 		return direct_statuses
@@ -1520,15 +1604,25 @@ func _get_effective_statuses() -> Array[Dictionary]:
 	for status in active_statuses:
 		if _is_external_effect_entry(status):
 			continue
-		if _is_blocked_by_source_immunity(status):
+		if not _has_required_face_up_source(status) or _is_blocked_by_source_immunity(status):
 			continue
 		filtered.append(status)
 	return filtered
 
+func _has_required_face_up_source(entry: Dictionary) -> bool:
+	if not entry.get("requires_face_up_source", false):
+		return true
+	var source := entry.get("source_card", null) as Card
+	return is_instance_valid(source) and source.current_zone != null \
+		and source.current_zone.is_in_play_zone() and not source.is_face_down and not source.is_stealth
+
 func _is_external_effect_entry(entry: Dictionary) -> bool:
 	if entry.get("allow_while_negated", false) == true:
 		return false
-	return entry.get("source_card", null) != self
+	var source_card := entry.get("source_card", null) as Card
+	if source_card != null and source_card.card_type == CardType.EQUIPMENT:
+		return false
+	return source_card != self
 
 func _is_blocked_by_source_immunity(entry: Dictionary) -> bool:
 	if entry.get("blocked_by_source_immunity", false) != true:
@@ -1692,11 +1786,41 @@ func get_subtypes() -> Array[String]:
 	return types
 
 func get_underlying_subtypes() -> Array[String]:
-	return field_subtypes if not field_subtypes.is_empty() else card_types
+	var base_types := field_subtypes if not field_subtypes.is_empty() else card_types
+	var result := base_types.duplicate()
+	for buff in _get_effective_buffs():
+		for type_name in buff.get("granted_types", []):
+			if type_name not in result:
+				result.append(type_name)
+	return result
 
 func replace_field_subtypes(subtypes: Array[String]) -> void:
 	field_subtypes = subtypes.duplicate()
 	_emit_visual_state_changed()
+
+# The enum-backed card class is authoritative. card_types holds real subtypes
+# and non-derivable rules markers, so class strings such as "Power" or "Charm"
+# are derived here instead of being duplicated in every card script.
+func get_base_classification_types() -> Array[String]:
+	var classifications: Array[String] = []
+	match card_type:
+		CardType.CREATURE:
+			classifications.append("Creature")
+		CardType.SPELL:
+			classifications.append("Spell")
+		CardType.EQUIPMENT:
+			classifications.append("Equipment")
+		CardType.STRUCTURE:
+			classifications.append("Structure")
+		CardType.HEX:
+			classifications.append("Hex")
+		CardType.POWER:
+			classifications.append("Power")
+		CardType.CHARM:
+			classifications.append("Charm")
+		CardType.GOD:
+			classifications.append("God")
+	return classifications
 
 func has_type(type_name: String) -> bool:
 	if type_name == "Physical":
@@ -1706,6 +1830,8 @@ func has_type(type_name: String) -> bool:
 	if _has_suppressed_type(type_name):
 		return false
 	if _has_granted_type(type_name):
+		return true
+	if type_name in get_base_classification_types():
 		return true
 	if CardSubtypes.includes(get_subtypes(), type_name):
 		return true
@@ -1742,6 +1868,12 @@ func remove_status_effects_with_flag(flag_name: String) -> void:
 		_emit_visual_state_changed()
 
 func prevents_interception() -> bool:
+	return false
+
+# Attack-prevention abilities (Warding Stone, Ragnarok, Dromi, etc.) cannot
+# stop a creature whose controller has this. The creature still needs to meet
+# all normal attack requirements (stance, row, actions, mana, timing).
+func cannot_be_prevented_from_attacking() -> bool:
 	return false
 
 # Veil of Night (Aphrodite Skotia): your stealth creatures may intercept
@@ -1927,6 +2059,9 @@ func reset_creature_action_state() -> void:
 		_emit_visual_state_changed()
 
 func get_max_minor_creature_actions_per_turn() -> int:
+	for buff in _get_effective_buffs():
+		if buff.get("suppresses_minor_actions", false):
+			return 0
 	return DEFAULT_MINOR_CREATURE_ACTIONS_PER_TURN
 
 func get_max_minor_creature_actions_before_major() -> int:
@@ -1934,6 +2069,34 @@ func get_max_minor_creature_actions_before_major() -> int:
 
 func can_take_minor_creature_action_after_major() -> bool:
 	return false
+
+# Ranged is a passive ability printed on Archers and also granted by Archer typing.
+func has_ranged() -> bool:
+	if not is_creature_card() or abilities_suppressed_by_effects():
+		return false
+	if ranged or has_type("Archer"):
+		return true
+	for buff in _get_effective_buffs():
+		if bool(buff.get("grants_ranged", false)):
+			return true
+	for equip in equipment:
+		if equip != null and equip.has_method("grants_ranged_to_equipped_creature") \
+				and equip.grants_ranged_to_equipped_creature(self):
+			return true
+	return false
+
+# A null target asks whether this creature can declare any attack from its row.
+func can_attack_from_current_position(target: Variant = null) -> bool:
+	return can_attack_from_zone(current_zone, target)
+
+func can_attack_from_zone(zone: Zone, target: Variant = null) -> bool:
+	if zone == null:
+		return false
+	if zone.zone_type == Zone.ZoneType.FRONTLINE:
+		return true
+	if zone.zone_type != Zone.ZoneType.RESERVE or not has_ranged():
+		return false
+	return target == null or (target is Card and target.card_type in [CardType.CREATURE, CardType.STRUCTURE])
 
 func is_in_attacking_stance() -> bool:
 	return creature_mode == CreatureMode.AGGRESSIVE and not is_face_down and not is_stealth
@@ -2018,7 +2181,13 @@ func spend_minor_creature_action(marked_as_move: bool = false) -> void:
 		_emit_visual_state_changed()
 
 func spend_creature_summon_actions(stealth: bool = false) -> void:
-	spend_minor_creature_action()
+	if get_max_minor_creature_actions_per_turn() == 0:
+		# A suppressed minor action still counts as used if the effect ends later this turn.
+		creature_minor_actions_used += 1
+		has_acted_this_turn = true
+		_emit_visual_state_changed()
+	else:
+		spend_minor_creature_action()
 	if stealth:
 		spend_major_creature_action()
 

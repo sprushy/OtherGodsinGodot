@@ -13,7 +13,8 @@ func _init() -> void:
 	speed = 2
 	resilience = 13
 	strength = 21
-	ability_text = ""
+	ranged = true
+	ability_text = "[b]Ranged[/b]"
 	flavor_text = "Guardian of the end of the world"
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"

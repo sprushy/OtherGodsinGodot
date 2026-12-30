@@ -4,7 +4,7 @@ This folder contains runtime textures and source-pack intake for stealth fog exp
 
 ## Runtime-Referenced Textures
 
-These are currently loaded by `scripts/three_d/Main3D.gd`:
+These are currently loaded by `scripts/ui/StealthFogOverlay.gd` and `assets/forest_card_test/duel/other_gods_card/stealth/card_stealth.gd`:
 
 - `lelu_smoke_b7.png` - soft smoke silhouette mask.
 - `lelu_cloud_noise_tiled.png` - broad moving cloud density.

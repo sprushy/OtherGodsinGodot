@@ -14,7 +14,7 @@ func _init() -> void:
 	flavor_text = ""
 	artist = "David Revoy"
 	art_path = "res://images/card_art/hexes/foolish_optimism_crop.jpg"
-	ability_text = "Force your opponent's lowest lvl face-up frontline creature to attack your highest lvl face-up frontline creature."
+	ability_text = "Move an opposing creature to the frontline and force it to attack your highest Lvl creature."
 
 func resolve(game_manager: GameManager, _target = null) -> void:
 	if game_manager == null:
@@ -35,10 +35,21 @@ func resolve_with_choices(game_manager: GameManager, attacker: Card, defender: C
 		return "%s fizzles: the chosen attacker is no longer on the field." % card_name
 	if defender.current_zone == null or not defender.current_zone.is_board_zone():
 		return "%s fizzles: the chosen defender is no longer on the field." % card_name
-	if not _is_face_up_board_creature(attacker):
+	if attacker.card_type != Card.CardType.CREATURE or attacker.is_god:
 		return "%s fizzles: the chosen attacker is no longer a face-up creature on the field." % card_name
 	if not _is_face_up_board_creature(defender):
 		return "%s fizzles: the chosen defender is no longer a face-up creature on the field." % card_name
+	if attacker.current_zone.zone_type == Zone.ZoneType.RESERVE:
+		var open_zone: Zone = null
+		for zone in attacker.get_controller().frontline_zones:
+			if zone.cards.is_empty():
+				open_zone = zone
+				break
+		if open_zone == null:
+			return card_name + " fizzles: no open frontline zone."
+		attacker.get_controller().move_card(attacker, open_zone)
+	if attacker.is_stealth or attacker.is_face_down:
+		attacker.reveal(game_manager)
 	if not _can_force_attack(game_manager, attacker, defender):
 		return "%s fizzles: %s cannot legally attack %s." % [card_name, attacker.card_name, defender.card_name]
 
@@ -76,24 +87,17 @@ func send_to_graveyard_if_needed() -> void:
 func get_forced_attacker_candidates(game_manager: GameManager) -> Array[Card]:
 	var controller := _get_spell_controller(game_manager)
 	var opponent := game_manager.get_opponent(controller) if game_manager != null and controller != null else null
-	return _get_face_up_frontline_creatures(opponent)
+	return _get_opposing_board_creatures(opponent)
 
 func get_forced_defender_candidates(game_manager: GameManager) -> Array[Card]:
 	var controller := _get_spell_controller(game_manager)
-	return _get_face_up_frontline_creatures(controller)
+	return _get_face_up_board_creatures(controller)
 
 func get_lowest_level_attacker_choices(game_manager: GameManager) -> Array[Card]:
 	var candidates := get_forced_attacker_candidates(game_manager)
 	if candidates.is_empty():
 		return []
-	var lowest_level := candidates[0].get_effective_level()
-	for creature in candidates:
-		lowest_level = mini(lowest_level, creature.get_effective_level())
-	var ties: Array[Card] = []
-	for creature in candidates:
-		if creature.get_effective_level() == lowest_level:
-			ties.append(creature)
-	return ties
+	return candidates
 
 func get_highest_level_defender_choices(game_manager: GameManager) -> Array[Card]:
 	var candidates := get_forced_defender_candidates(game_manager)
@@ -126,6 +130,26 @@ func _get_spell_controller(game_manager: GameManager) -> Player:
 	if game_manager != null:
 		return game_manager.current_player
 	return null
+
+func _get_opposing_board_creatures(player: Player) -> Array[Card]:
+	var creatures: Array[Card] = []
+	if player == null:
+		return creatures
+	for zone in player.frontline_zones + player.reserve_zones:
+		for card in zone.cards:
+			if card != null and card.card_type == Card.CardType.CREATURE and not card.is_god:
+				creatures.append(card)
+	return creatures
+
+func _get_face_up_board_creatures(player: Player) -> Array[Card]:
+	var creatures: Array[Card] = []
+	if player == null:
+		return creatures
+	for zone in player.frontline_zones + player.reserve_zones:
+		for card in zone.cards:
+			if card != null and card.card_type == Card.CardType.CREATURE and not card.is_god and not card.is_face_down and not card.is_stealth and not card.is_prepared:
+				creatures.append(card)
+	return creatures
 
 func _get_face_up_frontline_creatures(player: Player) -> Array[Card]:
 	var creatures: Array[Card] = []
@@ -191,11 +215,12 @@ func _can_force_attack(game_manager: GameManager, attacker: Card, defender: Card
 	var attacker_controller := attacker.get_controller()
 	if attacker_controller == null:
 		return false
-	if game_manager.attack_restrictions.has(attacker_controller):
+	var ignores_attack_prevention := attacker.cannot_be_prevented_from_attacking()
+	if not ignores_attack_prevention and game_manager.attack_restrictions.has(attacker_controller):
 		return false
 	if attacker.is_sleeping:
 		return false
-	if not attacker.get_status_effect("cannot_attack").is_empty():
+	if not ignores_attack_prevention and not attacker.get_status_effect("cannot_attack").is_empty():
 		return false
 	if attacker.current_zone == null or attacker.current_zone.zone_type != Zone.ZoneType.FRONTLINE:
 		return false

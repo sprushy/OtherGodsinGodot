@@ -100,6 +100,7 @@ const CARD_SCRIPT_PATHS := [
 	"res://scripts/cards/Creatures/Isimud.gd",
 	"res://scripts/cards/Creatures/JiangZiyaFisherOfKings.gd",
 	"res://scripts/cards/Creatures/Jiaolong.gd",
+	"res://scripts/cards/Creatures/JormungandrTheWorldSerpent.gd",
 	"res://scripts/cards/Creatures/TianlongHolyDragon.gd",
 	"res://scripts/cards/Creatures/PaiLongAutumnKing.gd",
 	"res://scripts/cards/Creatures/KurJara.gd",
@@ -116,6 +117,8 @@ const CARD_SCRIPT_PATHS := [
 	"res://scripts/cards/Creatures/Mopsus.gd",
 	"res://scripts/cards/Creatures/Muninn.gd",
 	"res://scripts/cards/Creatures/NergalLion.gd",
+	"res://scripts/cards/Creatures/Nidhoggr.gd",
+	"res://scripts/cards/Creatures/NidhoggrCorpseToken.gd",
 	"res://scripts/cards/Creatures/Nagual.gd",
 	"res://scripts/cards/Creatures/Nimue.gd",
 	"res://scripts/cards/Creatures/Pegasus.gd",
@@ -413,6 +416,11 @@ static func _get_card_name_aliases(card: Card) -> Array[String]:
 	if card == null:
 		return aliases
 	aliases.append(str(card.card_name))
+	if card is Aurboda:
+		aliases.append("Aurbo" + char(240) + "a")
+		aliases.append("Aurboda")
+	elif card is GarmWatchdogOfHel:
+		aliases.append("Garm, Watchdog of Hel")
 	if card.has_method("get_normalized_card_name"):
 		aliases.append(str(card.get_normalized_card_name()))
 	if card.has_method("get_ascii_card_name"):

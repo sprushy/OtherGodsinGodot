@@ -20,7 +20,7 @@ extends RefCounted
 #   a bonus even at card parity.
 # - "balanced": no posture pressure; scoring runs at neutral weights.
 #
-# God Death is folded into both clocks: a player without a face-up awake god
+# God Death is folded into both clocks: a player without a face-up god
 # bleeds 7 followers at every own upkeep (and skips the automatic upkeep mana
 # gain) no matter what either board blocks, so the bleeding side's clock is
 # real even behind a wall.
@@ -111,7 +111,7 @@ static func _sustained_push(bot) -> int:
 		if attacker.current_zone == null or attacker.current_zone not in bot.bot_player.frontline_zones:
 			continue
 		if attacker.creature_mode != Card.CreatureMode.AGGRESSIVE or attacker.is_sleeping \
-				or attacker.has_status_effect("cannot_attack"):
+				or (not attacker.cannot_be_prevented_from_attacking() and attacker.has_status_effect("cannot_attack")):
 			continue
 		var damage: int = bot._get_direct_follower_damage(attacker)
 		potential += damage

@@ -17,22 +17,10 @@ func _init() -> void:
 	speed = 1
 	level = 1
 	targets = true
-	ability_text = "Pay %d mana. If equipped to a Mage, put a creature to [b]Sleep[/b] until end of turn. If equipped to a Shaman, it may instead switch a defensive creature to aggressive stance until end of turn. Only Mages and Shamans can equip Gambanteinn." % ACTIVATION_COST
+	ability_text = "%d mana: Equipped Mages may put a creature to [b]Sleep[/b] until your next upkeep. Shamans may instead switch a creature's stance." % ACTIVATION_COST
 	flavor_text = ""
 	artist = "Lorinda Tomko"
 	art_path = "res://images/card_art/equipment/gambanteinn_ai_edit.png"
-
-func can_equip_to(creature: Card) -> bool:
-	return super.can_equip_to(creature) and _is_valid_bearer(creature)
-
-func get_cannot_equip_reason(creature: Card) -> String:
-	if creature == null:
-		return super.get_cannot_equip_reason(creature)
-	if not creature.can_receive_equipment():
-		return super.get_cannot_equip_reason(creature)
-	if not _is_valid_bearer(creature):
-		return card_name + " can only be equipped to Mages and Shamans."
-	return super.get_cannot_equip_reason(creature)
 
 func get_activation_label() -> String:
 	return "Use Gambanteinn"
@@ -72,7 +60,7 @@ func get_valid_targets(game_manager: GameManager) -> Array[Card]:
 						continue
 					valid_targets.append(card)
 					continue
-				if can_force_aggressive and card.creature_mode != Card.CreatureMode.AGGRESSIVE:
+				if can_force_aggressive:
 					valid_targets.append(card)
 	return valid_targets
 
@@ -107,11 +95,13 @@ func activate(game_manager: GameManager, target: Card = null) -> void:
 
 	_track_pending_effect(game_manager, target, chosen_mode)
 	if chosen_mode == MODE_FORCE_AGGRESSIVE:
-		target.creature_mode = Card.CreatureMode.AGGRESSIVE
-		game_manager.note_player_feedback("%s forces %s into aggressive stance until end of turn." % [card_name, target.get_target_log_display_name(game_manager.get_feedback_viewer())])
+		if target.is_stealth or target.is_face_down:
+			target.reveal(game_manager)
+		target.creature_mode = Card.CreatureMode.DEFENSIVE if target.creature_mode == Card.CreatureMode.AGGRESSIVE else Card.CreatureMode.AGGRESSIVE
+		game_manager.note_player_feedback("%s changes %s's stance." % [card_name, target.get_target_log_display_name(game_manager.get_feedback_viewer())])
 	else:
 		target.apply_sleep(self)
-		game_manager.note_player_feedback("%s puts %s to sleep until end of turn." % [card_name, target.get_target_log_display_name(game_manager.get_feedback_viewer())])
+		game_manager.note_player_feedback("%s puts %s to sleep until your next upkeep." % [card_name, target.get_target_log_display_name(game_manager.get_feedback_viewer())])
 
 func on_removed(_game_manager: GameManager) -> void:
 	if _pending_end_turn_effects.is_empty():
@@ -123,9 +113,9 @@ func get_effect_summary_lines() -> Array[String]:
 	if bearer == null:
 		return lines
 	if bearer.has_type("Mage"):
-		lines.append("Mage bearer: pay %d to sleep a creature until end of turn" % ACTIVATION_COST)
+		lines.append("Mage bearer: %d mana to Sleep a creature until your next upkeep" % ACTIVATION_COST)
 	if bearer.has_type("Shaman"):
-		lines.append("Shaman bearer: may switch a creature to aggressive until end of turn")
+		lines.append("Shaman bearer: may switch a creature's stance")
 	return lines
 
 func _get_active_bearer() -> Card:
@@ -144,7 +134,7 @@ func _resolve_mode_for_target(bearer: Card, target: Card) -> String:
 	if bearer == null or target == null:
 		return ""
 	var can_sleep := bearer.has_type("Mage")
-	var can_force_aggressive := bearer.has_type("Shaman") and target.creature_mode != Card.CreatureMode.AGGRESSIVE
+	var can_force_aggressive := bearer.has_type("Shaman")
 	if can_force_aggressive and not can_sleep:
 		return MODE_FORCE_AGGRESSIVE
 	if can_sleep and not can_force_aggressive:
@@ -170,24 +160,21 @@ func _track_pending_effect(game_manager: GameManager, target: Card, mode: String
 func _ensure_turn_end_listener(game_manager: GameManager) -> void:
 	if game_manager == null:
 		return
-	if _listening_game_manager == game_manager and game_manager.global_turn_ended.is_connected(_on_global_turn_end):
+	if _listening_game_manager == game_manager and game_manager.global_turn_started.is_connected(_on_global_turn_end):
 		return
 	_disconnect_turn_end_listener()
 	_listening_game_manager = game_manager
-	game_manager.global_turn_ended.connect(_on_global_turn_end)
+	game_manager.global_turn_started.connect(_on_global_turn_end)
 
 func _disconnect_turn_end_listener() -> void:
-	if _listening_game_manager != null and _listening_game_manager.global_turn_ended.is_connected(_on_global_turn_end):
-		_listening_game_manager.global_turn_ended.disconnect(_on_global_turn_end)
+	if _listening_game_manager != null and _listening_game_manager.global_turn_started.is_connected(_on_global_turn_end):
+		_listening_game_manager.global_turn_started.disconnect(_on_global_turn_end)
 	_listening_game_manager = null
 
-func _on_global_turn_end(ending_turn_number: int, ending_player: Player) -> void:
+func _on_global_turn_end(turn_number: int, starting_player: Player) -> void:
 	var remaining_effects: Array[Dictionary] = []
 	for entry in _pending_end_turn_effects:
-		if int(entry.get("return_turn_number", -1)) != ending_turn_number:
-			remaining_effects.append(entry)
-			continue
-		if entry.get("ending_player") != ending_player:
+		if int(entry.get("return_turn_number", -1)) >= turn_number or entry.get("ending_player") != starting_player:
 			remaining_effects.append(entry)
 			continue
 		_resolve_pending_effect(entry)
@@ -201,6 +188,5 @@ func _resolve_pending_effect(entry: Dictionary) -> void:
 		return
 	var mode := str(entry.get("mode", ""))
 	if mode == MODE_FORCE_AGGRESSIVE:
-		target.creature_mode = int(entry.get("previous_mode", Card.CreatureMode.DEFENSIVE)) as Card.CreatureMode
 		return
 	target.remove_status_effects_from_source_card(self, "sleep")

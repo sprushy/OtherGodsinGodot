@@ -58,6 +58,12 @@ const ROW_Z := [[-0.050, -0.146], [0.045, 0.146]]
 const BOT_LANE_PRIORITY := [3, 2, 4, 1, 5, 0, 6]
 const STARTING_FRONTLINE := [["harii_warrior", "valkyrie_warrior"], ["brown_bear", "lesser_mushussu"]]
 const PLAYER_ENDS := [Vector3(0.0, BOARD_Y, -0.233), Vector3(0.0, BOARD_Y, 0.233)]
+## Direct strikes target the full band beyond the far field row. The small gap
+## keeps that band from stealing drops on the back edge of the reserve row.
+const DIRECT_ZONE_HALF_WIDTH := 0.228
+const DIRECT_ZONE_NEAR_Z := 0.194
+const DIRECT_ZONE_FAR_Z := 0.266
+const DIRECT_ROW_GAP := 0.004
 const GRAVE_MARKERS := [^"GraveNear", ^"GraveFar"]
 const GRAVE_POSITIONS := [Vector3(-0.2625, 0.009, -0.101), Vector3(0.2625, 0.009, 0.101)]
 const GRAVE_FLOOR_DROP := 0.0156
@@ -91,7 +97,6 @@ const Mode := CARD_DATA.Mode
 @onready var _grave_cards_root: Node3D = $GraveCards
 @onready var _zone_marks_root: Node3D = $ZoneMarks
 @onready var _trail: MeshInstance3D = $AttackTrail
-@onready var _trail_material: ShaderMaterial = _trail.material_override
 @onready var _trail_animation: AnimationPlayer = $TrailAnimation
 @onready var _impact: Node3D = $Impact
 @onready var _flash: MeshInstance3D = $Impact/Flash
@@ -216,6 +221,12 @@ func _connect_hud() -> void:
 	_hud.hand_right_clicked.connect(_on_hand_right_clicked)
 	_hud.hand_hovered.connect(_on_hand_hovered)
 	_hud.inspector_dismissed.connect(func() -> void: _pinned_card_key = "")
+	_hud.follower_display_changed.connect(_on_follower_display_changed)
+
+
+func _on_follower_display_changed(side: int, value: int, animated: bool) -> void:
+	if animated:
+		life_changed.emit(side, clampf(float(value) / float(STARTING_FOLLOWERS), 0.0, 1.0))
 
 
 # --- Board geometry & static visuals ----------------------------------------
@@ -237,8 +248,14 @@ func _build_slot_marks() -> void:
 				lanes.append(mark)
 			rows.append(lanes)
 		_slot_marks.append(rows)
-		var direct := _make_mark("DirectTarget_%d" % side, Vector2(0.32, 0.055), 0, COLOR_DIRECT)
-		direct.position = PLAYER_ENDS[side] + Vector3.UP * 0.0022
+		var direct := _make_mark(
+			"DirectTarget_%d" % side,
+			Vector2(DIRECT_ZONE_HALF_WIDTH * 2.0, DIRECT_ZONE_FAR_Z - DIRECT_ZONE_NEAR_Z),
+			0,
+			COLOR_DIRECT
+		)
+		var direct_z := (DIRECT_ZONE_NEAR_Z + DIRECT_ZONE_FAR_Z) * 0.5
+		direct.position = Vector3(0.0, BOARD_Y + 0.0022, direct_z * (1.0 if side == 1 else -1.0))
 		_direct_marks[side] = direct
 
 
@@ -513,7 +530,7 @@ func _seed_frontline(side: int) -> void:
 	for index in range(lineup.size()):
 		var definition: String = lineup[index]
 		var deck: Array = _decks[side]
-		var deck_index := deck.find_custom(func(card) -> bool: return card.def_id == definition)
+		var deck_index := deck.find_custom(func(entry) -> bool: return entry.def_id == definition)
 		if deck_index < 0:
 			continue
 		var card = deck.pop_at(deck_index)
@@ -581,6 +598,7 @@ func _begin_turn(side: int) -> void:
 
 	# Fatigue from turn 98 onward.
 	if _turn_number >= FATIGUE_START_TURN:
+		@warning_ignore("integer_division")
 		var fatigue := 7 * (1 + int((_turn_number - FATIGUE_START_TURN) / 7))
 		_change_followers(side, -fatigue)
 		_hud.add_log("Turn %d Fatigue: %s loses %d Followers." % [_turn_number, _side_name(side), fatigue])
@@ -1084,9 +1102,9 @@ func _slot_at(screen_point: Vector2) -> Dictionary:
 						result = {"kind": "slot", "side": side, "row": row, "lane": lane, "point": sp}
 	if not result.is_empty():
 		return result
-	# Direct attack drop zone near enemy end.
+	# Direct attack drop zone: the whole band beyond the far field row.
 	var enemy_end: Vector3 = PLAYER_ENDS[1]
-	if absf(p.x) <= 0.19 and absf(p.z - enemy_end.z) <= 0.052:
+	if absf(p.x) <= DIRECT_ZONE_HALF_WIDTH and p.z >= DIRECT_ZONE_NEAR_Z and p.z <= DIRECT_ZONE_FAR_Z:
 		return {"kind": "direct", "side": 1, "point": enemy_end}
 	return {}
 
@@ -1629,7 +1647,10 @@ func _execute_attack(attackers: Array, original_target) -> void:
 
 	# Compute OG combat outcome.
 	var outcome := _resolve_combat_math(attackers, target)
-	await _play_attack_animation(attackers, target, outcome)
+	var damage_tweens: Array = await _play_attack_animation(attackers, target, outcome)
+	for damage_tween in damage_tweens:
+		if damage_tween is Tween and (damage_tween as Tween).is_valid() and (damage_tween as Tween).is_running():
+			await (damage_tween as Tween).finished
 
 	# Apply Followers changes & destruction.
 	var f_deltas: Array = outcome.follower_deltas
@@ -1765,12 +1786,13 @@ func _element_for_card(card) -> StringName:
 	return &"dve"
 
 
-func _play_attack_animation(attackers: Array, target, outcome: Dictionary) -> void:
+func _play_attack_animation(attackers: Array, target, outcome: Dictionary) -> Array:
+	var damage_tweens: Array = []
 	var primary = attackers[0]
 	var source: Node3D = primary.node
 	if source == null or not is_instance_valid(source):
 		_hud.add_log(str(outcome.log))
-		return
+		return damage_tweens
 	var atk_side: int = primary.side
 	var def_side: int = 1 - atk_side
 	var direct := bool(outcome.direct)
@@ -1860,9 +1882,14 @@ func _play_attack_animation(attackers: Array, target, outcome: Dictionary) -> vo
 
 	var f_deltas: Array = outcome.follower_deltas
 	for s in range(2):
-		if int(f_deltas[s]) < 0:
+		var delta := int(f_deltas[s])
+		if delta < 0:
 			_stages.react_to_damage(PLAYER_ENDS[s])
 			_play_sound(BATTLE_METERS[s])
+			var damage_origin := _follower_damage_origin(s, attackers, target, outcome, destination)
+			var damage_tween: Tween = _hud.animate_follower_damage(s, absi(delta), damage_origin, direct)
+			if damage_tween != null:
+				damage_tweens.append(damage_tween)
 
 	_hud.add_log(str(outcome.log))
 	await get_tree().create_timer(0.24 if heavy else 0.16).timeout
@@ -1884,6 +1911,32 @@ func _play_attack_animation(attackers: Array, target, outcome: Dictionary) -> vo
 		if card != null and is_instance_valid(card.node):
 			await _play_destruction(card.node, card.side)
 			await _settle_grave_card(card.node, card.side)
+	return damage_tweens
+
+
+## Screen-space launch point for the −N follower readout: the losing creature's
+## combat stat box, or the direct-strike impact point on the far/near end.
+func _follower_damage_origin(side: int, attackers: Array, target, outcome: Dictionary, destination: Vector3) -> Vector2:
+	var camera := get_viewport().get_camera_3d()
+	var direct := bool(outcome.get("direct", false))
+	var attacker_side: int = int(attackers[0].side)
+	var focus: Node3D = null
+	if side == attacker_side:
+		focus = attackers[0].node
+	elif not direct and target != null:
+		focus = target.node
+	var point := destination
+	if focus != null and is_instance_valid(focus) and focus.is_inside_tree():
+		if focus.has_method(&"combat_stat_center"):
+			point = focus.call(&"combat_stat_center")
+		else:
+			point = focus.global_position
+	elif direct:
+		point += Vector3.UP * 0.03
+	if camera != null and not camera.is_position_behind(point):
+		return camera.unproject_position(point)
+	var view := get_viewport().get_visible_rect().size
+	return Vector2(view.x * 0.5, view.y * (0.70 if side == 0 else 0.30))
 
 
 func _flight_position(progress: float, start: Vector3, end: Vector3) -> Vector3:

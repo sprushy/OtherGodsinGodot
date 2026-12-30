@@ -30,7 +30,7 @@ func _init() -> void:
 	strength = 24
 	sacrifice_cost = 0
 	targets = true
-	ability_text = "[b]Transform[/b] ([b]Activate[/b]): Twice per turn, choose a friendly Norse Warrior and change it to an Animal subtype, or choose a friendly Animal and change it to a Norse Human Warrior."
+	ability_text = "[b]Transform[/b]: Twice per turn, choose a friendly Norse Warrior and change it to an Animal subtype, or choose a friendly Animal and change it to a Norse Human Warrior."
 	culture = "Norse"
 	artist = "Ricardo Zoppello"
 	art_path = "res://images/card_art/creatures/HariiShamanEdit.png"

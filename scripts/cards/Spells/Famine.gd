@@ -16,7 +16,7 @@ func _init() -> void:
 	culture = "Neutral"
 	artist = "Lorinda Tomko"
 	art_path = ART_PATH
-	ability_text = "Reveal all face-down creatures. Destroy all non-spirit creatures on the field."
+	ability_text = "[b]Reveal[/b] all face-down creatures. Destroy all non-spirit creatures on the field."
 
 func resolve(game_manager: GameManager, _target = null) -> void:
 	if game_manager == null:

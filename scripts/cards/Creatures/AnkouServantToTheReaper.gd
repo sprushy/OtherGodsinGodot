@@ -6,7 +6,7 @@ const ART_PATH := "res://images/card_art/creatures/ankou_servant_to_the_reaper.p
 func _init() -> void:
 	super._init()
 	card_name = "Ankou, Servant to the Reaper"
-	card_types = ["Monster", "Ghoul", "Creature"]
+	card_types = ["Monster", "Ghoul"]
 	level = 4
 	mana_cost = 0
 	sacrifice_cost = 1
@@ -15,7 +15,7 @@ func _init() -> void:
 	strength = 24
 	# flavor_text = "Where Ankou walks, the dead are counted."
 	flavor_text = ""
-	ability_text = "Reap: [b]Slay[/b]: Draw a card."
+	ability_text = "[b]Reap[/b]: [b]Slay[/b]: Draw a card."
 	culture = "Triskelion"
 	art_path = ART_PATH
 

@@ -39,7 +39,7 @@ func get_available_warband_zones() -> Array[Zone]:
 	var controller := get_controller()
 	if controller == null:
 		return zones
-	for zone in controller.frontline_zones:
+	for zone in controller.get_creature_summon_frontline_zones():
 		if zone != null and zone.cards.is_empty():
 			zones.append(zone)
 	for zone in controller.reserve_zones:

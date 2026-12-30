@@ -17,7 +17,7 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 config/name="OtherGods"
 config/version="v0.2.572"
 run/main_scene="res://scenes/main_3d.tscn"
-config/features=PackedStringArray("4.8", "Forward Plus")
+config/features=PackedStringArray("4.8", "GL Compatibility")
 boot_splash/bg_color=Color(0.018, 0.022, 0.038, 1)
 boot_splash/show_image=false
 config/icon="res://images/export_icons/nergal_lion_export_256.png"
@@ -47,8 +47,15 @@ mouse_cursor/custom_image_hotspot.windows=Vector2(5.1, 4.24)
 
 enabled=PackedStringArray("res://addons/godot_mcp/plugin.cfg")
 
+[gui]
+
+theme/custom="res://scripts/ui/ReadableTooltips.tres"
+
 [rendering]
 
 rendering_device/driver.windows="d3d12"
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
+anti_aliasing/quality/msaa_3d=2
 renderer/rendering_method.android="gl_compatibility"

@@ -94,6 +94,9 @@ var player_peer_ids: Dictionary = {}
 var spectator_peer_ids: Array[int] = []
 var spectator_visible_player_indices_by_peer: Dictionary = {}
 var spectator_perspective_by_peer: Dictionary = {}
+## Encoded-size estimate accumulated by the payload shape walk. Only meaningful
+## between the reset and the read inside _get_network_payload_rejection_reason.
+var _payload_shape_size_estimate: int = 0
 
 ## The local player index on this machine (-1 until assigned).
 var local_player_index: int = -1
@@ -553,12 +556,10 @@ func notify_match_join_denied(reason: String) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func broadcast_event(event_type: String, data: Dictionary) -> void:
-	var rejection_reason := get_game_event_payload_rejection_reason(event_type, data)
-	if not rejection_reason.is_empty():
-		_trace("rejected incoming game event payload %s: %s" % [event_type, rejection_reason])
-		if event_type == "full_state":
-			push_warning("Match transport rejected an incoming state snapshot: %s" % rejection_reason)
-		return
+	# Only the authority (the match server) may call this, and it already ran
+	# get_game_event_payload_rejection_reason on everything it sends. Repeating
+	# the walk here cost every remote client a full pass over each snapshot, so
+	# the receiving side trusts the sender the same way the loopback host does.
 	game_event_received.emit(event_type, data)
 
 ## Server broadcasts the same event to every connected remote peer.
@@ -787,6 +788,7 @@ func _reject_match_join_payload(peer_id: int, reason: String) -> void:
 func _get_network_payload_rejection_reason(payload, max_bytes: int) -> String:
 	if not (payload is Dictionary):
 		return "Payload must be a dictionary."
+	_payload_shape_size_estimate = 0
 	var shape_reason := _get_payload_shape_rejection_reason(
 		payload,
 		0,
@@ -796,11 +798,22 @@ func _get_network_payload_rejection_reason(payload, max_bytes: int) -> String:
 	)
 	if not shape_reason.is_empty():
 		return shape_reason
-	var byte_count := JSON.stringify(payload).to_utf8_buffer().size()
+	# The shape walk already counted the payload. It counts every number at
+	# its widest, which over-estimates the snapshots the server builds, but it
+	# cannot see JSON escaping, so it is only trusted with headroom. Anything
+	# that could be near the limit is still measured exactly.
+	if _payload_shape_size_estimate * 5 <= max_bytes * 4:
+		return ""
+	# Key order does not change the encoded size, so skip the sort.
+	var byte_count := JSON.stringify(payload, "", false).to_utf8_buffer().size()
 	if byte_count > max_bytes:
 		return "Payload is too large (%d/%d bytes)." % [byte_count, max_bytes]
 	return ""
 
+## Depth-first shape walk that also accumulates _payload_shape_size_estimate.
+## A full_state snapshot carries tens of thousands of nodes and both the send
+## and the receive walk all of them, so leaves are checked inline where their
+## parent finds them and only containers pay for a script call.
 func _get_payload_shape_rejection_reason(
 	value,
 	depth: int,
@@ -810,34 +823,109 @@ func _get_payload_shape_rejection_reason(
 ) -> String:
 	if depth > max_depth:
 		return "Payload is too deeply nested."
-	match typeof(value):
-		TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_FLOAT:
-			return ""
+	var value_type := typeof(value)
+	var child_depth := depth + 1
+	if value_type == TYPE_DICTIONARY:
+		var dictionary := value as Dictionary
+		if dictionary.size() > max_items:
+			return "Payload dictionary has too many items."
+		var keys := dictionary.keys()
+		if child_depth > max_depth and not keys.is_empty():
+			# The first key is entered at child_depth before anything else.
+			return "Payload key is invalid: Payload is too deeply nested."
+		var values := dictionary.values()
+		# Leaves add to this local tally and child containers add their own
+		# when they finish, so the member is written once per container.
+		var size := 2
+		for index in keys.size():
+			var key = keys[index]
+			var key_type := typeof(key)
+			var key_reason := ""
+			if key_type == TYPE_STRING:
+				var key_length := (key as String).length()
+				if key_length > max_string_length:
+					key_reason = "Payload string is too long."
+				else:
+					size += key_length + 4
+			elif key_type == TYPE_INT:
+				size += 17
+			elif key_type == TYPE_BOOL or key_type == TYPE_NIL:
+				size += 6
+			elif key_type == TYPE_ARRAY or key_type == TYPE_DICTIONARY:
+				key_reason = _get_payload_shape_rejection_reason(key, child_depth, max_depth, max_items, max_string_length)
+			else:
+				key_reason = _payload_leaf_reason(key, key_type, max_string_length)
+				if key_reason.is_empty():
+					size += 1
+			if not key_reason.is_empty():
+				return "Payload key is invalid: %s" % key_reason
+			var item = values[index]
+			var item_type := typeof(item)
+			if item_type == TYPE_STRING:
+				var item_length := (item as String).length()
+				if item_length > max_string_length:
+					return "Payload string is too long."
+				size += item_length + 3
+			elif item_type == TYPE_INT:
+				size += 16
+			elif item_type == TYPE_BOOL or item_type == TYPE_NIL:
+				size += 5
+			elif item_type == TYPE_ARRAY or item_type == TYPE_DICTIONARY:
+				var item_reason := _get_payload_shape_rejection_reason(item, child_depth, max_depth, max_items, max_string_length)
+				if not item_reason.is_empty():
+					return item_reason
+			else:
+				var item_reason := _payload_leaf_reason(item, item_type, max_string_length)
+				if not item_reason.is_empty():
+					return item_reason
+		_payload_shape_size_estimate += size
+		return ""
+	if value_type == TYPE_ARRAY:
+		var items := value as Array
+		if items.size() > max_items:
+			return "Payload array has too many items."
+		if child_depth > max_depth and not items.is_empty():
+			return "Payload is too deeply nested."
+		var size := 2
+		for item in items:
+			var item_type := typeof(item)
+			if item_type == TYPE_STRING:
+				var item_length := (item as String).length()
+				if item_length > max_string_length:
+					return "Payload string is too long."
+				size += item_length + 3
+			elif item_type == TYPE_INT:
+				size += 16
+			elif item_type == TYPE_BOOL or item_type == TYPE_NIL:
+				size += 5
+			elif item_type == TYPE_ARRAY or item_type == TYPE_DICTIONARY:
+				var item_reason := _get_payload_shape_rejection_reason(item, child_depth, max_depth, max_items, max_string_length)
+				if not item_reason.is_empty():
+					return item_reason
+			else:
+				var item_reason := _payload_leaf_reason(item, item_type, max_string_length)
+				if not item_reason.is_empty():
+					return item_reason
+		_payload_shape_size_estimate += size
+		return ""
+	return _payload_leaf_reason(value, value_type, max_string_length)
+
+## The leaf checks the inline fast paths above do not cover: numbers with a
+## decimal point, StringNames, and anything the transport cannot carry.
+func _payload_leaf_reason(value, value_type: int, max_string_length: int) -> String:
+	match value_type:
+		TYPE_NIL, TYPE_BOOL:
+			_payload_shape_size_estimate += 5
+		TYPE_INT, TYPE_FLOAT:
+			_payload_shape_size_estimate += 16
 		TYPE_STRING, TYPE_STRING_NAME:
-			if str(value).length() > max_string_length:
+			var text_length := str(value).length()
+			if text_length > max_string_length:
 				return "Payload string is too long."
-			return ""
-		TYPE_ARRAY:
-			if (value as Array).size() > max_items:
-				return "Payload array has too many items."
-			for item in value:
-				var item_reason := _get_payload_shape_rejection_reason(item, depth + 1, max_depth, max_items, max_string_length)
-				if not item_reason.is_empty():
-					return item_reason
-			return ""
-		TYPE_DICTIONARY:
-			if (value as Dictionary).size() > max_items:
-				return "Payload dictionary has too many items."
-			for key in (value as Dictionary).keys():
-				var key_reason := _get_payload_shape_rejection_reason(key, depth + 1, max_depth, max_items, max_string_length)
-				if not key_reason.is_empty():
-					return "Payload key is invalid: %s" % key_reason
-				var item_reason := _get_payload_shape_rejection_reason((value as Dictionary)[key], depth + 1, max_depth, max_items, max_string_length)
-				if not item_reason.is_empty():
-					return item_reason
-			return ""
+			_payload_shape_size_estimate += text_length + 3
 		_:
 			return "Payload contains unsupported value type."
+	return ""
 
 func _trace(message: String) -> void:
 	if trace_file_path.is_empty():

@@ -1,57 +1,41 @@
 extends Node3D
 
-const SWORD := preload("res://images/AggressiveSwordOverlay.png")
-const SHIELD := preload("res://images/DefenseShieldOverlay.png")
-const STEALTH_SHIELD := preload("res://images/StealthDefenseShieldOverlay.png")
-const SWORD_MESH := preload("res://assets/forest_card_test/duel/other_gods_card/og_sword.obj")
-const SHIELD_MESH := preload("res://assets/forest_card_test/duel/other_gods_card/og_shield.obj")
-const SWITCH_TO_AGGRESSIVE := preload("res://images/ui/SwitchToAggressiveSymbol.png")
-const SWITCH_TO_DEFENSIVE := preload("res://images/ui/SwitchToDefensiveSymbol.png")
+const CARD_STYLE := preload("res://assets/forest_card_test/duel/card_preview_overlay.gd")
+const SWITCH_TO_AGGRESSIVE := preload("res://assets/forest_card_test/duel/other_gods_card/SwitchToAggressiveSymbol.png")
+const SWITCH_TO_DEFENSIVE := preload("res://assets/forest_card_test/duel/other_gods_card/SwitchToDefensiveSymbol.png")
 const STANCE_SWITCH_SHADER := preload("res://assets/forest_card_test/duel/other_gods_card/stance_switch.gdshader")
-const ICON_SHADER := preload("res://assets/forest_card_test/duel/other_gods_card/other_gods_icon.gdshader")
 const DESIGN_WIDTH := 160.0
-const STAT_AREA_HEIGHT := 42.0
-const STAT_SIZE := Vector2(48.0, 22.0)
-const STAT_FONT_SIZE := 32.0
-const STAT_TOP := 28.0
-const PRIMARY_LEFT := 6.0
-const SECONDARY_LEFT := DESIGN_WIDTH - PRIMARY_LEFT - STAT_SIZE.x
-const ICON_WIDTH := 0.52
-const ICON_LIFT := 0.035
-const STANCE_SWITCH_WIDTH := 0.235
-const INACTIVE_ICON_ALPHA := 0.50
-const STAT_DEPTH := 0.052
-const STAT_BASE := 0.023
+const STAT_AREA_HEIGHT := 35.0
 const TEXTURE_SCALE := 2
-const NORMAL_STAT := Color(0.92, 0.97, 1.0)
-const INCREASED_STAT := Color(0.4, 1.0, 0.4)
-const REDUCED_STAT := Color(1.0, 0.35, 0.35)
+const ROW_INSET := 8.0
+const COLUMN_GAP := 3.0
+const COLUMN_WIDTH := (DESIGN_WIDTH - 2.0 * ROW_INSET - COLUMN_GAP) * 0.5
+const ICON_SIZE := 20.8
+const FONT_SIZE := 61
+const PANEL_INSET := 5.6
+const ICON_GAP := 3.5
+const STANCE_SWITCH_WIDTH := 0.235
+const STAT_DISPLAY_SCALE := 1.35
+## Active stat sits in the right-hand column of the two-column stats sprite.
+const ACTIVE_STAT_CENTER_X := (ROW_INSET + COLUMN_WIDTH * 1.5 + COLUMN_GAP) / DESIGN_WIDTH - 0.5
 
-static var _stat_mesh: ArrayMesh
-static var _stat_material: StandardMaterial3D
+var native_stats := false
 
-var _sword: MeshInstance3D
-var _shield: MeshInstance3D
-var _shield_material: ShaderMaterial
 var _stance_switch: Sprite3D
 var _stats_view: SubViewport
-var _primary: Label
-var _secondary: Label
-var _secondary_slab: MeshInstance3D
+var _stats_sprite: Sprite3D
+var _active_stat: Label
+var _active_icon: TextureRect
 var _values: Vector2i
 var _base_values: Vector2i
 var _defending := false
 var _hovered := false
 var _stealthed := false
-var native_stats := false
+var _stance_switch_enabled := true
 
 
 func configure(card_height: float, strength: int, resilience: int) -> void:
 	var bottom := -card_height * 0.5
-	_sword = _add_icon("Sword", SWORD_MESH, SWORD, bottom)
-	_shield = _add_icon("Shield", SHIELD_MESH, SHIELD, bottom)
-	_shield_material = _shield.material_override as ShaderMaterial
-
 	_stats_view = SubViewport.new()
 	_stats_view.name = "StatViewport"
 	_stats_view.size = Vector2i(DESIGN_WIDTH, STAT_AREA_HEIGHT) * TEXTURE_SCALE
@@ -60,33 +44,64 @@ func configure(card_height: float, strength: int, resilience: int) -> void:
 	_stats_view.gui_disable_input = true
 	add_child(_stats_view)
 
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.08, 0.12, 0.24, 0.9)
-	style.border_color = Color(0.62, 0.8, 1.0, 0.95)
-	style.set_border_width_all(TEXTURE_SCALE)
-	style.set_corner_radius_all(6 * TEXTURE_SCALE)
-	_primary = _add_stat("Primary", PRIMARY_LEFT, style)
-	_secondary = _add_stat("Secondary", SECONDARY_LEFT, style)
-	_secondary.get_parent().hide()
-	_add_stat_slab("PrimaryBadge", PRIMARY_LEFT, bottom)
-	_secondary_slab = _add_stat_slab("SecondaryBadge", SECONDARY_LEFT, bottom)
-	_secondary_slab.hide()
+	var paper := CARD_STYLE.make_parchment_style()
+	paper.modulate_color.a = 0.97
+	paper.content_margin_left = PANEL_INSET * TEXTURE_SCALE
+	paper.content_margin_right = PANEL_INSET * TEXTURE_SCALE
+	paper.content_margin_top = 3.1 * TEXTURE_SCALE
+	paper.content_margin_bottom = 3.1 * TEXTURE_SCALE
+
+	var serif := SystemFont.new()
+	serif.font_names = PackedStringArray(["Times New Roman", "Liberation Serif", "Noto Serif"])
+	serif.font_weight = 700
+	var font := FontVariation.new()
+	font.base_font = serif
+	var line_trim := maxi(0, floori((serif.get_height(FONT_SIZE) - ICON_SIZE * TEXTURE_SCALE) * 0.5))
+	font.spacing_top = -line_trim
+	font.spacing_bottom = -line_trim
+
+	var icon_relief := ShaderMaterial.new()
+	icon_relief.shader = CARD_STYLE.RELIEF_SHADER
+	icon_relief.set_shader_parameter("icon", true)
+	var letter_relief := ShaderMaterial.new()
+	letter_relief.shader = CARD_STYLE.RELIEF_SHADER
+	var badges := HBoxContainer.new()
+	badges.position.x = ROW_INSET * TEXTURE_SCALE
+	badges.size = Vector2(DESIGN_WIDTH - 2.0 * ROW_INSET, STAT_AREA_HEIGHT) * TEXTURE_SCALE
+	badges.add_theme_constant_override("separation", int(COLUMN_GAP * TEXTURE_SCALE))
+	_stats_view.add_child(badges)
+	# Reserve the left column for the stance switch. Speed now lives on the
+	# card's physical left edge, while the active stat stays in its own column.
+	var empty_slot := CenterContainer.new()
+	var active_slot := CenterContainer.new()
+	for slot: CenterContainer in [empty_slot, active_slot]:
+		slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slot.sort_children.connect(_queue_stats_render)
+		badges.add_child(slot)
+	_active_stat = _add_stat(active_slot, "ActiveStat", 1, paper, font, icon_relief, letter_relief)
+	_active_icon = _active_stat.get_parent().get_child(0) as TextureRect
 
 	var stats := _add_sprite("Stats", _stats_view.get_texture(), 5)
-	stats.pixel_size = 1.0 / (DESIGN_WIDTH * TEXTURE_SCALE)
-	stats.position = Vector3(0.0, bottom + STAT_AREA_HEIGHT / (2.0 * DESIGN_WIDTH), STAT_BASE + STAT_DEPTH + 0.002)
+	stats.pixel_size = STAT_DISPLAY_SCALE / (DESIGN_WIDTH * TEXTURE_SCALE)
+	stats.position = Vector3(
+		-ACTIVE_STAT_CENTER_X * (STAT_DISPLAY_SCALE - 1.0),
+		bottom + STAT_AREA_HEIGHT * STAT_DISPLAY_SCALE / (2.0 * DESIGN_WIDTH),
+		0.004
+	)
+	_stats_sprite = stats
+
 	_stance_switch = _add_sprite("StanceSwitch", SWITCH_TO_DEFENSIVE, 6)
 	_stance_switch.pixel_size = STANCE_SWITCH_WIDTH / SWITCH_TO_DEFENSIVE.get_height()
 	_stance_switch.scale.x = float(SWITCH_TO_DEFENSIVE.get_height()) / SWITCH_TO_DEFENSIVE.get_width()
-	_stance_switch.position = Vector3(_stat_center(PRIMARY_LEFT), bottom + 0.325, STAT_BASE + STAT_DEPTH + 0.012)
+	_stance_switch.position = Vector3(-COLUMN_WIDTH / (2.0 * DESIGN_WIDTH), bottom + 0.325, 0.087)
 	var switch_material := ShaderMaterial.new()
 	switch_material.shader = STANCE_SWITCH_SHADER
 	switch_material.render_priority = 6
 	_stance_switch.material_override = switch_material
+
 	_values = Vector2i(strength, resilience)
 	_base_values = _values
-	_update_icons()
-	_refresh()
+	_update_stance()
 
 
 func set_values(strength: int, resilience: int) -> void:
@@ -105,56 +120,34 @@ func set_defending(defending: bool) -> void:
 	if _defending == defending:
 		return
 	_defending = defending
-	_update_icons()
-	_refresh()
+	_update_stance()
 
 
 func set_hovered(hovered: bool) -> void:
-	if _hovered == hovered:
-		return
 	_hovered = hovered
-	_refresh_secondary_visibility()
+	_stance_switch.visible = _stance_switch_enabled and (_hovered or _stealthed)
 
 
-## Swaps the badge's shield to the black stealth shield for stealth-mode creatures.
 func set_stealth(enabled: bool) -> void:
-	if _stealthed == enabled:
-		return
 	_stealthed = enabled
-	if _shield_material != null:
-		_shield_material.set_shader_parameter("artwork", STEALTH_SHIELD if _stealthed else SHIELD)
-	_refresh_secondary_visibility()
+	_stance_switch.visible = _stance_switch_enabled and (_hovered or _stealthed)
 
 
-func _refresh_secondary_visibility() -> void:
-	if _secondary == null or _secondary_slab == null or _stats_view == null:
-		return
-	var panel := _secondary.get_parent() as Control
-	if panel == null:
-		return
-	var show_secondary := _hovered or _stealthed
-	if panel.visible != show_secondary:
-		panel.visible = show_secondary
-		_secondary_slab.visible = show_secondary
-		_update_icons()
-		_stats_view.render_target_update_mode = SubViewport.UPDATE_ONCE
+func set_stance_switch_enabled(enabled: bool) -> void:
+	_stance_switch_enabled = enabled
+	_stance_switch.visible = enabled and (_hovered or _stealthed)
 
 
-func _update_icons() -> void:
-	var secondary_visible := _secondary_slab.visible
-	_sword.position.x = _stat_center(SECONDARY_LEFT if _defending else PRIMARY_LEFT)
-	_shield.position.x = _stat_center(PRIMARY_LEFT if _defending else SECONDARY_LEFT)
-	_sword.visible = not _defending or secondary_visible
-	_shield.visible = _defending or secondary_visible
-	_sword.material_override.set_shader_parameter("opacity", INACTIVE_ICON_ALPHA if _defending else 1.0)
-	_shield.material_override.set_shader_parameter("opacity", 1.0 if _defending else INACTIVE_ICON_ALPHA)
+func _update_stance() -> void:
+	_active_icon.texture = CARD_STYLE.STAT_ICONS[2 if _defending else 1]
 	_stance_switch.texture = SWITCH_TO_AGGRESSIVE if _defending else SWITCH_TO_DEFENSIVE
 	_stance_switch.material_override.set_shader_parameter("symbol", _stance_switch.texture)
-	_stance_switch.visible = secondary_visible
+	_stance_switch.visible = _stance_switch_enabled and (_hovered or _stealthed)
+	_refresh()
 
 
 func is_stance_switch_at(camera: Camera3D, screen_point: Vector2) -> bool:
-	if not is_visible_in_tree():
+	if not _stance_switch_enabled or not is_visible_in_tree():
 		return false
 	var face := Plane(_stance_switch.global_basis.z.normalized(), _stance_switch.global_position)
 	var hit: Variant = face.intersects_ray(camera.project_ray_origin(screen_point), camera.project_ray_normal(screen_point))
@@ -165,131 +158,68 @@ func is_stance_switch_at(camera: Camera3D, screen_point: Vector2) -> bool:
 	return Rect2(Vector2(bounds.position.x, bounds.position.y), Vector2(bounds.size.x, bounds.size.y)).has_point(Vector2(local.x, local.y))
 
 
+## World-space centre of the stat currently shown on the raised badge.
+func active_stat_center() -> Vector3:
+	if _stats_sprite == null:
+		return global_position
+	return _stats_sprite.to_global(Vector3(ACTIVE_STAT_CENTER_X * STAT_DISPLAY_SCALE, 0.0, 0.002))
+
+
 func _refresh() -> void:
-	if _defending:
-		_set_stat(_primary, _values.y, _base_values.y)
-		_set_stat(_secondary, _values.x, _base_values.x)
-	else:
-		_set_stat(_primary, _values.x, _base_values.x)
-		_set_stat(_secondary, _values.y, _base_values.y)
+	# The demo tracks STR and RES in hundreds. Scenario cards already use printed units.
+	var divisor := 1.0 if native_stats else 100.0
+	var value := _values.y if _defending else _values.x
+	var base := _base_values.y if _defending else _base_values.x
+	_set_stat(_active_stat, roundi(value / divisor), value - base)
+	_queue_stats_render()
+
+
+func _queue_stats_render() -> void:
 	_stats_view.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
-func _format_stat(value: int) -> String:
-	# Scenario cards use real Other Gods textbook stats (18, 23) directly.
-	if native_stats:
-		return str(value)
-	# Combat stats are tracked in hundreds (1800 -> 18); display every badge
-	# value as a two-digit number so the enlarged digits fit the stat plate.
-	return "%02d" % roundi(float(value) / 100.0)
-
-
-func _set_stat(label: Label, value: int, base: int) -> void:
-	label.text = _format_stat(value)
-	var color := NORMAL_STAT
-	if value > base:
-		color = INCREASED_STAT
-	elif value < base:
-		color = REDUCED_STAT
+func _set_stat(label: Label, value: int, delta: int = 0) -> void:
+	label.text = str(value)
+	var color := CARD_STYLE.INK
+	if delta > 0:
+		color = CARD_STYLE.STAT_INCREASE_COLOR
+	elif delta < 0:
+		color = CARD_STYLE.STAT_DECREASE_COLOR
 	label.add_theme_color_override("font_color", color)
 	var font := label.get_theme_font("font")
-	var font_size := STAT_FONT_SIZE * TEXTURE_SCALE
-	var text_width := font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	var available := (label.get_parent() as Control).size.x - 8 * TEXTURE_SCALE
-	label.add_theme_font_size_override("font_size", maxi(1, floori(font_size * minf(1.0, available / text_width))))
-	# Large digits are taller than the stat plate; size the label to its text and
-	# centre it on the plate so the glyphs overflow evenly above and below.
-	label.reset_size()
-	var plate := label.get_parent() as Control
-	label.position = ((plate.size - label.size) * 0.5).round()
+	var text_width := font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_SIZE).x
+	var available := (COLUMN_WIDTH - ICON_SIZE - ICON_GAP - 2.0 * PANEL_INSET) * TEXTURE_SCALE
+	label.add_theme_font_size_override("font_size", maxi(1, floori(FONT_SIZE * minf(1.0, available / text_width))))
 
 
-func _add_stat(node_name: String, left: float, style: StyleBoxFlat) -> Label:
-	var panel := Panel.new()
-	panel.name = node_name
-	panel.position = Vector2(left, STAT_AREA_HEIGHT - STAT_TOP) * TEXTURE_SCALE
-	panel.size = STAT_SIZE * TEXTURE_SCALE
-	panel.add_theme_stylebox_override("panel", style)
-	_stats_view.add_child(panel)
+func _add_stat(
+		slot: CenterContainer, stat_name: String, index: int, paper: StyleBoxTexture, font: Font,
+		icon_relief: ShaderMaterial, letter_relief: ShaderMaterial
+) -> Label:
+	var panel := PanelContainer.new()
+	panel.name = stat_name
+	panel.add_theme_stylebox_override("panel", paper)
+	slot.add_child(panel)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", int(ICON_GAP * TEXTURE_SCALE))
+	panel.add_child(row)
+
+	var icon := TextureRect.new()
+	icon.texture = CARD_STYLE.STAT_ICONS[index]
+	icon.material = icon_relief
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.custom_minimum_size = Vector2.ONE * ICON_SIZE * TEXTURE_SCALE
+	row.add_child(icon)
+
 	var label := Label.new()
 	label.name = "Value"
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.material = letter_relief
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	panel.add_child(label)
+	label.add_theme_font_override("font", font)
+	row.add_child(label)
 	return label
-
-
-func _add_icon(node_name: String, mesh: Mesh, texture: Texture2D, bottom: float) -> MeshInstance3D:
-	var icon_height := ICON_WIDTH * texture.get_height() / texture.get_width()
-	var extension := maxf(18.0 / DESIGN_WIDTH, icon_height * 0.34)
-	var material := ShaderMaterial.new()
-	material.shader = ICON_SHADER
-	material.set_shader_parameter("artwork", texture)
-	var icon := MeshInstance3D.new()
-	icon.name = node_name
-	icon.mesh = mesh
-	icon.material_override = material
-	icon.scale = Vector3.ONE * ICON_WIDTH
-	icon.position = Vector3(0, bottom + icon_height * 0.5 - extension + ICON_LIFT, 0.004)
-	icon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(icon)
-	return icon
-
-
-func _stat_center(left: float) -> float:
-	return -0.5 + (left + STAT_SIZE.x * 0.5) / DESIGN_WIDTH
-
-
-func _add_stat_slab(node_name: String, left: float, bottom: float) -> MeshInstance3D:
-	if _stat_mesh == null:
-		_stat_mesh = _make_stat_mesh()
-		_stat_material = StandardMaterial3D.new()
-		_stat_material.albedo_color = Color(0.13, 0.22, 0.38)
-		_stat_material.roughness = 0.6
-		_stat_material.emission_enabled = true
-		_stat_material.emission = Color(0.09, 0.16, 0.28)
-		_stat_material.emission_energy_multiplier = 0.5
-	var slab := MeshInstance3D.new()
-	slab.name = node_name
-	slab.mesh = _stat_mesh
-	slab.material_override = _stat_material
-	slab.position = Vector3(
-		_stat_center(left),
-		bottom + (STAT_TOP - STAT_SIZE.y * 0.5) / DESIGN_WIDTH,
-		STAT_BASE
-	)
-	slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(slab)
-	return slab
-
-
-func _make_stat_mesh() -> ArrayMesh:
-	var outline := PackedVector2Array()
-	var radius := 6.0 / DESIGN_WIDTH
-	var corner_centers := STAT_SIZE / (2.0 * DESIGN_WIDTH) - Vector2.ONE * radius
-	for corner in range(4):
-		var angle := (1.0 - corner) * PI * 0.5
-		var center := corner_centers * Vector2.from_angle(angle - PI * 0.25).sign()
-		for step in range(6):
-			outline.append(center + Vector2.from_angle(angle - PI * step / 10.0) * radius)
-	var surface := SurfaceTool.new()
-	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
-	surface.set_smooth_group(-1)
-	var front := Vector3(0, 0, STAT_DEPTH)
-	for index in outline.size():
-		var a := outline[index]
-		var b := outline[(index + 1) % outline.size()]
-		var a_front := Vector3(a.x, a.y, STAT_DEPTH)
-		var b_front := Vector3(b.x, b.y, STAT_DEPTH)
-		var a_shoulder := Vector3(a.x * 1.025, a.y * 1.05, STAT_DEPTH - 0.012)
-		var b_shoulder := Vector3(b.x * 1.025, b.y * 1.05, STAT_DEPTH - 0.012)
-		var a_back := Vector3(a.x * 1.025, a.y * 1.05, 0)
-		var b_back := Vector3(b.x * 1.025, b.y * 1.05, 0)
-		for vertex in [front, a_front, b_front, a_shoulder, b_shoulder, b_front, a_shoulder, b_front, a_front,
-				a_back, b_back, b_shoulder, a_back, b_shoulder, a_shoulder, Vector3.ZERO, b_back, a_back]:
-			surface.add_vertex(vertex)
-	surface.generate_normals()
-	return surface.commit()
 
 
 func _add_sprite(node_name: String, texture: Texture2D, priority: int) -> Sprite3D:

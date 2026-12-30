@@ -5,14 +5,14 @@ func _init() -> void:
 	super._init()
 	card_name = "Drought"
 	culture = "Neutral"
-	card_types = ["Spell", "Weather", "Permanent"]
+	card_types = ["Weather", "Aura", "Permanent"]
 	level = 3
 	mana_cost = 0
 	speed = 1
 	sacrifice_cost = 0
 	artist = "User provided"
 	art_path = "res://images/card_art/spells/drought.png"
-	ability_text = "Destroy any other face-up [b]Weather[/b] spells. Spells must be prepared."
+	ability_text = "Destroy other face-up [b]Weather[/b] spells. Spells must be prepared."
 
 func should_go_to_graveyard() -> bool:
 	return false

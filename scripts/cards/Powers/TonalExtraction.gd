@@ -18,11 +18,11 @@ func _init() -> void:
 	culture = "Nahuatl"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power", "Summon Creature", "Spirit", "Shapeshifter"]
+	card_types = ["Summon Creature", "Spirit", "Shapeshifter"]
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	targets = true
-	ability_text = "[b]Unlock[/b] (5): Choose a friendly [b]Shapeshifter[/b]. It loses shapeshift. Summon a [b]Spirit[/b] token with its alternate form's stats and classes. That Spirit cannot be sacrificed. When that Spirit leaves the field, [b]Relock[/b] Tonal Extraction."
+	ability_text = "[b]Unlock[/b] 5: Choose a friendly [b]Shapeshifter[/b]. It loses [b]Shift[/b]. Summon an unsacrificable [b]Spirit[/b] [b]Token[/b] with its alternate form's stats and classes. When that Spirit leaves the field, [b]Relock[/b] Tonal Extraction."
 	artist = "Trent Nguyen"
 	art_path = ART_PATH
 
@@ -243,7 +243,7 @@ func _consume_pending_unlock_target(valid_targets: Array[Card]) -> Card:
 func get_open_summon_zone() -> Zone:
 	if card_owner == null:
 		return null
-	for zone in card_owner.frontline_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones():
 		if zone.cards.is_empty():
 			return zone
 	for zone in card_owner.reserve_zones:

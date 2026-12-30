@@ -279,6 +279,7 @@ func _reset_test_match_state() -> void:
 	game_manager.attack_restrictions.clear()
 	game_manager.died_this_turn.clear()
 	game_manager.pending_resurrections.clear()
+	game_manager._pending_resurrection_choices.clear()
 	game_manager.combat_destroy_events_this_turn.clear()
 	game_manager.action_stack.clear()
 	game_manager.resolving_stack_actions.clear()
@@ -302,10 +303,14 @@ func load_featured_card_test_scenario() -> void:
 	_reset_test_match_state()
 	var askelladen := Askelladen.new()
 	var manifestations: Array[Card] = [
-		AphroditeActive.new(), CernunnosActive.new(), ManannanMacLirActive.new(), OdinActive.new(),
+		ManannanMacLirActive.new(), OdinActive.new(),
 	]
-	var gods: Array[GodCard] = [AphroditeAreia.new(), Cernunnos.new(), ManannanMacLir.new(), Odin.new()]
-	var choices: Array[Card] = [Snowball.new(), CelestialMischief.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), BrownBear.new(), OraclesSight.new(), Smite.new(), TheChainedGhostOfAthens.new(), DraugRevenant.new()]
+	var gods: Array[GodCard] = [ManannanMacLir.new(), Odin.new()]
+	var jormungandr_script := load("res://scripts/cards/Creatures/JormungandrTheWorldSerpent.gd")
+	var jormungandr: Card = jormungandr_script.new() if jormungandr_script != null else null
+	var choices: Array[Card] = [Snowball.new(), CelestialMischief.new(), GalaTura.new(), askelladen, Banishment.new(), RazorShield.new(), TheDeluge.new(), GorgonsGaze.new(), Smite.new(), TheChainedGhostOfAthens.new(), DraugRevenant.new(), Alu.new(), Nidhoggr.new()]
+	if jormungandr != null:
+		choices.append(jormungandr)
 	choices.append_array(manifestations)
 	_show_card_selection_overlay(
 		"Choose a card to test",
@@ -323,16 +328,22 @@ func load_featured_card_test_scenario() -> void:
 				load_banishment_chains_test_scenario()
 			elif chosen is RazorShield:
 				load_razor_shield_test_scenario()
-			elif chosen is BrownBear:
-				load_opposing_stealth_creature_test_scenario()
-			elif chosen is OraclesSight:
-				load_power_gate_test_scenario()
+			elif chosen is TheDeluge:
+				load_the_deluge_test_scenario()
+			elif chosen is GorgonsGaze:
+				load_gorgons_gaze_test_scenario()
 			elif chosen is Smite:
 				load_auto_pass_opposing_target_test_scenario()
 			elif chosen is TheChainedGhostOfAthens:
 				load_the_chained_ghost_of_athens_test_scenario()
 			elif chosen is DraugRevenant:
 				load_draug_revenant_test_scenario()
+			elif chosen is Alu:
+				load_alu_test_scenario()
+			elif chosen is Nidhoggr:
+				load_nidhoggr_test_scenario()
+			elif jormungandr != null and chosen == jormungandr:
+				load_jormungandr_test_scenario()
 			else:
 				load_active_god_test_scenario(gods[manifestations.find(chosen)]),
 		func() -> void: forest_duel_requested.emit(), "", "Forest Duel", true, false
@@ -358,7 +369,7 @@ func load_snowball_test_scenario() -> void:
 	game_manager.feedback_viewer = player1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = "Choose Mana, play Snowball in an empty friendly lane, then target the opposing Brown Bear."
+	_match_action_message = "Choose Mana, play Snowball in an empty friendly lane, then target the opposing Brown Bear."
 	update_ui()
 
 func load_celestial_mischief_test_scenario() -> void:
@@ -386,7 +397,7 @@ func load_celestial_mischief_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = "Cast Celestial Mischief to test choosing between adding all Celestial Snowballs from your deck or gaining %d followers." % CelestialMischief.FOLLOWERS_GAIN
+	_match_action_message = "Cast Celestial Mischief to test choosing between adding all Celestial Snowballs from your deck or gaining %d followers." % CelestialMischief.FOLLOWERS_GAIN
 	update_ui()
 
 func load_auto_pass_opposing_target_test_scenario() -> void:
@@ -420,7 +431,7 @@ func load_auto_pass_opposing_target_test_scenario() -> void:
 	game_manager.turn_number = 2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = "Auto-pass test: P2 has a magical card, so Divine Lightning is offered. Remove P2's prepared Smite (graveyard) to see it auto-pass. Siren's Song the P2 bear, then attack to test Smite still queries."
+	_match_action_message = "Auto-pass test: P2 has a magical card, so Divine Lightning is offered. Remove P2's prepared Smite (graveyard) to see it auto-pass. Siren's Song the P2 bear, then attack to test Smite still queries."
 	update_ui()
 
 func load_active_god_test_scenario(god: GodCard) -> void:
@@ -441,18 +452,7 @@ func load_active_god_test_scenario(god: GodCard) -> void:
 		player.followers = 100
 		player.followers_lost = 0
 		player.has_summoned_this_turn = false
-	if god is AphroditeAreia:
-		opposing_creature.strength = 22
-		instructions += "Attack the 22 STR Harii Warrior with Aphrodite. Loving Presence reduces him to 15 STR for combat. P2 should lose 2 Followers and the Warrior should join P1 with 22 STR."
-	elif god is Cernunnos:
-		_place_test_board_card(player1, player1.reserve_zones[0], HildskjalfThroneOfOdin.new())
-		_place_test_board_card(player2, player2.reserve_zones[0], EriduCityOfSages.new())
-		_equip_test_card(player2, opposing_creature.current_zone, BeardedAxe.new(), opposing_creature)
-		_add_test_deck_card(player1, Huginn.new())
-		_add_test_deck_card(player1, BrownBear.new())
-		_add_test_deck_card(player1, UriskGrovekeepers.new())
-		instructions += "Reclaimed by Nature destroys two Structures and the equipped axe. Choose two cards within the combined level limit."
-	elif god is ManannanMacLir:
+	if god is ManannanMacLir:
 		_place_test_board_card(player1, player1.reserve_zones[0], HildskjalfThroneOfOdin.new())
 		instructions += "The Returning Tide sends face-up creatures on both sides back to hand. Check the hidden Bear in P2's reserve and the Throne in P1's reserve."
 	elif god is Odin:
@@ -475,7 +475,7 @@ func load_active_god_test_scenario(god: GodCard) -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = instructions
+	_match_action_message = instructions
 	update_ui()
 
 func load_tactic_token_test_scenario() -> void:
@@ -523,7 +523,7 @@ func load_tactic_token_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Tactic Token Test. The board shows counts from 0 to 8. "
 		+ "Hover over a coin stack to see its count. Choose Mana, then hover over Guan Yu, Active God "
 		+ "and click his Manoeuvre badge to move a token to another card."
@@ -570,7 +570,7 @@ func load_thor_active_vs_gullinbursti_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Thor Active vs Gullinbursti. Choose an upkeep option, then end the turn. "
 		+ "On P2's turn, attack P1's Followers with Gullinbursti: the Intercept? prompt should offer Thor, Active God, "
 		+ "because Dodge (\"cannot be attacked by slower creatures\") does not stop an interceptor. "
@@ -632,7 +632,7 @@ func load_pai_long_cursor_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Pai Long Cursor Test. P1's god slot holds ascended Pai Long, and P1 also has a normal Pai Long, Autumn King in hand. "
 		+ "Choose Mana for upkeep. Hover P1's god slot to reveal Pai Long's badge and click it. "
 		+ "With multiple Weather spells in hand, the ascended ability first opens a normal click-to-select fan to choose which Weather to discard; the deck picker then uses the weather-emblem cursor. "
@@ -683,7 +683,7 @@ func load_hermes_psychopompus_wings_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Hermes Psychopompos - Wings of the Departed Test. Choose Mana for upkeep, then click P1's god slot. "
 		+ "Call of the Crossing is disabled (no Ghosts in P1's deck); Wings of the Departed is ready. "
 		+ "Pick a face-up friendly creature, then spend 1-4 mana: the grave has 4 Ghosts, so the cap is 4 "
@@ -749,10 +749,10 @@ func load_hermes_dodge_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Choose an upkeep option, then cast Metamorphosis and search for Knight or Raven. "
 		+ "Reveal a reserve creature to see it gain the chosen typing. Cast Occult Singularity to remove the Aura. "
-		+ "Aspect Shift is locked in P1's first power slot: unlock for 4 to become Hermes Psychopompos, then use Call of the Crossing on a Ghost/Spirit in deck by spending 2 mana and discarding half its Level (min 1), or Wings of the Departed with the Ghost/Spirit cards in your grave. Return to Form shifts back for 4. "
+		+ "Aspect Shift is locked in P1's first power slot: unlock for 4 to become Hermes Psychopompos, then use Call of the Crossing on a Ghost/Spirit in deck by spending 1 mana and discarding a creature of the same Lvl, or Wings of the Departed with the Ghost/Spirit cards in your grave. Return to Form shifts back for 4. "
 		+ "You can also use Hermes's Deceptive Speed to test Dodge against Gullinbursti. "
 		+ "On P1's next turn, attack P2's Followers with Enkidu to test Guardian. Then attack with Asaruludu to test Smite against Asaruludu himself."
 	)
@@ -809,9 +809,9 @@ func load_apotheosis_test_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Apotheosis Test Scenario. P1 has Enki, Fenrir, and Pai Long on the field, plus 3 Apotheosis in hand. "
-		+ "Cast Apotheosis on any of them to test ascension. P2 has Dromi and Sap hexes plus weather to test Enki's hex immunity."
+		+ "Cast Apotheosis on any of them to test ascension. P2 has Dromi and Sap hexes plus weather to test Enki's hex immunity; Dromi can attach to Enki but has no effect while Enki remains immune to hexes."
 	)
 	update_ui()
 
@@ -854,7 +854,7 @@ func load_changeling_exchange_test_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"The Changeling Exchange Test Scenario. P1 (you) controls GuanYu and a Brown Bear in frontline 1. "
 		+ "P2 controls Thor and a Minotaur Footsoldier in frontline 1. "
 		+ "You have The Changeling Exchange (2 mana) in hand. "
@@ -910,7 +910,7 @@ func load_ragnarok_animation_test_scenario() -> void:
 	_test_discard_bot.prompt_types_only = ["ragnarok_discard"]
 	_test_discard_bot.attach(game_manager, match_manager, BotGameInput.new(match_manager, 1), 1)
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Ragnarok Animation Test. Choose Mana for upkeep, then unlock Ragnarok (12 mana). "
 		+ "Both fields are full: 20 cards across all frontline and reserve slots, including structures and prepared magic. "
 		+ "Both players start with 6 cards in hand. Choose your one discard; the opponent bot discards automatically. "
@@ -947,7 +947,9 @@ func load_card_selection_test_scenario(test_askelladen: bool = false) -> void:
 		_place_test_prepared_card(player, player.reserve_zones[0], HeroicStand.new())
 		_place_test_prepared_card(player, player.frontline_zones[0], HeroicStand.new())
 		# Keep visible targets on both sides for the meteor storm animation.
-		var frontline_creature: Card = Askelladen.new() if test_askelladen and player == player1 else HariiWarrior.new()
+		var frontline_creature: Card = HariiWarrior.new()
+		if test_askelladen and player == player1:
+			frontline_creature = Askelladen.new()
 		_place_test_board_card(player, player.frontline_zones[2], frontline_creature)
 		_place_test_board_card(player, player.reserve_zones[2], BrownBear.new())
 		player.spend_mana(player.mana)
@@ -966,7 +968,7 @@ func load_card_selection_test_scenario(test_askelladen: bool = false) -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Card Selection Fan Test. Choose Mana for upkeep, then activate the unlocked Call of the Valkyrie. "
 		+ "Cast Fires of Judgment from either player's hand to test the meteor storm against the opposing board. "
 		+ "Activate Divine Lightning and target a prepared magical card to test the separate lightning strike. "
@@ -977,7 +979,7 @@ func load_card_selection_test_scenario(test_askelladen: bool = false) -> void:
 	)
 	if test_askelladen:
 		_show_retreat_arrow_style_toggle()
-		action_label.text = (
+		_match_action_message = (
 			"Choose Mana, then activate Call of the Valkyrie to see the light-blue glow "
 			+ "around the graveyard choices before you pick one. "
 			+ "Attack the opposing Harii Warrior with Askelladen to test Tactical Retreat. "
@@ -1027,7 +1029,7 @@ func load_gala_tura_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Choose Mana, then attack the opposing Valkyrie Warrior with Gala-Tura. "
 		+ "Pass priority to resolve combat and open Water of Life. "
 		+ "Check the light-blue glow before choosing up to 3 graveyard creatures, then click Submit or Decline."
@@ -1071,7 +1073,7 @@ func load_razor_shield_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Choose Mana, then play Razor Shield from your hand onto Afanc. "
 		+ "Afanc's RES becomes 45, and while it is in combat its STR is treated as its RES: "
 		+ "attacking the defensive Valkyrie Warrior (RES 21) destroys it, "
@@ -1135,7 +1137,7 @@ func load_void_whorl_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Void Whorl Test. Choose Mana for upkeep, then cast BitMeseri from hand and target a creature on either side. "
 		+ "Pass priority to resolve it: the purple whorl should appear at the creature's former position and in its owner's Abyss gate. "
 		+ "Both players have three BitMeseri and 20 starting mana for repeated tests. "
@@ -1181,7 +1183,7 @@ func load_banishment_chains_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Banishment Chains Test. Choose Mana for upkeep, then activate P1's prepared Mead of Poetry. "
 		+ "P2's prepared Banishment should show purple chains on the Mead while aiming, solid on commit, and void with it."
 	)
@@ -1233,7 +1235,7 @@ func load_harii_jarl_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Harii Jarl Test Scenario. Choose Mana first, then play Harii Jarl from hand onto any empty friendly zone. "
 		+ "Warband should open click selection with the Harii Jarl custom cursor, letting you pick up to two targets from Harii Warrior, Harii Fransiscan, and Harii Shaman. "
 		+ "Right-click should finish early using the normal target-cancel flow."
@@ -1291,7 +1293,7 @@ func load_badge_test_scenario() -> void:
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
 	selected_attacker = badge_attacker
-	action_label.text = (
+	_match_action_message = (
 		"Badge Test Scenario. Harii Warrior starts selected on turn 2 so attack-target glows render immediately. "
 		+ "Choose Mana first to make the actions live, then reselect Harii Warrior if the selection is cleared. "
 		+ "Brown Bear, Minotaur Footsoldier, and Warding Stone should show red attack-target glows instead of centered attack badges. "
@@ -1351,7 +1353,7 @@ func load_clean_start_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Clean Start Scenario. Fresh game state with gods, empty boards, simple opening hands, and no seeded powers, summons, or queued effects. "
 		+ "Choose an upkeep option first, then test priority windows from a plain opening turn."
 	)
@@ -1401,7 +1403,7 @@ func load_thor_vs_tiamat_scenario() -> void:
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
 	
-	action_label.text = "Thor vs Tiamat Scenario. Tiamat has Take the Field and Ancient Demons in hand. Thor is ready to fight."
+	_match_action_message = "Thor vs Tiamat Scenario. Tiamat has Take the Field and Ancient Demons in hand. Thor is ready to fight."
 	update_ui()
 
 func load_tiamat_ragnarok_scenario() -> void:
@@ -1461,7 +1463,7 @@ func load_tiamat_ragnarok_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Tiamat vs Thor / Ragnarok Scenario. Choose an upkeep option first.  |  "
 		+ "Tiamat - your three power slots are filled with face-up Ancient Demons and Dragons. The slot chains should remain over each stack until that slot is emptied into your hand.  |  "
 		+ "Matriarch Rule - choose it on upkeep to add one slotted creature to hand instead of drawing, then repeat on later turns until a slot is empty and its chain disappears.  |  "
@@ -1532,7 +1534,7 @@ func load_t_card_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"T-Range Scenario: Tezcatlipoca Blasphemer through The White Serpent alphabetically. Choose an upkeep option first.  |  "
 		+ "God - Tezcatlipoca, the Smoking Mirror leads P1. Use Nagual's shapeshift on your reserve to start building Tonal Mastery tokens before moving on to the other tests.  |  "
 		+ "Board - Your Tezcatlipoca Blasphemer starts on the frontline with a Brown Bear beside it as sacrifice fodder, while The White Serpent is already face-up in reserve so it can answer enemy targeting.  |  "
@@ -1547,7 +1549,7 @@ func load_s_card_scenario() -> void:
 	_add_test_god(player1, Odin.new())
 	_add_test_god(player2, Thor.new())
 
-	# P1 power: Summoned Sap starts unlocked so its aura is live immediately.
+	# P1 power: Summoned Sap starts unlocked so its effect is live immediately.
 	_add_test_power(player1, 0, SummonedSap.new(), true)
 
 	# P1 board: Brown Bear keeps Summoned Sap active, Sulak is the clean non-Animal stance target
@@ -1624,10 +1626,10 @@ func load_s_card_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"S/T Scenario: Sharur through Tablet of Life alphabetically. Choose an upkeep option first.  |  "
 		+ "Tatzelwurm - A ready Tatzelwurm starts in your second frontline lane with enemy Gudu Priest directly across from it. Attack there first for a clean Dragon Heart trigger, then choose Lindwyrm, Lesser Mushussu, or Jiaolong from your deck. A second Tatzelwurm is also in hand for repeat tests.  |  "
-		+ "Power - Summoned Sap starts unlocked. Because Brown Bear is already on your field, Sulak is slowed by 1; switch Sulak's stance to confirm the aura makes it use up its full turn action.  |  "
+		+ "Power - Summoned Sap starts unlocked. Because Brown Bear is already on your field, Sulak loses 1 Spd and all Minor Actions. Sulak can still spend its Major Action.  |  "
 		+ "Hand - Sharur, Storm, Tablet of Life, Heavy Snow, and Divine Lightning are ready now. Play Heavy Snow to start snow accumulation, destroy it with Divine Lightning or Storm to clear the snow visuals, play Sharur onto Sulak or any valid bearer, and cast Tablet of Life to resurrect Alu or First Sage Adapa from your graveyard with negated abilities.  |  "
 		+ "Prepared - Shroud of the Ancients, Smite, and Spell Demolition are already prepared in reserve. Pass to P2 so Brown Bear can attack into Smite, and let Earthquake or Foolish Optimism give you clean response windows for Spell Demolition or Shroud.  |  "
 		+ "Board - Your own Gudu Priest gives you an activated creature ability to test before and after Storm, while Sulak is your simple Ancient Demon body for Sharur and Summoned Sap testing.  |  "
@@ -1716,7 +1718,7 @@ func load_r_card_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"R-Card Scenario: All cards starting with R, except Robotic Footsoldier. Choose an upkeep option first.  |  "
 		+ "Powers - Rally the Troops starts unlocked, and Ragnarok is locked so you can test recruitment first and the full-board reset when you unlock it afterward.  |  "
 		+ "Board - Rabid Wolf is ready to attack and trigger Raven Storm, while Red Cap must attack this turn or Fresh Blood will destroy it at end of turn.  |  "
@@ -1785,7 +1787,7 @@ func load_p_card_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"P-Card Scenario: All cards starting with P. Choose an upkeep option first.  |  "
 		+ "Power - Palisade is already unlocked, and the open frontline lane in front of your hidden Pictish Beast is reserved for its barrier.  |  "
 		+ "Board - Berserker is live so Pegasus can be mounted immediately, while the hidden Pictish Beast can reveal into Mana Boon with another copy already in your graveyard.  |  "
@@ -1869,7 +1871,7 @@ func load_n_o_card_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"N/O Scenario: All cards starting with N and O. Choose an upkeep option first.  |  "
 		+ "Gods - Odin leads P1 with a ready Runic Knowledge guess, while Nusku leads P2 with a full seven-card Ancient deck to mill.  |  "
 		+ "Powers - Oracle's Sight starts locked so you can unlock it immediately, and Norse Bloodlust is already active for Berserker's first kill.  |  "
@@ -1938,7 +1940,7 @@ func load_m_card_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"M-Card Scenario: All cards starting with M. Choose an upkeep option first.  |  "
 		+ "Gods - Mummu leads P1; Thor leads P2 so Entropic Force can be tested right away.  |  "
 		+ "Powers - Mech Factory and Myrkwood are unlocked for immediate token and extra-Animal summon testing.  |  "
@@ -2008,7 +2010,7 @@ func load_pictish_test_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Pictish Scenario: Pictish Beast, Manannan mac Lir, Masmassu Priest, and Minotaur Footsoldier. Choose an upkeep option first.  |  "
 		+ "God - Manannan leads P1 so Mists of the Blessed Isles can hide your Triskelion creatures immediately.  |  "
 		+ "Board - Minotaur Footsoldier is live on the frontline, one Pictish Beast is face-up, and another is already hidden in reserve.  |  "
@@ -2075,7 +2077,7 @@ func load_test_scenario_one() -> void:
 	game_manager.record_interception(en_hedu_anna)
 	game_manager.record_interception(en_hedu_anna)
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Scenario 1: Lailoken, Heroic Stand, Kurnugia, and Kur-Jara. Choose an upkeep option first.  |  "
 		+ "Hand - Heroic Stand is already live because En-hedu-anna counts as having intercepted twice this turn.  |  "
 		+ "Hand - Lailoken can reveal into any open lane and drain the prepared enemy Exorcism in reserve.  |  "
@@ -2149,7 +2151,7 @@ func load_sap_ragnarok_scenario() -> void:
 	_test_turn_opponent = player2
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Sap / Sap Strength / Ragnarok Scenario. Choose an upkeep option first.  |  "
 		+ "Sap - already prepared in your reserve; summon Rabid Wolf or Berserker from hand to the frontline to watch Sap destroy it on entry. Pass to P2 and let them summon their Brown Bear to test that it fires on the opponent's summons too.  |  "
 		+ "Sap Strength - play it from hand and target any creature on the board to reduce its Str by 10 for the rest of the turn; useful for weakening a strong attacker before combat.  |  "
@@ -2247,7 +2249,7 @@ func load_v_w_card_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"V/W Scenario: All V and W cards except Warding Stone. Choose an upkeep option first.  |  "
 		+ "Upkeep - when you choose Draw or Gain Mana, Wolf Cub offers Maturation: choose Skoll to send the Cub to the graveyard and summon Skoll into its reserve lane, or skip.  |  "
 		+ "Board - attack Gudud Priest with Wolf Adolescent this turn to earn the kill; on your next P1 upkeep (after choosing Draw or Gain Mana) the Maturation prompt appears and you can send Wolf Adolescent to the grave and summon Hati from your deck.  |  "
@@ -2299,7 +2301,7 @@ func load_saving_grace_vs_baldr_active_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Saving Grace vs Baldr Active Test. P1 controls Baldr, Active God in frontline 1. "
 		+ "P2 has face-down Saving Grace in power slot 1 and an empty field. "
 		+ "Choose an upkeep option, then attack P2's followers with Baldr Active. "
@@ -2330,7 +2332,7 @@ func load_opposing_stealth_creature_test_scenario() -> void:
 	game_manager.feedback_viewer = player1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = "Opposing stealth creatures: frontline = ancient (sacrifice) variant, reserve = ambiguous (mana) variant."
+	_match_action_message = "Opposing stealth creatures: frontline = ancient (sacrifice) variant, reserve = ambiguous (mana) variant."
 	update_ui()
 
 func load_power_gate_test_scenario() -> void:
@@ -2362,7 +2364,7 @@ func load_power_gate_test_scenario() -> void:
 	game_manager.feedback_viewer = player1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Power Gate Test: your locked powers are Ancient (Sumerian gate), Norse and Olympic; the gates are see-through so your card stays visible, and clearer on hover. "
 		+ "The opponent holds Tian, Nahuatl and Triskelion (Celtic) gates - pass the turn to open those. "
 		+ "Unlock a power to play its gate's opening sequence. Both sides have 20 mana."
@@ -2414,7 +2416,7 @@ func load_the_chained_ghost_of_athens_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Chained Ghost of Athens Test. Choose Mana for upkeep. "
 		+ "The face-up Ghost locks P2's creature activations (try activating Clay-Eaters' Geophagia; the neutral chained lock should flash). "
 		+ "Incorporeal: only P2's Nimue (Mage) can Engage the Ghost; the Brown Bear cannot. "
@@ -2466,10 +2468,297 @@ func load_draug_revenant_test_scenario() -> void:
 	game_manager.turn_number = 1
 	game_manager.start_turn()
 	_open_upkeep_choice_window()
-	action_label.text = (
+	_match_action_message = (
 		"Draug Revenant Test. Choose Mana for upkeep, then cast Fall of the Mighty: "
 		+ "Draug Revenant is the highest-Strength creature, so it is destroyed by an effect and Trollskap returns it to your hand instead of the graveyard. "
 		+ "Pass to P2 and have them cast Fall of the Mighty to confirm an opponent's effect destruction also returns it to your hand. "
 		+ "Attack Draug Revenant in combat (it must lose) to confirm combat death still sends it to the graveyard."
+	)
+	update_ui()
+
+func load_nidhoggr_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+
+	# Sacrifice fodder for Nidhoggr's summon cost (2).
+	_place_test_board_card(player1, player1.frontline_zones[0], BrownBear.new(), Card.CreatureMode.AGGRESSIVE)
+	_place_test_board_card(player1, player1.frontline_zones[1], BrownBear.new(), Card.CreatureMode.DEFENSIVE)
+
+	# Extra friendly creatures to test Consume after Nidhoggr is summoned.
+	_place_test_board_card(player1, player1.reserve_zones[0], BrownBear.new(), Card.CreatureMode.DEFENSIVE)
+	_place_test_board_card(player1, player1.reserve_zones[1], BrownBear.new(), Card.CreatureMode.DEFENSIVE)
+
+	# Graveyard targets for Ravening (both players). Tokens/gods are excluded by Ravening.
+	for _i in range(3):
+		_add_test_graveyard_card(player1, BrownBear.new())
+		_add_test_graveyard_card(player2, GiantMasterArchitect.new())
+
+	# Opponent board presence.
+	_place_test_board_card(player2, player2.frontline_zones[2], GiantMasterArchitect.new(), Card.CreatureMode.DEFENSIVE)
+
+	_add_test_hand_card(player1, Nidhoggr.new())
+	_add_test_hand_card(player1, Apotheosis.new())
+
+	# Decks to make the ascension mill visible.
+	for _i in range(12):
+		_add_test_deck_card(player1, BrownBear.new())
+		_add_test_deck_card(player2, BrownBear.new())
+
+	player1.spend_mana(player1.mana)
+	player1.gain_mana(12)
+	player2.spend_mana(player2.mana)
+	player2.gain_mana(12)
+	player1.followers = 100
+	player2.followers = 100
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+	player1.has_summoned_this_turn = false
+	player2.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	player1.is_turn_player = true
+	player2.is_turn_player = false
+	selected_card = null
+	selected_attacker = null
+	selected_interceptor = null
+	_test_turn_owner = player1
+	_test_turn_opponent = player2
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	_match_action_message = (
+		"Nidhoggr Test. Choose Mana for upkeep, then summon Nidhoggr (sacrifice 2 creatures): "
+		+ "Ravening should offer grave creatures from both players (up to 6) and summon a Corpse token for each voided target. "
+		+ "Use Consume (2 mana, once per turn) to void up to 2 of your other creatures for +5 Str/+5 Res/+10 followers each. "
+		+ "Cast Apotheosis on Nidhoggr to ascend: both decks mill 20 and Nidhoggr becomes the God with Corpse Dredge (once per turn, void a grave creature to make a Corpse token)."
+	)
+	update_ui()
+func load_jormungandr_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+
+	# Sacrifice fodder for Jormungandr's summon cost (2).
+	_place_test_board_card(player1, player1.frontline_zones[0], BrownBear.new(), Card.CreatureMode.AGGRESSIVE)
+	_place_test_board_card(player1, player1.frontline_zones[1], BrownBear.new(), Card.CreatureMode.DEFENSIVE)
+
+	# Other creatures on the field to receive Nature of Eitr (3 Poison each on Impact).
+	_place_test_board_card(player1, player1.reserve_zones[0], GiantMasterArchitect.new(), Card.CreatureMode.DEFENSIVE)
+	_place_test_board_card(player2, player2.frontline_zones[2], GiantMasterArchitect.new(), Card.CreatureMode.DEFENSIVE)
+
+	# Hand creatures to receive Nature of Eitr (poison can tick in hand).
+	_add_test_hand_card(player1, BrownBear.new())
+	_add_test_hand_card(player2, BrownBear.new())
+
+	# Jormungandr + Apotheosis for the ascension line, plus a small creature to summon after
+	# ascension to show World of Eitr poisoning new board entries.
+	var jormungandr_script := load("res://scripts/cards/Creatures/JormungandrTheWorldSerpent.gd")
+	_add_test_hand_card(player1, jormungandr_script.new())
+	_add_test_hand_card(player1, Apotheosis.new())
+	_add_test_hand_card(player1, BrownBear.new())
+
+	# Decks to make the ascension mill visible.
+	for _i in range(12):
+		_add_test_deck_card(player1, BrownBear.new())
+		_add_test_deck_card(player2, BrownBear.new())
+
+	player1.spend_mana(player1.mana)
+	player1.gain_mana(12)
+	player2.spend_mana(player2.mana)
+	player2.gain_mana(12)
+	player1.followers = 100
+	player2.followers = 100
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+	player1.has_summoned_this_turn = false
+	player2.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	player1.is_turn_player = true
+	player2.is_turn_player = false
+	selected_card = null
+	selected_attacker = null
+	selected_interceptor = null
+	_test_turn_owner = player1
+	_test_turn_opponent = player2
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	_match_action_message = (
+		"Jormungandr Test. Choose Mana for upkeep, then summon Jormungandr (sacrifice 2 creatures): "
+		+ "Nature of Eitr should put 3 Poison stacks on every other creature on the field or in either hand (not on Jormungandr). "
+		+ "Cast Apotheosis on Jormungandr to ascend it into a God; then play the extra Brown Bear to confirm World of Eitr gives 3 Poison to creatures that enter the field afterward."
+	)
+	update_ui()
+
+func load_the_deluge_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+
+	# The Deluge waits prepared in P1's reserve. Triggering it should send its
+	# crashing wave left to right across every Physical card on both fields.
+	_place_test_prepared_card(player1, player1.reserve_zones[4], TheDeluge.new())
+
+	# P1 physical cards: creatures in the frontline and a structure in reserve.
+	_place_test_board_card(player1, player1.frontline_zones[0], BrownBear.new(), Card.CreatureMode.AGGRESSIVE)
+	_place_test_board_card(player1, player1.frontline_zones[2], GududPriest.new(), Card.CreatureMode.DEFENSIVE)
+	_place_test_board_card(player1, player1.reserve_zones[0], HildskjalfThroneOfOdin.new(), Card.CreatureMode.DEFENSIVE)
+
+	# P2 physical cards spread across the far lanes so the wave sweeps over them too.
+	_place_test_board_card(player2, player2.frontline_zones[1], BrownBear.new(), Card.CreatureMode.AGGRESSIVE)
+	_place_test_board_card(player2, player2.frontline_zones[3], MinotaurFootsoldier.new(), Card.CreatureMode.AGGRESSIVE)
+	_place_test_board_card(player2, player2.reserve_zones[2], PalisadeBarrier.new(), Card.CreatureMode.DEFENSIVE)
+
+	# Prepared magical cards are not Physical, so they should survive the Deluge.
+	_place_test_prepared_card(player1, player1.reserve_zones[1], HeroicStand.new())
+	_place_test_prepared_card(player2, player2.reserve_zones[3], HeroicStand.new())
+
+	# Summon either creature from hand to trigger The Deluge. P2 also has a
+	# creature in hand so the trigger can be tested from the opponent's side.
+	_add_test_hand_card(player1, TheWhiteSerpent.new())
+	_add_test_hand_card(player1, BrownBear.new())
+	_add_test_hand_card(player2, BrownBear.new())
+
+	player1.spend_mana(player1.mana)
+	player1.gain_mana(12)
+	player2.spend_mana(player2.mana)
+	player2.gain_mana(12)
+	player1.followers = 100
+	player2.followers = 100
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+	player1.has_summoned_this_turn = false
+	player2.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	player1.is_turn_player = true
+	player2.is_turn_player = false
+	selected_card = null
+	selected_attacker = null
+	selected_interceptor = null
+	_test_turn_owner = player1
+	_test_turn_opponent = player2
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	_match_action_message = (
+		"The Deluge Test. Choose Mana for upkeep, then summon The White Serpent or Brown Bear from your hand: "
+		+ "the prepared The Deluge triggers and a crashing wave should sweep left to right, destroying every Physical card on both fields "
+		+ "(including the newly summoned creature, structures, and both sides' creatures). "
+		+ "Prepared magical cards like Heroic Stand and The Deluge itself should not be swept as victims. "
+		+ "Pass to P2 or summon again after a reset to test the wave triggered from the opponent's side."
+	)
+	update_ui()
+
+func load_alu_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+
+	# P1's Alu is ready to spend its Major Action on Stupefy.
+	_place_test_board_card(player1, player1.frontline_zones[2], Alu.new(), Card.CreatureMode.AGGRESSIVE)
+
+	# P2's Brown Bear is the clean Stupefy target. Rabisu is immune to Sleep,
+	# so Stupefy can still target it but whiffs and spends Alu's Major Action
+	# without changing its stance or applying Sleep.
+	_place_test_board_card(player2, player2.frontline_zones[1], BrownBear.new(), Card.CreatureMode.AGGRESSIVE)
+	_place_test_board_card(player2, player2.reserve_zones[2], Rabisu.new(), Card.CreatureMode.DEFENSIVE)
+
+	# Fall of the Mighty destroys Alu (19 STR, the highest face-up creature),
+	# which should wake the Bear because Alu's Sleep ends when it leaves play.
+	_add_test_hand_card(player1, FallOfTheMighty.new())
+	_add_test_hand_card(player1, Alu.new())
+
+	player1.spend_mana(player1.mana)
+	player1.gain_mana(12)
+	player2.spend_mana(player2.mana)
+	player2.gain_mana(12)
+	player1.followers = 100
+	player2.followers = 100
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+	player1.has_summoned_this_turn = false
+	player2.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	player1.is_turn_player = true
+	player2.is_turn_player = false
+	selected_card = null
+	selected_attacker = null
+	selected_interceptor = null
+	_test_turn_owner = player1
+	_test_turn_opponent = player2
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	_match_action_message = (
+		"Alu Test. Choose an upkeep option, then activate Alu's Stupefy (Major Action) and choose P2's Brown Bear: "
+		+ "the Bear falls asleep, changes to Defensive, and cannot attack or intercept. "
+		+ "P2's Rabisu is immune to Sleep and can still be chosen as a target, but Stupefy whiffs, spends Alu's Major Action, and leaves Rabisu unchanged. "
+		+ "Then cast Fall of the Mighty: Alu is the highest-STR face-up creature, so it is destroyed and the sleeping Bear wakes when Alu leaves the field."
+	)
+	update_ui()
+
+func load_gorgons_gaze_test_scenario() -> void:
+	_reset_test_match_state()
+	_add_test_god(player1, Odin.new())
+	_add_test_god(player2, Thor.new())
+
+	# P1's Gorgon's Gaze waits prepared in reserve. Its Anointing Statue can
+	# cleanse one petrified creature afterward to test restoration.
+	_place_test_prepared_card(player1, player1.reserve_zones[4], GorgonsGaze.new())
+	_place_test_board_card(player1, player1.reserve_zones[0], AnointingStatue.new(), Card.CreatureMode.DEFENSIVE)
+	# Friendly creatures should not be affected by Gorgon's Gaze.
+	_place_test_board_card(player1, player1.frontline_zones[0], BrownBear.new(), Card.CreatureMode.AGGRESSIVE)
+
+	# P2 face-up creatures: Gudud Priest has an activated ability to show that
+	# petrified cards become Stone structures with abilities suppressed.
+	_place_test_board_card(player2, player2.frontline_zones[1], BrownBear.new(), Card.CreatureMode.AGGRESSIVE)
+	_place_test_board_card(player2, player2.frontline_zones[2], GududPriest.new(), Card.CreatureMode.DEFENSIVE)
+	# Hidden creature must be revealed first, then petrified as well.
+	_place_test_hidden_creature(player2, player2.reserve_zones[2], MinotaurFootsoldier.new())
+	# Existing structures are not creatures, so the Gaze should leave them alone.
+	_place_test_board_card(player2, player2.reserve_zones[4], HildskjalfThroneOfOdin.new(), Card.CreatureMode.DEFENSIVE)
+
+	player1.spend_mana(player1.mana)
+	player1.gain_mana(12)
+	player2.spend_mana(player2.mana)
+	player2.gain_mana(12)
+	player1.followers = 100
+	player2.followers = 100
+	player1.followers_changed.emit(player1.followers)
+	player2.followers_changed.emit(player2.followers)
+	player1.has_summoned_this_turn = false
+	player2.has_summoned_this_turn = false
+
+	game_manager.current_player = player1
+	game_manager.other_player = player2
+	game_manager.feedback_viewer = player1
+	player1.is_turn_player = true
+	player2.is_turn_player = false
+	selected_card = null
+	selected_attacker = null
+	selected_interceptor = null
+	_test_turn_owner = player1
+	_test_turn_opponent = player2
+	game_manager.turn_number = 1
+	game_manager.start_turn()
+	_open_upkeep_choice_window()
+	_match_action_message = (
+		"Gorgon's Gaze Test. Choose an upkeep option, then activate the prepared Gorgon's Gaze: "
+		+ "all opposing creatures should be revealed first, including the hidden Minotaur Footsoldier, then petrified into Stone structures with 0 STR and 0 SPD. "
+		+ "Gudud Priest's activated ability should no longer be usable while petrified. "
+		+ "Your creatures and P2's existing structure should be unaffected. "
+		+ "Then activate Anointing Statue's cleanse on a petrified creature to confirm it returns to its original creature state."
 	)
 	update_ui()

@@ -15,7 +15,7 @@ func _init() -> void:
 	flavor_text = ""
 	artist = ""
 	art_path = "res://images/card_art/spells/DeucalionsInfants.png"
-	ability_text = "Children of the Earth: You may destroy any number of your face-up structures and Golems. Then your opponent destroys 1 of theirs. Summon a [b]Stone Infant[/b] token for each structure or Golem destroyed this turn."
+	ability_text = "[b]Children of the Earth[/b]: You may destroy any of your face-up structures and Golems. Your opponent destroys 1 of theirs. Summon a [b]Stone Infant[/b] token for each structure or Golem destroyed this turn."
 
 func resolve_from_command(game_manager: GameManager, command: Dictionary) -> void:
 	var choice_uids: Array = command.get("choices", [])
@@ -202,7 +202,7 @@ func _choose_stone_infant_art_path(game_manager: GameManager, rng: RandomNumberG
 func _find_open_summon_zone() -> Zone:
 	if card_owner == null:
 		return null
-	for zone in card_owner.frontline_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones():
 		if zone.cards.is_empty():
 			return zone
 	for zone in card_owner.reserve_zones:

@@ -12,11 +12,11 @@ func _init() -> void:
 	culture = "Ancient"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power", "Void", "Creature", "Search"]
+	card_types = ["Void", "Creature", "Search"]
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	targets = true
-	ability_text = "[b]Unlock[/b] (%d): [b]Activate[/b] - Pay %d mana: [b]Void[/b] a Mage from your deck." % [UNLOCK_COST, ACTIVATION_COST]
+	ability_text = "[b]Unlock[/b] %d: %d mana: [b]Void[/b] a Mage from your deck." % [UNLOCK_COST, ACTIVATION_COST]
 	flavor_text = ""
 	artist = "Ricardo Zoppello"
 	art_path = ART_PATH

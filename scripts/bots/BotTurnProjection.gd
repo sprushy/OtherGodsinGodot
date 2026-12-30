@@ -74,17 +74,11 @@ func _init(origin, snapshot: Dictionary, source_cards: Dictionary = {}) -> void:
 				var source := source_cards.get(card.uid) as Card
 				if source == null:
 					continue
+				# Action history and last board position now arrive with the
+				# serialized card; only the live owner still needs restoring.
 				var owner_index := live.players.find(source.card_owner)
 				if owner_index >= 0:
 					card.card_owner = game.players[owner_index]
-				card.creature_shift_used_this_turn = source.creature_shift_used_this_turn
-				card.has_moved_this_turn = source.has_moved_this_turn
-				card.has_attacked_this_turn = source.has_attacked_this_turn
-				card.has_acted_this_turn = source.has_acted_this_turn
-				if card is RedCap and source is RedCap:
-					card._resolved_attack_this_turn = source._resolved_attack_this_turn
-				card.last_board_zone_type = source.last_board_zone_type
-				card.last_board_zone_index = source.last_board_zone_index
 	match_rules = MatchManager.new(game)
 	for index in game.players.size():
 		bots.append(origin._new_turn_projection_bot(game, match_rules, index))

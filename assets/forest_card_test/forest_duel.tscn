@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="PackedScene" path="res://assets/forest_card_test/forest_compact_board.glb" id="1_board"]
 [ext_resource type="Script" path="res://assets/forest_card_test/forest_lighting.gd" id="3_lighting"]
@@ -6,6 +6,8 @@
 [ext_resource type="Script" path="res://assets/forest_card_test/ambience/forest_ambience.gd" id="5_ambience"]
 
 [ext_resource type="PackedScene" path="res://assets/forest_card_test/duel/og_scenario/og_duel_scenario.tscn" id="7_duel"]
+
+[ext_resource type="Script" path="res://assets/forest_card_test/duel/board_zone_hover.gd" id="9_zone_hover"]
 
 [sub_resource type="Environment" id="Environment_forest"]
 background_mode = 1
@@ -21,6 +23,10 @@ reflected_light_source = 1
 script = ExtResource("3_lighting")
 center_trim = 0.05
 enable_damage = true
+
+[node name="ZoneHover" type="MeshInstance3D" parent="Board"]
+visible = false
+script = ExtResource("9_zone_hover")
 
 [node name="FieldParts" parent="." instance=ExtResource("4_field_parts")]
 

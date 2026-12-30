@@ -22,7 +22,7 @@ func _init() -> void:
 	art_path = ART_PATH
 
 func on_impact(game_manager: GameManager) -> void:
-	if game_manager == null or abilities_suppressed():
+	if game_manager == null or non_passive_abilities_suppressed():
 		return
 	var feedback := _drain_opponent_mana(game_manager, "Locust Swarm")
 	if feedback != "":

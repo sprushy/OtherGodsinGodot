@@ -16,8 +16,8 @@ func _init() -> void:
 	card_name = "Ananke's Binding"
 	mana_cost = UNLOCK_COST
 	culture = "Olympic"
-	card_types = ["Power", "Fate Manipulation"]
-	ability_text = "Pay %d mana: [b]Search[/b] a card, [b]reveal[/b] it, and place it under Ananke's Binding. At the end of your next turn, [b]Prime[/b] it." % ACTIVATION_COST
+	card_types = ["Fate Manipulation"]
+	ability_text = "%d mana: [b]Harbor[/b] a card. At the end of your next turn, [b]Prime[/b] it." % ACTIVATION_COST
 	art_path = ART_PATH
 
 func on_unlock(_game_manager: GameManager) -> void:

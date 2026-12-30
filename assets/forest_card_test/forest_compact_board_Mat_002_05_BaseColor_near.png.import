@@ -3,9 +3,11 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://dhdpxcuv8f5sd"
-path="res://.godot/imported/forest_compact_board_Mat_002_05_BaseColor_near.png-2540ed2691f73ae0aea3bd07b099853c.ctex"
+path.s3tc="res://.godot/imported/forest_compact_board_Mat_002_05_BaseColor_near.png-2540ed2691f73ae0aea3bd07b099853c.s3tc.ctex"
+path.etc2="res://.godot/imported/forest_compact_board_Mat_002_05_BaseColor_near.png-2540ed2691f73ae0aea3bd07b099853c.etc2.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "d103f3d35a49f7c202689f32f0b44a5f"
@@ -14,11 +16,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/forest_card_test/forest_compact_board_Mat_002_05_BaseColor_near.png"
-dest_files=["res://.godot/imported/forest_compact_board_Mat_002_05_BaseColor_near.png-2540ed2691f73ae0aea3bd07b099853c.ctex"]
+dest_files=["res://.godot/imported/forest_compact_board_Mat_002_05_BaseColor_near.png-2540ed2691f73ae0aea3bd07b099853c.s3tc.ctex", "res://.godot/imported/forest_compact_board_Mat_002_05_BaseColor_near.png-2540ed2691f73ae0aea3bd07b099853c.etc2.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
@@ -43,4 +45,4 @@ process/normal_map_invert_y=false
 process/hdr_as_srgb=false
 process/hdr_clamp_exposure=false
 process/size_limit=0
-detect_3d/compress_to=1
+detect_3d/compress_to=0

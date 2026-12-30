@@ -17,7 +17,7 @@ func _init() -> void:
 	resilience = 10
 	strength = 17
 	sacrifice_cost = 0
-	ability_text = "[b]Berserker Rage[/b] (Once per turn, %d mana): This turn gain %d Str and [b]Immortal[/b]. After any attack, sleep until the start of your next turn." % [RAGE_ACTIVATION_COST, RAGE_STR_BONUS]
+	ability_text = "[b]Berserker Rage[/b] %d mana, once per turn: This turn gain +%d Str and [b]Immortal[/b]. After attacking, [b]Sleep[/b] until the start of your next turn." % [RAGE_ACTIVATION_COST, RAGE_STR_BONUS]
 	culture = "Norse"
 	artist = "Ricardo Zoppello"
 	art_path = "res://images/card_art/creatures/Berserker's Steele(web).jpg"
@@ -78,7 +78,7 @@ func on_turn_start(game_manager: GameManager) -> void:
 		# Only Rage's own sleep ends here; other sources keep their normal duration.
 		remove_status_effects_from_source_card(self, "sleep")
 
-func on_after_combat(_game_manager: GameManager, _opposing_card: Card) -> void:
+func on_attack_resolved(_game_manager: GameManager, _opposing_card: Card) -> void:
 	if not rage_active_this_turn:
 		return
 	rage_active_this_turn = false

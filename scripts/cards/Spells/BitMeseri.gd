@@ -22,7 +22,7 @@ func _init() -> void:
 	culture = "Ancient"
 	art_path = "res://images/card_art/spells/BitMeseriFireflyAI.png"
 	artist = "Lorinda Tomko"
-	ability_text = "[b]Void[/b] a physical card."
+	ability_text = "[b]Void[/b] a [b]Physical[/b] card."
 	targets = true
 
 func resolve(game_manager: GameManager, target = null) -> void:

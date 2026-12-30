@@ -14,10 +14,8 @@ func _init() -> void:
 	mana_cost = 0
 	speed = 5
 	culture = "Norse"
-	card_types = ["Hex", "Battle Modifier"]
-	if "Targeting" not in card_types:
-		card_types.append("Targeting")
-	ability_text = "Choose a creature. Until end of turn, it gets +7 STR and +1 SPD if it's Norse, or -7 STR and -1 SPD otherwise."
+	card_types = ["Buff", "Sap"]
+	ability_text = "Choose a Norse creature; it gains +7 Str and +1 Spd until end of turn.  [b]Or[/b]  Choose a non-Norse creature; it loses 7 Str and 1 Spd until end of turn."
 	flavor_text = ""
 	artist = "Lorinda Tomko"
 	art_path = ART_PATH

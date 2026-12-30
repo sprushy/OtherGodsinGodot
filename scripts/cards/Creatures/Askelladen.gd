@@ -14,9 +14,9 @@ func _init() -> void:
 	mana_cost = 0
 	sacrifice_cost = 0
 	speed = 2
-	resilience = 10
-	strength = 12
-	ability_text = "Tactical Retreat: When this face-up card attacks or is attacked by a card with equal or lower speed, you may [b]Shelve[/b] both."
+	resilience = 7
+	strength = 9
+	ability_text = "[b]Tactical Retreat[/b]: When Askelladen is in combat, you may [b]Shelve[/b] both cards if the opposing card is not faster."
 	flavor_text = ""
 	culture = "Norse"
 	art_path = ART_PATH

@@ -16,7 +16,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 20
 	strength = 19
-	ability_text = "[b]Stun[/b] ([b]Passive[/b]): If a friendly Bovine attacks a sleeping or stealthed creature, that creature is [b]Quelled[/b] until end of turn."
+	ability_text = "[b]Stun[/b] ([b]Passive[/b]): If a friendly Bovine attacks a creature in Defensive stance, that creature is [b]Muted[/b] until End of Turn."
 	flavor_text = ""
 	culture = "Olympic"
 	artist = "Ricardo Zoppello"
@@ -42,7 +42,7 @@ func on_creature_enters_combat(game_manager: GameManager, attacker: Card, defend
 	)
 	if game_manager != null:
 		game_manager.note_player_feedback(
-			"%s stuns %s, Quelling it until end of turn." % [
+			"%s stuns %s, Muting it until end of turn." % [
 				card_name,
 				defender.get_combat_log_display_name(game_manager.get_feedback_viewer())
 			]
@@ -63,7 +63,7 @@ func _can_apply_stun(attacker: Card, defender: Card) -> bool:
 		return false
 	if defender.current_zone == null or not defender.current_zone.is_board_zone():
 		return false
-	return _defender_was_hidden_or_sleeping(defender)
+	return defender.creature_mode == Card.CreatureMode.DEFENSIVE
 
 func _defender_was_hidden_or_sleeping(defender: Card) -> bool:
 	if defender == null:

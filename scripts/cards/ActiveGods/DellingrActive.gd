@@ -18,7 +18,7 @@ func _init() -> void:
 	culture = "Norse"
 	# flavor_text = "Dellingr's radiance strips away every shadow and leaves hostile magic dormant."
 	flavor_text = ""
-	ability_text = "Radiate ([b]Impact[/b]): Reveal all opponent face-down and in-hand cards. Magical cards revealed this way cannot be activated this turn. If a revealed card has [b]Reveal[/b], you may decline to resolve it."
+	ability_text = "[b]Radiate[/b] ([b]Impact[/b]): [b]Reveal[/b] all of your opponent's cards, but prevent their [b]Reveal[/b] abilities. Magical cards revealed on the field or in the hand cannot activate while Dellingr is face-up on the field."
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricardo Zoppello"
@@ -39,16 +39,21 @@ func on_impact(game_manager: GameManager) -> void:
 	for target in hidden_cards:
 		if target == null:
 			continue
+		var on_field_or_in_hand := _is_hand_card(target) or (target.current_zone != null and target.current_zone.is_in_play_zone())
 		_reveal_without_triggering_reveal_ability(target, game_manager)
 		revealed_count += 1
-		if target.is_magical_card():
-			target.lock_activation_until_end_of_turn(game_manager.turn_number, REVEAL_SOURCE, self, card_owner)
+		if on_field_or_in_hand and target.is_magical_card():
+			target.add_status_effect("activation_locked", REVEAL_SOURCE, self, card_owner, {"requires_face_up_source": true})
 			locked_count += 1
 
 	var feedback := "%s reveals %d hidden opposing card(s)." % [card_name, revealed_count]
 	if locked_count > 0:
-		feedback += " %d magical card(s) cannot be activated this turn." % locked_count
+		feedback += " %d magical card(s) cannot be activated." % locked_count
 	game_manager.note_player_feedback(feedback)
+
+func resolve_radiate_reveal_choices(_game_manager: GameManager, _chosen_uids: Array) -> void:
+	# Legacy command compatibility: Radiate never resolves revealed abilities.
+	pass
 
 func _get_opponent(game_manager: GameManager) -> Player:
 	if game_manager == null or card_owner == null:
@@ -61,7 +66,10 @@ func _get_hidden_opponent_cards(opponent: Player) -> Array[Card]:
 		return hidden_cards
 
 	for card in opponent.hand_zone.cards:
-		if card != null:
+		if card != null and not card.is_revealed_in_hand():
+			hidden_cards.append(card)
+	for card in opponent.deck_zone.cards:
+		if card != null and not opponent.deck_zone.is_deck_card_publicly_known(card):
 			hidden_cards.append(card)
 
 	for zone in [opponent.god_zone] + opponent.power_zones + opponent.frontline_zones + opponent.reserve_zones:
@@ -74,7 +82,7 @@ func _get_hidden_opponent_cards(opponent: Player) -> Array[Card]:
 func _is_hidden_board_card(card: Card) -> bool:
 	if card == null or card.current_zone == null:
 		return false
-	if card.is_temporarily_revealed():
+	if card.is_publicly_identified():
 		return false
 	var publicly_revealed_power := card is PowerCard and (card as PowerCard).is_publicly_revealed
 	var hidden_face_down := (card.is_face_down or card.is_prepared) and not publicly_revealed_power
@@ -82,6 +90,16 @@ func _is_hidden_board_card(card: Card) -> bool:
 
 func _reveal_without_triggering_reveal_ability(target: Card, game_manager: GameManager) -> void:
 	if target == null or game_manager == null:
+		return
+	if target.current_zone == null:
+		return
+	if target.current_zone.zone_type == Zone.ZoneType.DECK:
+		var deck := target.current_zone
+		if deck.get_deck_placement(target) == Zone.DeckPlacement.UNKNOWN:
+			deck.reveal_deck_card(target)
+		else:
+			deck.set_deck_identity_public(target, true)
+		game_manager.notify_card_revealed_by_effect(target, self)
 		return
 	if _is_hand_card(target):
 		target.remove_status_effects_by_name("temporarily_revealed")
@@ -95,6 +113,10 @@ func _reveal_without_triggering_reveal_ability(target: Card, game_manager: GameM
 		)
 		if game_manager.has_method("notify_card_revealed_by_effect"):
 			game_manager.notify_card_revealed_by_effect(target, self)
+		return
+	if target.card_type == Card.CardType.CREATURE and (target.is_stealth or target.is_face_down):
+		target.reveal()
+		game_manager.notify_card_revealed_by_effect(target, self)
 		return
 	target.remove_status_effects_by_name("temporarily_revealed")
 	target.add_status_effect(

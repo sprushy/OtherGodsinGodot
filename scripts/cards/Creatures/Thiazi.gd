@@ -18,7 +18,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 26
 	strength = 24
-	ability_text = "[b]Shift[/b]\n[b]Animal Form[/b] ([b]Passive[/b]): While in Animal form, Thiazi's stats become SPD 3 / RES 15 / STR 27."
+	ability_text = "[b]Shift[/b]"
 	flavor_text = ""
 	culture = "Norse"
 	artist = "Lorinda Tomko"
@@ -34,7 +34,7 @@ func can_activate(game_manager: GameManager) -> bool:
 		return false
 	if current_zone == null or not current_zone.is_board_zone():
 		return false
-	if abilities_suppressed():
+	if non_passive_abilities_suppressed():
 		return false
 	if is_shapeshift_locked():
 		return false
@@ -125,3 +125,20 @@ func _get_animal_form_types() -> Array[String]:
 		"Aerial",
 		"Shapeshifter",
 	]
+
+func get_face_type_runs() -> Array[Dictionary]:
+	var shared: Array[String] = ["Shapeshifter"]
+	var first: Array[String] = _get_giant_form_types()
+	var second: Array[String] = _get_animal_form_types()
+	return BaseCard.shapeshifter_type_runs(shared, first, second)
+
+func get_face_stat_previews() -> Dictionary:
+	var spd := get_effective_speed()
+	var atk := get_effective_strength()
+	var res := get_effective_resilience()
+	var direction := -1 if in_animal_form else 1
+	return BaseCard.color_shifter_stat_previews({
+		"spd": {"current": spd, "target": clampi(spd + direction * ANIMAL_FORM_SPEED_BONUS, 1, 7)},
+		"str": {"current": atk, "target": maxi(0, atk + direction * ANIMAL_FORM_STRENGTH_BONUS)},
+		"res": {"current": res, "target": maxi(0, res + direction * ANIMAL_FORM_RESILIENCE_DELTA)},
+	}, in_animal_form)

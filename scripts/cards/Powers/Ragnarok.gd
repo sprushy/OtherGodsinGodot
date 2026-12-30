@@ -17,9 +17,9 @@ func _init() -> void:
 	level = 0
 	mana_cost = UNLOCK_COST
 	is_legendary = true
-	card_types = ["Power", "Legendary Destruction", "Universal"]
+	card_types = ["Legendary Destruction", "Universal"]
 	targets = false
-	ability_text = "[b]Unlock[/b] (%d): Destroy all cards on the field. Each player with more than %d cards in hand discards down to %d. You can't attack this turn. [b]Relock[/b] this after %d of your opponent's turns." % [UNLOCK_COST, HAND_LIMIT, HAND_LIMIT, RELOCK_TURNS]
+	ability_text = "[b]Unlock[/b] %d: Destroy all cards on the field and all [b]Harbored[/b] cards. Players discard down to %d. You can't attack this turn. [b]Relock[/b] this after %d of your opponent's turns." % [UNLOCK_COST, HAND_LIMIT, RELOCK_TURNS]
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH
 
@@ -101,7 +101,7 @@ func _get_field_cards(game_manager: GameManager) -> Array[Card]:
 	var field_cards: Array[Card] = []
 	if game_manager == null:
 		return field_cards
-	field_cards.append_array(game_manager.get_field_cards())
+	field_cards.append_array(game_manager.get_field_cards(null, true))
 	return field_cards
 
 func _discard_down_to_limit(player: Player, limit: int) -> int:

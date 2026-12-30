@@ -8,13 +8,13 @@ func _init() -> void:
 	super._init()
 	card_name = "Celestial Mischief"
 	culture = "Tian"
-	card_types = ["Spell"]
+	card_types = []
 	level = 1
 	mana_cost = 2
 	speed = 1
 	artist = "User provided"
 	art_path = ART_PATH
-	ability_text = "Choose one. Add all Celestial Snowballs from your deck to your hand, or gain %d followers." % FOLLOWERS_GAIN
+	ability_text = "[b]Acquire[/b] all Celestial Snowballs from your deck.  [b]Or[/b]  Gain %d followers." % FOLLOWERS_GAIN
 
 func resolve(game_manager: GameManager, _target = null) -> void:
 	if game_manager == null or card_owner == null:

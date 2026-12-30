@@ -19,7 +19,7 @@ func _init() -> void:
 	culture = "Ancient"
 	# flavor_text = "Tiamat births horrors at her arrival and again at her fall."
 	flavor_text = ""
-	ability_text = "[b]Birth[/b] ([b]Impact[/b]): Summon a level 4 or lower Demon or Dragon from your hand.\n[b]Death[/b] ([b]Fatality[/b]): Summon a level 6 or lower Demon or Dragon from your hand."
+	ability_text = "[b]Birth[/b] ([b]Impact[/b]): Summon a level 4 or lower Demon or Dragon from your hand.\n[b]Death[/b] ([b]Slain[/b]): Summon a level 6 or lower Demon or Dragon from your hand."
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricardo Zoppello"
@@ -131,7 +131,7 @@ func _get_open_zones() -> Array[Zone]:
 	var open_zones: Array[Zone] = []
 	if card_owner == null:
 		return open_zones
-	for zone in card_owner.frontline_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones():
 		if zone != null and zone.cards.is_empty():
 			open_zones.append(zone)
 	for zone in card_owner.reserve_zones:

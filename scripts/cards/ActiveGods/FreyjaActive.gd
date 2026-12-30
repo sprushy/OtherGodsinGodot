@@ -20,7 +20,7 @@ func _init() -> void:
 	culture = "Norse"
 	# flavor_text = "Sessrumnir opens and the fallen march once more, but only until dawn returns."
 	flavor_text = ""
-	ability_text = "[b]Open Sessrumnir[/b] ([b]Impact[/b]): Summon up to half the Norse Warriors in your grave; they gain Spirit and are destroyed at the start of your next turn."
+	ability_text = "[b]Open Sessrumnir[/b] ([b]Impact[/b]): Summon up to [b]half[/b] the Norse Warriors in your grave; they gain Spirit and are destroyed on your [b]Upkeep[/b]."
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricardo Zoppello"
@@ -49,7 +49,7 @@ func on_impact(game_manager: GameManager) -> void:
 		"event_name": "freyja_active_open_sessrumnir_impact",
 	})
 
-func on_turn_start(game_manager: GameManager) -> void:
+func on_turn_upkeep(game_manager: GameManager) -> void:
 	if game_manager == null or game_manager.current_player != card_owner:
 		return
 	var doomed_cards: Array[Card] = []
@@ -272,7 +272,7 @@ func _has_status_from_source(card: Card, status_name: String) -> bool:
 	return not _get_status_from_source(card, status_name).is_empty()
 
 func _get_open_summon_zone_count() -> int:
-	return _count_open_zones(card_owner.frontline_zones) + _count_open_zones(card_owner.reserve_zones)
+	return _count_open_zones(card_owner.get_creature_summon_frontline_zones()) + _count_open_zones(card_owner.reserve_zones)
 
 func _count_open_zones(zones: Array[Zone]) -> int:
 	var count := 0
@@ -290,9 +290,9 @@ func _get_best_summon_zone(creature: Card) -> Zone:
 	var secondary: Array[Zone] = []
 	if last_type == Zone.ZoneType.RESERVE:
 		primary.assign(card_owner.reserve_zones)
-		secondary.assign(card_owner.frontline_zones)
+		secondary.assign(card_owner.get_creature_summon_frontline_zones())
 	else:
-		primary.assign(card_owner.frontline_zones)
+		primary.assign(card_owner.get_creature_summon_frontline_zones())
 		secondary.assign(card_owner.reserve_zones)
 
 	for zone in _zones_by_distance(primary, center):

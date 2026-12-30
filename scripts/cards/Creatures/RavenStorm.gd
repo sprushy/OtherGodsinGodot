@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 3
 	resilience = 7
 	strength = 5
-	ability_text = "[b]Sighting[/b] ([b]Spd[/b] 3): When a friendly Norse Human Warrior or Lupine attacks, you may summon Raven Storm from your hand."
+	ability_text = "[b]Sighting[/b] ([b]Spd[/b] 3): When a friendly Human Warrior or Lupine attacks, you may summon Raven Storm from your hand."
 	culture = "Norse"
 	artist = "Ricardo Zoppello"
 	art_path = ART_PATH
@@ -152,14 +152,13 @@ func _is_valid_sighting_attacker(card: Card) -> bool:
 	if card.has_type("Lupine"):
 		return true
 	return card.has_type("Human") \
-		and card.has_type("Warrior") \
-		and card.culture == "Norse"
+		and card.has_type("Warrior")
 
 func _get_open_summon_zones() -> Array[Zone]:
 	var open_zones: Array[Zone] = []
 	if card_owner == null:
 		return open_zones
-	for zone in card_owner.frontline_zones + card_owner.reserve_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones() + card_owner.reserve_zones:
 		if zone.cards.is_empty():
 			open_zones.append(zone)
 	return open_zones

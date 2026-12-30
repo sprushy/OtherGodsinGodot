@@ -7,7 +7,7 @@ func _init() -> void:
 	super._init()
 	card_name = "Gungnir, the Spear of Odin"
 	culture = "Norse"
-	card_types = ["Charm", "Combat Aid", "Runic", "Destruction", "Targeting"]
+	card_types = ["Combat Aid", "Runic", "Destruction", "Targeting"]
 	level = 3
 	mana_cost = 1
 	speed = 3
@@ -28,13 +28,13 @@ func get_priority_targets(game_manager: GameManager, action: CardAction) -> Arra
 	return [target]
 
 func can_respond_to_action(action: CardAction, game_manager: GameManager = null) -> bool:
-	if action == null or action.type != CardAction.Type.ATTACK:
+	if action == null or not action.is_attack_response_window():
 		return false
-	if action.attacker == null:
+	if action.get_attack_response_source() == null:
 		return false
-	if action.attacker.get_controller() != card_owner:
+	if action.get_attack_response_source().get_controller() != card_owner:
 		return false
-	if not _is_norse_creature(action.attacker):
+	if not _is_norse_creature(action.get_attack_response_source()):
 		return false
 	if get_priority_targets(game_manager, action).is_empty():
 		return false
@@ -47,11 +47,11 @@ func resolve(game_manager: GameManager, _target = null) -> void:
 	# Find the triggering Norse creature attack on the stack.
 	var combat_target: Card = null
 	for action in game_manager.action_stack:
-		if action.type != CardAction.Type.ATTACK:
+		if not action.is_attack_response_window():
 			continue
-		if action.attacker == null or action.attacker.get_controller() != card_owner:
+		if action.get_attack_response_source() == null or action.get_attack_response_source().get_controller() != card_owner:
 			continue
-		if not _is_norse_creature(action.attacker):
+		if not _is_norse_creature(action.get_attack_response_source()):
 			continue
 		combat_target = _get_combat_target(action)
 		break

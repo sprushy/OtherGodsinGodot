@@ -13,7 +13,7 @@ func _init() -> void:
 	culture = "Norse"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power", "Swarm", "Warrior", "Lupine"]
+	card_types = ["Swarm", "Warrior", "Lupine"]
 	ability_text = "[b]Swarm[/b]: Once per turn, if a friendly Norse Warrior destroys a creature in combat, you may summon a Lupine or Warrior from your hand and pay its summon cost."
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH

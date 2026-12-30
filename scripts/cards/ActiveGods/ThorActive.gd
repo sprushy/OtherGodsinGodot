@@ -19,7 +19,7 @@ func _init() -> void:
 	culture = "Norse"
 	# flavor_text = "Thor steps onto the field and the human warbands rally around him."
 	flavor_text = ""
-	ability_text = "[b]Patron's Hand[/b] ([b]Passive[/b]): Can intercept for your followers or humans at speed %d. Other friendly Warriors on the field gain +5 STR and +5 RES. Follower damage inflicted by Thor is halved." % INTERCEPT_SPEED
+	ability_text = "[b]Patron's Hand[/b] ([b]Passive[/b]): Can intercept for your followers or humans at speed %d. Other friendly Warriors gain +3 Str and +3 Res. Follower damage inflicted by Thor is halved." % INTERCEPT_SPEED
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricarrdo Zoppello"
@@ -47,12 +47,12 @@ func apply_passive_to_board(game_manager: GameManager = null) -> void:
 	if resolved_game_manager != null:
 		for card in resolved_game_manager.get_field_cards(controller):
 			if applies_to(card):
-				card.add_buff(PASSIVE_SOURCE, 5, 5, 0, self, controller, "passive")
+				card.add_buff(PASSIVE_SOURCE, 3, 3, 0, self, controller, "passive")
 		return
 	for zone in controller.frontline_zones + controller.reserve_zones:
 		for card in zone.cards:
 			if applies_to(card):
-				card.add_buff(PASSIVE_SOURCE, 5, 5, 0, self, controller, "passive")
+				card.add_buff(PASSIVE_SOURCE, 3, 3, 0, self, controller, "passive")
 
 func remove_passive_from_board(game_manager: GameManager = null) -> void:
 	var controller := get_controller()
@@ -85,7 +85,9 @@ func _get_passive_cleanup_zones(player: Player) -> Array[Zone]:
 
 # Patron's Hand: Thor intercepts for your followers or humans at a fixed Speed.
 func get_intercept_speed_override(protected_target) -> Variant:
-	return INTERCEPT_SPEED if _patrons_hand_covers(protected_target) else null
+	if _patrons_hand_covers(protected_target):
+		return INTERCEPT_SPEED
+	return null
 
 func _patrons_hand_covers(protected_target) -> bool:
 	if abilities_suppressed():

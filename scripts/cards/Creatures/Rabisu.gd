@@ -16,7 +16,7 @@ func _init() -> void:
 	speed = 2
 	resilience = 17
 	strength = 17
-	ability_text = "[b]Life Drain[/b] ([b]Impact[/b]): [b]Leech[/b] 3 Str and Res from each sleeping creature. Sleep Immunity."
+	ability_text = "[b]Life Drain[/b] ([b]Impact[/b]): [b]Leech[/b] 3 Str and Res from each [b]Sleep[/b]ing creature. [b]Immune[/b] to [b]Sleep[/b] ([b]Passive[/b])."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Riccardo Zoppello"

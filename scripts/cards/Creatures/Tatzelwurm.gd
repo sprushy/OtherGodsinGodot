@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 2
 	resilience = 9
 	strength = 16
-	ability_text = "[b]Dragon Heart[/b]: [b]Slay[/b]: [b]Acquire[/b] a Dragon."
+	ability_text = "[b]Dragon Heart[/b]: [b]Slay[/b]: [b]Acquire[/b] a Dragon from your deck."
 	flavor_text = ""
 	culture = "Norse"
 	artist = "Ricardo Zoppello"

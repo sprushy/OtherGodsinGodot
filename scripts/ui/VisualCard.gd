@@ -229,16 +229,23 @@ func setup(
 func _get_display_mana_cost() -> int:
 	return _display_mana_cost if _display_mana_cost >= 0 else card_data.mana_cost
 
+func _display_art_texture() -> Texture2D:
+	if card_data == null:
+		return null
+	var art_path := card_data.get_display_art_path()
+	if art_path == "":
+		return null
+	return UITextureCacheScript.get_texture(art_path)
+
 func _compute_natural_height() -> float:
 	var h := 26.0  # name + mana row
-	if card_data.art_path != "":
-		var tex: Texture2D = UITextureCacheScript.get_texture(card_data.art_path)
-		if tex:
-			h += _card_width * float(tex.get_height()) / float(tex.get_width())
+	var art_tex := _display_art_texture()
+	if art_tex != null:
+		h += _card_width * float(art_tex.get_height()) / float(art_tex.get_width())
 	if not card_data.is_god:
 		h += 22.0  # stats / speed / resilience row
 	if _show_rules_text and card_data.ability_text != "":
-		var raw := card_data.ability_text.replace("[b]", "").replace("[/b]", "")
+		var raw := card_data.get_display_ability_text().replace("[b]", "").replace("[/b]", "")
 		var content_width := maxf(96.0, float(_card_width) - 10.0)
 		var chars_per_line = max(12, int(floor(content_width / 7.2)))
 		var est_lines := 0
@@ -250,10 +257,9 @@ func _compute_natural_height() -> float:
 
 func _compute_compact_height() -> float:
 	var h := 26.0  # name + mana row
-	if card_data.art_path != "":
-		var tex: Texture2D = UITextureCacheScript.get_texture(card_data.art_path)
-		if tex:
-			h += _card_width * float(tex.get_height()) / float(tex.get_width())
+	var art_tex := _display_art_texture()
+	if art_tex != null:
+		h += _card_width * float(art_tex.get_height()) / float(art_tex.get_width())
 	if not card_data.is_god:
 		h += 22.0  # stats / speed / resilience row
 	return h
@@ -323,9 +329,7 @@ func _make_power_lock_overlay() -> TextureRect:
 	return overlay
 
 func _build_art_node() -> TextureRect:
-	if card_data.art_path == "":
-		return null
-	var tex: Texture2D = UITextureCacheScript.get_texture(card_data.art_path)
+	var tex := _display_art_texture()
 	if tex == null:
 		return null
 	var art := TextureRect.new()
@@ -338,12 +342,16 @@ func _build_art_node() -> TextureRect:
 	_art_rect = art
 	return art
 
-func _on_art_updated(new_path: String) -> void:
+func _on_art_updated(_new_path: String) -> void:
+	_refresh_art_texture()
+
+func _refresh_art_texture() -> void:
 	if _art_rect == null or not is_instance_valid(_art_rect):
 		return
-	var tex: Texture2D = UITextureCacheScript.get_texture(new_path)
+	var tex := _display_art_texture()
 	if tex:
 		_art_rect.texture = tex
+		_art_rect.custom_minimum_size = Vector2(_card_width, _card_width * float(tex.get_height()) / float(tex.get_width()))
 		_sync_minimum_height()
 		call_deferred("_sync_minimum_height")
 		call_deferred("_layout_power_lock_overlay")
@@ -359,7 +367,18 @@ func _make_name_label() -> Label:
 	name_lbl.text = card_data.get_display_name_for_control(name_lbl)
 	UIFontScript.apply_norse_card_name_font(name_lbl, card_data)
 	name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	name_lbl.resized.connect(_fit_card_name.bind(name_lbl))
+	_fit_card_name.call_deferred(name_lbl)
 	return name_lbl
+
+func _fit_card_name(label: Label) -> void:
+	if not is_instance_valid(label) or label.size.x <= 0.0:
+		return
+	var font := label.get_theme_font("font")
+	var font_size := 15
+	while font_size > 1 and font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > label.size.x:
+		font_size -= 1
+	label.add_theme_font_size_override("font_size", font_size)
 
 func _get_level_symbol_color(effective_level: int) -> Color:
 	if effective_level > card_data.level:
@@ -488,7 +507,10 @@ func _make_cost_node(cost_text: String, display_mana_cost: int) -> Control:
 	for part in card_data.get_cost_shorthand_parts(0):
 		if part.ends_with("S"):
 			cost_row.add_child(_make_cost_number_label(part.trim_suffix("S")))
-			cost_row.add_child(_make_cost_icon(BaseCard.get_sacrifice_cost_icon_texture(), _COST_ICON_SIZE))
+			cost_row.add_child(_make_cost_icon(BaseCard.get_sacrifice_cost_icon_texture(), _COST_ICON_SIZE * 0.87))
+		elif part.ends_with("D"):
+			cost_row.add_child(_make_cost_number_label(part.trim_suffix("D")))
+			cost_row.add_child(_make_cost_icon(BaseCard.get_discard_cost_icon_texture(), _COST_ICON_SIZE * 0.65))
 		else:
 			cost_row.add_child(_make_cost_number_label(part))
 	if cost_row.get_child_count() == 0:
@@ -681,6 +703,7 @@ func _on_card_visual_state_changed() -> void:
 	_refresh_dynamic_labels()
 	_refresh_publicly_identified_badge()
 	_apply_card_style()
+	_refresh_art_texture()
 	if _hover_panel != null and is_instance_valid(_hover_panel):
 		_hide_hover_panel()
 		_show_hover_panel()
@@ -764,7 +787,7 @@ func _populate_vbox(vbox: VBoxContainer) -> void:
 	if _show_rules_text and card_data.ability_text != "":
 		var ability_lbl := RichTextLabel.new()
 		ability_lbl.bbcode_enabled = true
-		ability_lbl.text = BaseCard.apply_keyword_hints(BaseCard.apply_action_cost_symbols(card_data.ability_text, card_data))
+		ability_lbl.text = BaseCard.apply_keyword_hints(BaseCard.apply_action_cost_symbols(card_data.get_display_ability_bbcode_text(), card_data))
 		ability_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		ability_lbl.fit_content = true
 		ability_lbl.add_theme_font_size_override("normal_font_size", 14)

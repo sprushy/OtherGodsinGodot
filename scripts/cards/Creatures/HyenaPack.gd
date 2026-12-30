@@ -72,7 +72,7 @@ func get_available_scavenge_zones() -> Array[Zone]:
 	if card_owner == null:
 		return zones
 
-	for zone in card_owner.frontline_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones():
 		if zone != null and zone.cards.is_empty():
 			zones.append(zone)
 	for zone in card_owner.reserve_zones:

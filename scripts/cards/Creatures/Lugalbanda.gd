@@ -14,7 +14,7 @@ func _init() -> void:
 	resilience = 16
 	strength = 18
 	flavor_text = ""
-	ability_text = "[b]Reflex[/b]: May pick up or destroy any unequipped equipment on the field. If the equipment is on your opponent's side of the field, this is interceptable."
+	ability_text = "[b]Reflex[/b]: As a free action, may pick up or destroy any unequipped equipment. If the equipment is on your opponent's side of the field, this is interceptable."
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"
 	art_path = ART_PATH

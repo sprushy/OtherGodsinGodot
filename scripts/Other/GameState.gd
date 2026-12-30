@@ -324,6 +324,20 @@ static func _serialize_card(card: Card, hidden_mode: int = HIDDEN_MODE_NONE) -> 
 		card_data["field_subtypes"] = card.field_subtypes.duplicate()
 	if card.is_combat_resilience_inferable():
 		card_data["combat_resilience_inferable"] = true
+	# Action history and last board position drive remote affordances and the
+	# bot turn projections, so they travel with the card instead of being
+	# re-copied from the live card by each consumer.
+	if card.has_moved_this_turn:
+		card_data["has_moved_this_turn"] = true
+	if card.has_attacked_this_turn:
+		card_data["has_attacked_this_turn"] = true
+	if card.has_acted_this_turn:
+		card_data["has_acted_this_turn"] = true
+	if card.creature_shift_used_this_turn:
+		card_data["creature_shift_used_this_turn"] = true
+	if card.last_board_zone_type >= 0:
+		card_data["last_board_zone_type"] = card.last_board_zone_type
+		card_data["last_board_zone_index"] = card.last_board_zone_index
 	return card_data
 
 static func _serialize_card_buffs(card: Card) -> Array:
@@ -476,7 +490,11 @@ static func _action_involves_hidden_card(action: CardAction, viewer: Player) -> 
 ## Apply serialized state to an existing GameManager (client ghost GM).
 ## Clears and repopulates all zones with freshly-instantiated card objects.
 ## After calling this, clear any card references held by the UI.
-static func apply_to_manager(data: Dictionary, gm: GameManager) -> void:
+## card_pool is opt-in. A caller that passes a Dictionary across snapshots
+## lets a card whose wire dict and zone are unchanged keep its object instead
+## of being rebuilt (see _take_reusable_card). Callers that omit it, such as
+## the bot turn projections, always rebuild every card exactly as before.
+static func apply_to_manager(data: Dictionary, gm: GameManager, card_pool = null) -> void:
 	gm.turn_number = data.get("turn_number", 0)
 	gm.has_resolved_attack_this_turn = data.get("has_resolved_attack_this_turn", false)
 	var cp_idx: int = data.get("current_player_index", 0)
@@ -539,6 +557,9 @@ static func apply_to_manager(data: Dictionary, gm: GameManager) -> void:
 	gm.resolving_stack_actions.clear()
 
 	var players_data: Array = data.get("players", [])
+	var card_reuse: Dictionary = {}
+	if card_pool != null:
+		card_reuse = {"previous": card_pool.get("zones", {}), "next": {}}
 	for i in mini(players_data.size(), gm.players.size()):
 		var player := gm.players[i]
 		var pdata: Dictionary = players_data[i]
@@ -557,24 +578,24 @@ static func apply_to_manager(data: Dictionary, gm: GameManager) -> void:
 		player.has_had_god_in_play = pdata.get("has_had_god_in_play", false)
 		player.upkeep_choice_prevented = pdata.get("upkeep_choice_prevented", false)
 
-		_apply_deck(player.deck_zone, pdata.get("deck", []), int(pdata.get("deck_count", -1)))
+		_apply_deck(player.deck_zone, pdata.get("deck", []), int(pdata.get("deck_count", -1)), card_reuse)
 
-		_apply_zone_cards(player.hand_zone,     pdata.get("hand", []))
-		_apply_zone_cards(player.god_zone,      pdata.get("god_zone", []))
-		_apply_zone_cards(player.graveyard_zone, pdata.get("graveyard", []))
-		_apply_zone_cards(player.abyss_zone,    pdata.get("abyss", []))
+		_apply_zone_cards(player.hand_zone,     pdata.get("hand", []), card_reuse)
+		_apply_zone_cards(player.god_zone,      pdata.get("god_zone", []), card_reuse)
+		_apply_zone_cards(player.graveyard_zone, pdata.get("graveyard", []), card_reuse)
+		_apply_zone_cards(player.abyss_zone,    pdata.get("abyss", []), card_reuse)
 
 		var power_data: Array = pdata.get("power_zones", [])
 		for j in mini(power_data.size(), player.power_zones.size()):
-			_apply_zone_cards(player.power_zones[j], power_data[j])
+			_apply_zone_cards(player.power_zones[j], power_data[j], card_reuse)
 
 		var fl_data: Array = pdata.get("frontline_zones", [])
 		for j in mini(fl_data.size(), player.frontline_zones.size()):
-			_apply_zone_cards(player.frontline_zones[j], fl_data[j])
+			_apply_zone_cards(player.frontline_zones[j], fl_data[j], card_reuse)
 
 		var res_data: Array = pdata.get("reserve_zones", [])
 		for j in mini(res_data.size(), player.reserve_zones.size()):
-			_apply_zone_cards(player.reserve_zones[j], res_data[j])
+			_apply_zone_cards(player.reserve_zones[j], res_data[j], card_reuse)
 
 	gm.restore_metamorphosis_auras()
 	var uid_map := _build_card_uid_map(gm)
@@ -589,8 +610,72 @@ static func apply_to_manager(data: Dictionary, gm: GameManager) -> void:
 			continue
 		gm.action_stack.append(CardAction.from_dict(action_data, gm))
 	gm.prune_stale_stack_actions()
+	if card_pool != null:
+		card_pool.clear()
+		card_pool["zones"] = card_reuse["next"]
 
-static func _apply_deck(deck: Zone, cards_data: Array, deck_count: int) -> void:
+## The reuse records of one zone. Zones persist across snapshots on a client,
+## so the zone object identifies which zone a record came from.
+static func _reuse_slot(zones: Dictionary, zone: Zone) -> Dictionary:
+	var key := zone.get_instance_id()
+	if not zones.has(key):
+		zones[key] = {}
+	return zones[key]
+
+## Marker for an unnamed face-down deck slot, which is not built from a dict.
+const DECK_SLOT_BLANK := -1
+
+## The previous snapshot's instance when [data] describes exactly the card it
+## already holds, else null. A card with per-card state is always rebuilt: its
+## embedded cards and subclass fields are cheaper to recreate than to prove
+## unchanged. The record is taken, so a repeated key builds a second instance.
+static func _take_reusable_card(previous: Dictionary, key, data) -> Card:
+	if not previous.has(key):
+		return null
+	var record: Dictionary = previous[key]
+	previous.erase(key)
+	var card := record.get("card", null) as Card
+	var previous_data = record.get("data")
+	# Dictionary comparisons reject a non-Dictionary operand at runtime.
+	if card == null or typeof(previous_data) != typeof(data) or previous_data != data:
+		return null
+	if data is Dictionary:
+		if not (data as Dictionary).get("serialized_state", {}).is_empty():
+			return null
+		_refresh_reused_card(card, data as Dictionary)
+	return card
+
+## A fresh card starts with no links; the apply fills them in afterwards. A
+## kept card already holds last snapshot's links, so drop them and re-arm the
+## wire-driven parts before the linking passes run over it again.
+static func _refresh_reused_card(card: Card, cdata: Dictionary) -> void:
+	card.equipped_on = null
+	card.sleeping_from = null
+	card.equipment.clear()
+	if card is PermanentHexCard:
+		(card as PermanentHexCard).attached_target = null
+		(card as PermanentHexCard)._pending_attach_target = null
+	var equipped_uid: String = cdata.get("equipped_on_uid", "")
+	if equipped_uid != "":
+		card.set_meta("_equipped_on_uid", equipped_uid)
+	var attached_target_uid: String = cdata.get("attached_target_uid", "")
+	if attached_target_uid != "":
+		card.set_meta("_attached_target_uid", attached_target_uid)
+	card.active_buffs.clear()
+	for bdata in cdata.get("active_buffs", []):
+		card.active_buffs.append((bdata as Dictionary).duplicate())
+	card.active_statuses.clear()
+	for sdata in cdata.get("active_statuses", []):
+		var status := (sdata as Dictionary).duplicate()
+		if status.has("original_card_types"):
+			status["original_card_types"] = CardSubtypes.without_culture_labels(status["original_card_types"])
+		card.active_statuses.append(status)
+	card._sync_status_flags()
+
+static func _apply_deck(deck: Zone, cards_data: Array, deck_count: int, card_reuse: Dictionary = {}) -> void:
+	var track_cards := not card_reuse.is_empty()
+	var previous: Dictionary = _reuse_slot(card_reuse["previous"], deck) if track_cards else {}
+	var kept: Dictionary = _reuse_slot(card_reuse["next"], deck) if track_cards else {}
 	deck.cards.clear()
 	deck.clear_deck_knowledge()
 	deck.cards.resize(maxi(deck_count, cards_data.size()))
@@ -599,9 +684,18 @@ static func _apply_deck(deck: Zone, cards_data: Array, deck_count: int) -> void:
 		var index := int(card_data.get("deck_index", entry))
 		if index < 0 or index >= deck.cards.size():
 			continue
-		var card := _deserialize_card(card_data)
+		# A draw shifts every later deck card up one slot without changing its
+		# dict, so named cards are tracked by uid; only unnamed slots by index.
+		var reuse_key: Variant = str(card_data.get("uid", ""))
+		if reuse_key == "":
+			reuse_key = index
+		var card := _take_reusable_card(previous, reuse_key, card_data)
+		if card == null:
+			card = _deserialize_card(card_data)
 		if card != null:
 			deck.cards[index] = card
+			if track_cards:
+				kept[reuse_key] = {"card": card, "data": card_data}
 			var placement := int(card_data.get("deck_placement", Zone.DeckPlacement.UNKNOWN)) as Zone.DeckPlacement
 			deck.set_deck_placement(card, placement)
 			if bool(card_data.get("deck_identity_public", false)):
@@ -609,21 +703,35 @@ static func _apply_deck(deck: Zone, cards_data: Array, deck_count: int) -> void:
 	for index in deck.cards.size():
 		var card := deck.cards[index]
 		if card == null:
-			card = BaseCard.new()
-			card.uid = ""
-			card.is_face_down = true
+			card = _take_reusable_card(previous, index, DECK_SLOT_BLANK)
+			if card == null:
+				card = BaseCard.new()
+				card.uid = ""
+				card.is_face_down = true
 			deck.cards[index] = card
+			if track_cards:
+				kept[index] = {"card": card, "data": DECK_SLOT_BLANK}
 		card.current_zone = deck
 		card.card_owner = deck.zone_owner
 	_link_equipment_in_zone(deck)
 
-static func _apply_zone_cards(zone: Zone, cards_data: Array) -> void:
+static func _apply_zone_cards(zone: Zone, cards_data: Array, card_reuse: Dictionary = {}) -> void:
+	var track_cards := not card_reuse.is_empty()
+	var previous: Dictionary = _reuse_slot(card_reuse["previous"], zone) if track_cards else {}
+	var kept: Dictionary = _reuse_slot(card_reuse["next"], zone) if track_cards else {}
 	zone.cards.clear()
 	for cdata in cards_data:
-		var card := _deserialize_card(cdata)
+		var uid := str(cdata.get("uid", ""))
+		var card: Card = null
+		if uid != "":
+			card = _take_reusable_card(previous, uid, cdata)
+		if card == null:
+			card = _deserialize_card(cdata)
 		if card != null:
 			card.card_owner = zone.zone_owner
 			zone.add_card(card)
+			if track_cards and uid != "":
+				kept[uid] = {"card": card, "data": cdata}
 	# Second pass: restore equipment → creature links using stored meta
 	_link_equipment_in_zone(zone)
 
@@ -779,6 +887,8 @@ static func release_manager(gm: GameManager) -> void:
 	gm._pending_doorway_continue = Callable()
 	gm._queued_doorway_requests.clear()
 	gm._pending_return_to_hand_continue = Callable()
+	gm._pending_resurrection_choices.clear()
+	gm.pending_resurrections.clear()
 	gm._deferred_combat_resume = Callable()
 	for player in gm.players:
 		player.game_manager = null
@@ -884,6 +994,13 @@ static func _deserialize_card(cdata: Dictionary) -> Card:
 	card.is_muted                  = cdata.get("is_muted", false)
 	card.mute_turns_remaining      = cdata.get("mute_turns_remaining", 0)
 	card.board_entry_order         = cdata.get("board_entry_order", -1)
+	card.has_moved_this_turn        = cdata.get("has_moved_this_turn", false)
+	card.has_attacked_this_turn     = cdata.get("has_attacked_this_turn", false)
+	card.has_acted_this_turn        = cdata.get("has_acted_this_turn", false)
+	card.creature_shift_used_this_turn = cdata.get("creature_shift_used_this_turn", false)
+	if cdata.has("last_board_zone_type"):
+		card.last_board_zone_type  = int(cdata["last_board_zone_type"])
+		card.last_board_zone_index = int(cdata.get("last_board_zone_index", card.last_board_zone_index))
 	card.is_god                    = cdata.get("is_god", false)
 	card.is_power                  = cdata.get("is_power", false)
 	if card is PowerCard:

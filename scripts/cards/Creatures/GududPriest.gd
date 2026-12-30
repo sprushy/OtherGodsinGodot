@@ -18,7 +18,7 @@ func _init() -> void:
 	resilience = 9
 	strength = 2
 	targets = true
-	ability_text = "[b]Creature Ward[/b] ([b]Activate[/b], Spd3): Once per turn, choose a creature. Remove creature-applied effects from it. For the remainder of the turn it is unaffected by creature abilities."
+	ability_text = "[b]Creature Ward[/b] ([b]Once per turn[/b], Spd 3): Choose a creature. Remove creature-applied effects from it. For the remainder of the turn it is [b]Immune[/b] to creature abilities."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricarrdo Zoppello"

@@ -14,7 +14,7 @@ func _init() -> void:
 	resilience = 23
 	strength = 15
 	targets = true
-	ability_text = "Silence Divine ([b]Impact[/b]): Choose an opposing power or God ability. [b]Mute[/b] it for 2 of its owner's turns."
+	ability_text = "[b]Silence Divine[/b] ([b]Impact[/b]): Choose an opposing Power or God. [b]Mute[/b] it for 2 of its owner's turns."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"

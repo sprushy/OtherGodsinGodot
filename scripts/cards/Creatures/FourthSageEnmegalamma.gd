@@ -10,7 +10,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 15
 	strength = 14
-	ability_text = "[b]Search[/b] Sage ([b]Impact[/b]): You may [b]Acquire[/b] a Mer Sage, except another copy of Fourth Sage Enmegalamma, for 1 mana."
+	ability_text = "[b]Search Sage[/b] ([b]Impact[/b]), 1 mana: [b]Acquire[/b] a different Mer Sage from your deck."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"

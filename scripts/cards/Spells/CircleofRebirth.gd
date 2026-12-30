@@ -10,14 +10,14 @@ func _init() -> void:
 	card_types = types
 	
 	level = 4
-	mana_cost = 1
+	mana_cost = 0
 	is_legendary = true
 	speed = 1
 	# flavor_text = "Resurrect all animals and plants which were destroyed this turn."
 	flavor_text = ""
 	culture = "Triskelion"
 	art_path = "res://images/card_art/spells/Circle of Rebirth cut.png"
-	ability_text = "Resurrect all Animal and Plant creatures which were destroyed this turn."
+	ability_text = "[b]Resurrect[/b] all Animals and Plants destroyed this turn."
 
 func resolve(game_manager: GameManager, _target = null) -> void:
 	# Collect Animal/Plant creatures that died this turn (from either player).
@@ -50,9 +50,9 @@ func _find_resurrection_zone(card: Card) -> Zone:
 	var secondary: Array[Zone]
 	if last_type == Zone.ZoneType.RESERVE:
 		primary   = owner_player.reserve_zones
-		secondary = owner_player.frontline_zones
+		secondary = owner_player.get_creature_summon_frontline_zones()
 	else:
-		primary   = owner_player.frontline_zones
+		primary   = owner_player.get_creature_summon_frontline_zones()
 		secondary = owner_player.reserve_zones
 
 	for zone in _zones_by_distance(primary, center):

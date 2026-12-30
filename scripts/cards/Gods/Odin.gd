@@ -14,7 +14,7 @@ func _init() -> void:
 	culture = "Norse"
 	targets = true
 	flavor_text = ""
-	ability_text = "Patriarch Rule\nRunic Knowledge ([b]Activate[/b], once per turn): [b]Void[/b] a Runic or an \"of Odin\" card from your hand, field, or grave. Name the top card of your deck and reveal it; if you are correct, draw it. If not, lose 15 followers and [b]Shelve[/b] it."
+	ability_text = "[b]Patriarch Rule[/b]\n[b]Runic Knowledge[/b] (once per turn): [b]Void[/b] a Runic or an \"of Odin\" card from your hand, field, or grave. Name the top card of your deck; if you are correct, draw it. If not, lose 15 followers and [b]Shelve[/b] it."
 	artist = "User-provided"
 	art_path = ART_PATH
 	paragon_of_champions = "Ecstasy, Death"

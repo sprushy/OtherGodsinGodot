@@ -14,8 +14,11 @@ signal hand_drag_ended(uid: int, screen_pos: Vector2)
 signal hand_right_clicked(uid: int, screen_pos: Vector2)
 signal hand_hovered(uid: int, entered: bool)
 signal inspector_dismissed
+signal follower_display_changed(side: int, value: int, animated: bool)
 
-const FACE := preload("res://assets/forest_card_test/duel/other_gods_card/other_gods_card_face.gd")
+const FOREST_CARD_PREVIEW := preload("res://assets/forest_card_test/duel/card_preview_overlay.gd")
+const FOREST_CARD_PREVIEW_SHADER := preload("res://assets/forest_card_test/duel/card_preview.gdshader")
+const OTHER_GODS_CARD := preload("res://assets/forest_card_test/duel/other_gods_card/other_gods_card.gd")
 const HAND_CARD := preload("res://assets/forest_card_test/duel/og_scenario/og_hand_card.gd")
 const DRAW_ANIM := preload("res://assets/forest_card_test/duel/og_scenario/og_draw_animation.gd")
 const CATALOG := preload("res://assets/forest_card_test/duel/og_scenario/og_catalog.gd")
@@ -31,8 +34,7 @@ const GLOW := Color(0.48, 0.74, 0.98)
 const POSITIVE := Color(0.55, 0.94, 0.70)
 const NEGATIVE := Color(1.0, 0.54, 0.42)
 const INSPECTOR_WIDTH := 296.0
-const INSPECTOR_FACE_WIDTH := 196.0
-const INSPECTOR_FACE_HEIGHT := INSPECTOR_FACE_WIDTH * GOLDEN
+const INSPECTOR_RESOLUTION := Vector2i(512, 828)
 const HAND_DOCK_HEIGHT := 118.0
 const HAND_OVERLAY_TOP_BLEED := 28.0
 const HAND_OVERLAY_SIDE_PADDING := 18.0
@@ -44,6 +46,12 @@ const DEFAULT_HINT := "Drag a hand card to an empty lane to summon, or click a c
 const DESTRUCTION_OPTIONS := ["Other Gods", "Glass crack", "MDPro4 Grave 1", "MDPro4 Grave 2",
 	"MDPro4 Grave 3", "MDPro4 Grave 4", "MDPro4 Grave 5"]
 
+var live_mode := false
+var live_back_style := "keyhole"
+var live_opponent_panel: Control
+var live_hand_interactive := false
+var _live_face_configs: Dictionary = {}
+var _live_details: Dictionary = {}
 var _surface: Control
 var _top_panels: Array[PanelContainer] = []
 var _title_labels: Array[Label] = []
@@ -73,16 +81,16 @@ var _drag_ghost: Control
 var _selected_hand_uid := -1
 var _dragging_hand_uid := -1
 
+var _live_preview_art: TextureRect
+var _live_preview_overlay: Control
+var _preview_card: Node3D
+var _preview_viewport: SubViewport
+var _preview_signature := ""
+var _live_log_toggle: Button
 var _inspector: PanelContainer
 var _inspector_face_holder: Control
-var _inspector_face: Control
-var _insp_title: Label
-var _insp_meta: Label
-var _insp_stats: Label
-var _insp_text: Label
 var _inspector_pinned := false
 var _inspector_key := ""
-var _inspector_face_key := ""
 var _inspector_dock_right := false
 
 var _prompt_layer: Control
@@ -110,6 +118,11 @@ var _can_end_turn := false
 var _last_followers: Array[int] = [-1, -1]
 var _last_mana: Array[int] = [-1, -1]
 var _suppress_delta := true
+var _live_profiles: Array = [null, null]
+var _displayed_followers: Array[int] = [-1, -1]
+var _expected_follower_total: Array[int] = [-1, -1]
+var _follower_damage: Array = [{}, {}]
+var _follower_pulse_tweens: Array = [null, null]
 
 
 func _ready() -> void:
@@ -145,6 +158,9 @@ func _build_top_bar() -> void:
 	_top_panels.append(_build_side_panel(1))
 	# Player panel (side 0).
 	_top_panels.append(_build_side_panel(0))
+	if live_mode:
+		for panel in _top_panels:
+			panel.hide()
 	# Center panel with turn/phase info and End Turn.
 	_center_panel = PanelContainer.new()
 	_center_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -173,10 +189,11 @@ func _build_top_bar() -> void:
 	_destruction_button.tooltip_text = "Cycle the destruction animation"
 	_destruction_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(_destruction_button)
-	var back_button := _make_button("Card Test", func() -> void: back_requested.emit())
+	_destruction_button.visible = not live_mode
+	var back_button := _make_button("Forfeit" if live_mode else "Card Test", func() -> void: back_requested.emit())
 	back_button.custom_minimum_size = Vector2(100, 40)
 	back_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	back_button.tooltip_text = "Return to the Card Test picker"
+	back_button.tooltip_text = "Forfeit the current match" if live_mode else "Return to the Card Test picker"
 	row.add_child(back_button)
 
 
@@ -251,6 +268,10 @@ func _build_log() -> void:
 	_log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_log_label.clip_text = true
 	column.add_child(_log_label)
+	if live_mode:
+		_log_panel.hide()
+		_live_log_toggle = _make_button("Log", func(): _log_panel.visible = not _log_panel.visible)
+		_surface.add_child(_live_log_toggle)
 
 
 func _build_hand() -> void:
@@ -265,39 +286,30 @@ func _build_inspector() -> void:
 	_inspector = PanelContainer.new()
 	_inspector.name = "Inspector"
 	_inspector.mouse_filter = Control.MOUSE_FILTER_STOP
-	_inspector.add_theme_stylebox_override("panel", _box(Color(0.040, 0.062, 0.055, 0.97), Color(0.62, 0.70, 0.56, 0.86), 12, 10, 8, 8))
-	_inspector.gui_input.connect(_on_inspector_input)
+	# The rendered 3D card supplies its own rounded silhouette; an opaque
+	# backing or shadow here would show as an extra frame around it.
+	_inspector.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_surface.add_child(_inspector)
-	var column := VBoxContainer.new()
-	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_theme_constant_override("separation", 4)
-	_inspector.add_child(column)
-	var holder_width := INSPECTOR_WIDTH - 32.0
+	_inspector.z_index = 12
+	_inspector.gui_input.connect(_on_inspector_input)
 	_inspector_face_holder = Control.new()
 	_inspector_face_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_inspector_face_holder.custom_minimum_size = Vector2(holder_width, INSPECTOR_FACE_HEIGHT + 2.0)
-	_inspector_face_holder.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	column.add_child(_inspector_face_holder)
-	_inspector_face = FACE.new()
-	_inspector_face.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_inspector_face.size = Vector2(512.0, 828.0)
-	var face_scale := INSPECTOR_FACE_WIDTH / 512.0
-	_inspector_face.scale = Vector2(face_scale, face_scale)
-	_inspector_face.position = Vector2((holder_width - INSPECTOR_FACE_WIDTH) * 0.5, 0.0)
-	_inspector_face_holder.add_child(_inspector_face)
-	_insp_title = _label("", 19, IVORY, HORIZONTAL_ALIGNMENT_LEFT)
-	_insp_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	column.add_child(_insp_title)
-	_insp_meta = _label("", 13, COPPER, HORIZONTAL_ALIGNMENT_LEFT)
-	_insp_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	column.add_child(_insp_meta)
-	_insp_stats = _label("", 14, JADE, HORIZONTAL_ALIGNMENT_LEFT)
-	_insp_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	column.add_child(_insp_stats)
-	_insp_text = _label("", 12, Color(0.86, 0.87, 0.82), HORIZONTAL_ALIGNMENT_LEFT)
-	_insp_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_insp_text.custom_minimum_size = Vector2(0.0, 46.0)
-	column.add_child(_insp_text)
+	_inspector.add_child(_inspector_face_holder)
+	_live_preview_art = TextureRect.new()
+	_live_preview_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_live_preview_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_live_preview_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var shader := ShaderMaterial.new()
+	shader.shader = FOREST_CARD_PREVIEW_SHADER
+	_live_preview_art.material = shader
+	_inspector_face_holder.add_child(_live_preview_art)
+	_live_preview_art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_live_preview_overlay = FOREST_CARD_PREVIEW.new()
+	_inspector_face_holder.add_child(_live_preview_overlay)
+	_live_preview_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_live_preview_overlay.torch_updated.connect(func(uv: Vector2, strength: float):
+		shader.set_shader_parameter("torch_uv", uv)
+		shader.set_shader_parameter("torch_strength", strength))
 	_inspector.hide()
 
 
@@ -465,6 +477,16 @@ func _layout() -> void:
 	_log_panel.size = Vector2(332.0, log_height)
 	_callout.position = Vector2(view.x * 0.5 - 320.0, view.y * 0.24)
 	_callout.size = Vector2(640.0, 58.0)
+	if live_mode:
+		var min_center := _center_panel.get_combined_minimum_size()
+		_center_panel.size = min_center
+		_center_panel.position = Vector2((view.x - min_center.x) * 0.5, 6)
+		_hint.position.y = min_center.y + 10
+		_log_panel.position = Vector2(12, 62)
+		_log_panel.z_index = 11
+		if _live_log_toggle != null:
+			_live_log_toggle.position = Vector2(12, 10)
+
 	_place_inspector()
 
 
@@ -472,9 +494,21 @@ func _place_inspector() -> void:
 	if _inspector == null or not _inspector.visible:
 		return
 	var view := _surface.size
-	var x := view.x - 12.0 - INSPECTOR_WIDTH if _inspector_dock_right else 12.0
+	if live_mode:
+		var h := minf(clampf(view.y * 0.54, 280.0, 650.0), view.y - 100.0)
+		var w := h / GOLDEN
+		_inspector_face_holder.custom_minimum_size = Vector2(w, h)
+		_inspector.size = Vector2(w, h)
+		var top := 58.0
+		if _center_panel != null:
+			top = maxf(top, _center_panel.position.y + _center_panel.size.y + 12.0)
+		_inspector.position = Vector2(16, clampf(top, 58.0, maxf(58.0, view.y - h - 58.0)))
+		return
+	var panel_size := Vector2(INSPECTOR_WIDTH, INSPECTOR_WIDTH * GOLDEN)
+	_inspector_face_holder.custom_minimum_size = panel_size
+	_inspector.size = panel_size
+	var x := view.x - 12.0 - panel_size.x if _inspector_dock_right else 12.0
 	_inspector.position = Vector2(x, 86.0)
-	_inspector.size = Vector2(INSPECTOR_WIDTH, 0.0)
 
 
 # --- Public state API -------------------------------------------------------
@@ -489,27 +523,21 @@ func update_state(data: Dictionary) -> void:
 	for side in range(2):
 		var f := int(followers[side])
 		var m := int(mana[side])
-		_f_labels[side].text = "Followers %d" % f
+		_sync_follower_state(side, f, animate)
 		_m_labels[side].text = "Mana %d" % m
 		_count_labels[side].text = "Hand %d  ·  Deck %d  ·  Board %d" % [int(hands[side]), int(decks[side]), int(boards[side])]
 		if animate:
-			if _last_followers[side] >= 0 and f != _last_followers[side]:
-				var diff := f - _last_followers[side]
-				var words := ("+%d Followers" % diff) if diff > 0 else ("%d Followers" % diff)
-				_show_floating_near(_f_labels[side], words, POSITIVE if diff > 0 else NEGATIVE)
-				_pop_control(_f_labels[side])
 			if _last_mana[side] >= 0 and m != _last_mana[side]:
 				var diff_mana := m - _last_mana[side]
 				var mana_words := ("+%d Mana" % diff_mana) if diff_mana > 0 else ("%d Mana" % diff_mana)
 				_show_floating_near(_m_labels[side], mana_words, GLOW if diff_mana > 0 else Color(0.85, 0.82, 0.72))
 				_pop_control(_m_labels[side])
-		_last_followers[side] = f
 		_last_mana[side] = m
 	_suppress_delta = false
 
 
 func set_turn_state(turn_number: int, side: int, phase_text: String, can_end_turn: bool) -> void:
-	_turn_label.text = "TURN %d  ·  %s" % [turn_number, "YOUR TURN" if side == 0 else "BOT TURN"]
+	_turn_label.text = "TURN %d  ·  %s" % [turn_number, "YOUR TURN" if side == 0 else ("OPPONENT TURN" if live_mode else "BOT TURN")]
 	_turn_label.add_theme_color_override("font_color", JADE if side == 0 else Color(0.97, 0.84, 0.63))
 	_phase_label.text = phase_text
 	_human_turn = side == 0
@@ -548,6 +576,8 @@ func set_hand_cards(cards: Array) -> void:
 		_fan_container.remove_child(child)
 		child.queue_free()
 	_hand_cards.clear()
+	_live_face_configs.clear()
+	_live_details.clear()
 	_hand_uids.clear()
 	_hand_list.clear()
 	_selected_hand_uid = -1
@@ -556,8 +586,14 @@ func set_hand_cards(cards: Array) -> void:
 		var card = item
 		var uid := int(card.uid)
 		var def_id := str(card.def_id)
+		var config: Dictionary = card.get("face_config", {}) if live_mode else CATALOG.face_config(def_id)
+		var details: Resource = card.get("details", null)
+		if details == null and not live_mode:
+			details = CATALOG.make_details(def_id)
+		_live_face_configs[uid] = config
+		_live_details[uid] = details
 		var hand_card = HAND_CARD.new()
-		hand_card.setup(uid, def_id, CATALOG.face_config(def_id))
+		hand_card.setup(uid, def_id, config, details)
 		hand_card.clicked.connect(_on_hand_card_clicked)
 		hand_card.drag_started.connect(_on_hand_card_drag_started)
 		hand_card.drag_moved.connect(_on_hand_card_drag_moved)
@@ -570,6 +606,13 @@ func set_hand_cards(cards: Array) -> void:
 		_hand_list.append(hand_card)
 	_layout_fan()
 	_refresh_interaction()
+
+
+func update_hand_details(uid: int, details: Resource) -> void:
+	_live_details[uid] = details
+	var hand_card = _hand_cards.get(uid)
+	if is_instance_valid(hand_card):
+		hand_card.update_details(details)
 
 
 func _capture_hand_poses() -> void:
@@ -659,7 +702,7 @@ func get_hand_card_geometry(uid: int) -> Dictionary:
 	}
 
 
-func _show_drag_ghost(def_id: String, screen_pos: Vector2) -> void:
+func _show_drag_ghost(def_id: String, screen_pos: Vector2, uid: int = -1) -> void:
 	_clear_drag_ghost()
 	var ghost := Control.new()
 	ghost.name = "HandDragGhost"
@@ -669,15 +712,55 @@ func _show_drag_ghost(def_id: String, screen_pos: Vector2) -> void:
 	ghost.size = size_px
 	ghost.pivot_offset = size_px * 0.5
 	ghost.scale = Vector2.ONE * 1.04
-	var face := FACE.new()
+	var config: Dictionary = _live_face_configs.get(uid, {}) if live_mode else CATALOG.face_config(def_id)
+	var card: Node3D = OTHER_GODS_CARD.new()
+	OTHER_GODS_CARD.configure_from_face(card, OTHER_GODS_CARD.hud_face_config(config))
+	card.set_face_mode(OTHER_GODS_CARD.FaceMode.LIT_BEVEL)
+	var viewport := OTHER_GODS_CARD.create_hud_viewport(card, INSPECTOR_RESOLUTION)
+	ghost.add_child(viewport)
+	var face := TextureRect.new()
 	face.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	face.size = Vector2(512.0, 828.0)
-	face.scale = size_px / Vector2(512.0, 828.0)
-	face.configure(CATALOG.face_config(def_id))
+	face.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	face.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	face.texture = viewport.get_texture()
+	face.size = size_px
 	ghost.add_child(face)
+	var face_material := ShaderMaterial.new()
+	face_material.shader = FOREST_CARD_PREVIEW_SHADER
+	face.material = face_material
+	var details: Resource = _live_details.get(uid, null)
+	if details != null:
+		var overlay := FOREST_CARD_PREVIEW.new()
+		overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		face.add_child(overlay)
+		overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		overlay.show_details(details)
+		overlay.set_preview_controls_visible(false)
+		overlay.torch_updated.connect(func(uv: Vector2, strength: float):
+			face_material.set_shader_parameter("torch_uv", uv)
+			face_material.set_shader_parameter("torch_strength", strength))
 	ghost.position = screen_pos - size_px * 0.5
 	_surface.add_child(ghost)
 	_drag_ghost = ghost
+	OTHER_GODS_CARD.refresh_hud_view(viewport)
+
+
+func set_drag_stance_preview(defensive: bool, stealth: bool) -> void:
+	if not is_instance_valid(_drag_ghost):
+		return
+	var label := _drag_ghost.get_node_or_null("StancePreview") as Label
+	if label == null:
+		label = Label.new()
+		label.name = "StancePreview"
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_drag_ghost.add_child(label)
+		label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+		label.offset_top = -32.0
+		label.add_theme_font_size_override("font_size", 18)
+		label.add_theme_color_override("font_outline_color", Color.BLACK)
+		label.add_theme_constant_override("outline_size", 4)
+	label.text = "STEALTH" if stealth else ("DEFENSIVE" if defensive else "AGGRESSIVE")
 
 
 func _move_drag_ghost(screen_pos: Vector2) -> void:
@@ -692,6 +775,8 @@ func _clear_drag_ghost() -> void:
 
 
 func get_opponent_panel_target() -> Dictionary:
+	if live_mode and is_instance_valid(live_opponent_panel):
+		return {"center": live_opponent_panel.get_global_rect().get_center(), "size": Vector2(46, 74), "rotation": 0.0}
 	if _top_panels.is_empty() or not is_instance_valid(_top_panels[0]):
 		return {"center": Vector2(180.0, 44.0), "size": Vector2(54.0, 86.0), "rotation": 0.0}
 	var rect := _top_panels[0].get_global_rect()
@@ -705,21 +790,27 @@ func play_draw_animation(uid: int, def_id: String, source_center: Vector2, sourc
 	if _active_draw_anims.has(uid) and is_instance_valid(_active_draw_anims[uid]):
 		_active_draw_anims[uid].cancel()
 	var anim = DRAW_ANIM.new()
+	if live_mode:
+		anim.back_style = live_back_style
 	anim.name = "DrawAnim_%d" % uid
 	_draw_anim_layer.add_child(anim)
 	_active_draw_anims[uid] = anim
 	_set_hand_card_alpha(uid, 0.45)
 	anim.landed.connect(_on_draw_anim_landed.bind(uid))
 	anim.tree_exited.connect(_on_draw_anim_exited.bind(uid, anim), CONNECT_ONE_SHOT)
+	var details: Resource = _live_details.get(uid, null)
+	if details == null and not live_mode:
+		details = CATALOG.make_details(def_id)
 	anim.play(
-		CATALOG.face_config(def_id),
+		_live_face_configs.get(uid, {}) if live_mode else CATALOG.face_config(def_id),
 		source_center,
 		source_size,
 		source_rotation,
 		get_hand_card_geometry.bind(uid),
 		delay,
 		false,
-		duration_override
+		duration_override,
+		details
 	)
 
 
@@ -727,6 +818,8 @@ func play_opponent_draw_animation(source_center: Vector2, source_size: Vector2, 
 	if _draw_anim_layer == null:
 		return
 	var anim = DRAW_ANIM.new()
+	if live_mode:
+		anim.back_style = live_back_style
 	anim.name = "OpponentDrawAnim"
 	_draw_anim_layer.add_child(anim)
 	anim.play({}, source_center, source_size, source_rotation, get_opponent_panel_target, 0.0, true, 0.56)
@@ -802,10 +895,248 @@ func _pop_control(control: Control) -> void:
 	tween.tween_property(control, "scale", Vector2.ONE, 0.26).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
+# --- Follower damage feedback -------------------------------------------------
+
+func register_live_profile(side: int, profile: Control) -> void:
+	if side < 0 or side > 1 or profile == null:
+		return
+	_live_profiles[side] = profile
+	if _displayed_followers[side] >= 0:
+		_apply_profile_followers(side, _displayed_followers[side])
+
+
+## Keeps a live PlayerPanel's follower readout on the value the HUD is showing,
+## so periodic state syncs cannot snap back over a roll in progress.
+func sync_live_follower(side: int, fallback: int) -> void:
+	if side < 0 or side > 1:
+		return
+	var value: int = _displayed_followers[side]
+	if value < 0:
+		value = maxi(0, fallback)
+		_displayed_followers[side] = value
+		var label: Label = _f_labels[side]
+		if label != null:
+			label.text = "Followers %d" % value
+	_apply_profile_followers(side, value)
+
+
+## Launches the −N damage readout from [param screen_origin] (a viewport point)
+## to this side's follower counter, then rolls the displayed total down.
+func animate_follower_damage(side: int, amount: int, screen_origin: Vector2, quick: bool = false) -> Tween:
+	if _surface == null or side < 0 or side > 1 or amount <= 0:
+		return null
+	var start_value: int = _displayed_followers[side]
+	if start_value < 0:
+		start_value = maxi(0, _last_followers[side])
+	if start_value <= 0:
+		return null
+	var dealt := mini(start_value, amount)
+	var target := start_value - dealt
+	_cancel_follower_damage(side)
+	_expected_follower_total[side] = target
+	var damage_color := Color(1.0, 0.59, 0.39)
+	var damage := _label("−%d" % dealt, 54 if quick else 66, damage_color, HORIZONTAL_ALIGNMENT_CENTER)
+	damage.add_theme_constant_override("outline_size", 9 if quick else 10)
+	damage.add_theme_color_override("font_outline_color", INK)
+	damage.z_index = 15
+	_surface.add_child(damage)
+	damage.size = damage.get_combined_minimum_size()
+	damage.pivot_offset = damage.size * 0.5
+	var view := _surface.size
+	var origin: Vector2 = _surface.get_global_transform_with_canvas().affine_inverse() * screen_origin
+	if view.x > 1.0 and view.y > 1.0:
+		origin = origin.clamp(Vector2(36.0, 36.0), Vector2(view.x - 36.0, view.y - 36.0))
+	var meter_center := _follower_meter_surface_center(side)
+	damage.position = origin - damage.pivot_offset
+	damage.scale = Vector2.ONE * (0.57 if quick else 0.18)
+	var tween := create_tween()
+	if quick:
+		tween.tween_property(damage, "scale", Vector2.ONE, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tween.tween_interval(0.45)
+		tween.tween_property(damage, "position", meter_center - damage.pivot_offset, 0.36).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		tween.parallel().tween_property(damage, "scale", Vector2.ONE * 0.43, 0.36)
+		tween.parallel().tween_property(damage, "modulate:a", 0.0, 0.12).set_delay(0.24)
+		tween.tween_callback(_pulse_follower_meter.bind(side, damage_color))
+		tween.tween_callback(damage.hide)
+		tween.tween_method(_tween_follower_display.bind(side), float(start_value), float(target), 0.44)
+	else:
+		tween.tween_property(damage, "scale", Vector2.ONE, 0.10).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tween.tween_interval(0.60)
+		tween.tween_property(damage, "position", meter_center - damage.pivot_offset, 0.39).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		tween.parallel().tween_property(damage, "scale", Vector2.ONE * 0.36, 0.39)
+		tween.parallel().tween_property(damage, "modulate:a", 0.0, 0.13).set_delay(0.26)
+		tween.tween_callback(_pulse_follower_meter.bind(side, damage_color))
+		tween.tween_method(_tween_follower_display.bind(side), float(start_value), float(target), 1.20)
+	tween.tween_callback(_finish_follower_damage.bind(side, target, damage, tween))
+	_follower_damage[side] = {"tween": tween, "label": damage}
+	return tween
+
+
+func _sync_follower_state(side: int, value: int, animate: bool) -> void:
+	var active := _is_follower_animating(side)
+	var expected: int = _expected_follower_total[side]
+	var last: int = _last_followers[side]
+	if active:
+		if expected >= 0 and value == expected:
+			# Authority caught up; leave the visible count to the roll.
+			_last_followers[side] = value
+			_expected_follower_total[side] = -1
+		elif value != last:
+			# An unrelated follower change superseded the damage readout.
+			_cancel_follower_damage(side)
+			_expected_follower_total[side] = -1
+			_present_follower_state(side, value, last, animate)
+		return
+	if expected >= 0:
+		if value == expected:
+			_last_followers[side] = value
+			_expected_follower_total[side] = -1
+			_set_follower_display(side, value, false)
+			return
+		if value == last:
+			# The snapshot still carries the pre-impact total.
+			return
+		_expected_follower_total[side] = -1
+	_present_follower_state(side, value, last, animate)
+
+
+func _present_follower_state(side: int, value: int, last: int, animate: bool) -> void:
+	_set_follower_display(side, value, false)
+	if animate and last >= 0 and value != last:
+		var diff := value - last
+		var words := ("+%d Followers" % diff) if diff > 0 else ("%d Followers" % diff)
+		_show_floating_near(_f_labels[side], words, POSITIVE if diff > 0 else NEGATIVE)
+		_pop_control(_f_labels[side])
+	_last_followers[side] = value
+
+
+func _set_follower_display(side: int, value: int, animated: bool) -> void:
+	value = maxi(0, value)
+	var changed := _displayed_followers[side] != value
+	_displayed_followers[side] = value
+	var label: Label = _f_labels[side]
+	if label != null:
+		label.text = "Followers %d" % value
+	_apply_profile_followers(side, value)
+	if changed:
+		follower_display_changed.emit(side, value, animated)
+
+
+func _apply_profile_followers(side: int, value: int) -> void:
+	var profile := _live_profile(side)
+	if profile == null:
+		return
+	if int(profile.get("followers")) != value:
+		profile.set("followers", value)
+
+
+func _live_profile(side: int) -> Control:
+	if side < 0 or side > 1:
+		return null
+	var profile = _live_profiles[side]
+	if profile is Control and is_instance_valid(profile):
+		return profile as Control
+	return null
+
+
+func _follower_meter_surface_center(side: int) -> Vector2:
+	var canvas_center := Vector2.ZERO
+	var profile = _live_profile(side)
+	if profile != null and profile.has_method(&"follower_center"):
+		canvas_center = profile.call(&"follower_center")
+	else:
+		var label: Label = _f_labels[side]
+		if label == null:
+			return _surface.size * 0.5
+		var font: Font = label.get_theme_font("font")
+		var font_size := label.get_theme_font_size("font_size")
+		var text_width := font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		var number_width := font.get_string_size(str(maxi(_displayed_followers[side], 0)), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		var local := Vector2(minf(label.size.x, text_width) - number_width * 0.5, label.size.y * 0.5)
+		canvas_center = label.get_global_transform_with_canvas() * local
+	return _surface.get_global_transform_with_canvas().affine_inverse() * canvas_center
+
+
+func _tween_follower_display(value: float, side: int) -> void:
+	_set_follower_display(side, roundi(value), true)
+
+
+func _finish_follower_damage(side: int, target: int, damage: Control, tween: Tween) -> void:
+	var active: Dictionary = _follower_damage[side]
+	if active.get("tween") != tween:
+		if is_instance_valid(damage):
+			damage.queue_free()
+		return
+	_follower_damage[side] = {}
+	_set_follower_display(side, target, true)
+	if is_instance_valid(damage):
+		damage.queue_free()
+
+
+func _is_follower_animating(side: int) -> bool:
+	var active: Dictionary = _follower_damage[side]
+	var active_tween: Variant = active.get("tween")
+	return active_tween is Tween and (active_tween as Tween).is_valid() and (active_tween as Tween).is_running()
+
+
+func _cancel_follower_damage(side: int) -> void:
+	var active: Dictionary = _follower_damage[side]
+	if not active.is_empty():
+		var active_tween: Variant = active.get("tween")
+		if active_tween is Tween and (active_tween as Tween).is_valid():
+			(active_tween as Tween).kill()
+		var damage: Variant = active.get("label")
+		if damage is Control and is_instance_valid(damage):
+			(damage as Control).queue_free()
+		_follower_damage[side] = {}
+	_cancel_follower_pulse(side)
+
+
+func _pulse_follower_meter(side: int, accent: Color) -> void:
+	_cancel_follower_pulse(side)
+	var profile = _live_profile(side)
+	if profile != null and profile.get("follower_pulse") != null:
+		var profile_tween := create_tween()
+		profile_tween.tween_property(profile, "follower_pulse", 1.0, 0.16).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		profile_tween.tween_interval(0.70)
+		profile_tween.tween_property(profile, "follower_pulse", 0.0, 0.30).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_follower_pulse_tweens[side] = profile_tween
+		return
+	var label: Label = _f_labels[side]
+	if label == null:
+		return
+	label.pivot_offset = label.size * 0.5
+	var label_tween := create_tween()
+	label_tween.tween_property(label, "scale", Vector2.ONE * 1.18, 0.16).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	label_tween.parallel().tween_property(label, "modulate", accent, 0.16)
+	label_tween.tween_interval(0.70)
+	label_tween.tween_property(label, "scale", Vector2.ONE, 0.30).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	label_tween.parallel().tween_property(label, "modulate", Color.WHITE, 0.30)
+	_follower_pulse_tweens[side] = label_tween
+
+
+func _cancel_follower_pulse(side: int) -> void:
+	var pulse: Variant = _follower_pulse_tweens[side]
+	if pulse is Tween and (pulse as Tween).is_valid():
+		(pulse as Tween).kill()
+	_follower_pulse_tweens[side] = null
+	var profile := _live_profile(side)
+	if profile != null and profile.get("follower_pulse") != null:
+		profile.set("follower_pulse", 0.0)
+	var label: Label = _f_labels[side]
+	if label != null:
+		label.scale = Vector2.ONE
+		label.modulate = Color.WHITE
+
+
 # --- Inspector --------------------------------------------------------------
 
 func hover_inspector(key: String, face_config: Dictionary, details: Resource, source_x: float) -> void:
 	if _inspector_pinned or _game_over:
+		return
+	# The compact scenario reports the hovered board card every frame. The
+	# details layout is too costly to rebuild for a card that is already shown.
+	if key == _inspector_key and _inspector.visible:
 		return
 	_set_inspector_content(key, face_config, details)
 	_inspector_key = key
@@ -851,32 +1182,51 @@ func is_point_over_inspector(point: Vector2) -> bool:
 	return _inspector.visible and _inspector.get_global_rect().has_point(point)
 
 
-func _set_inspector_content(key: String, face_config: Dictionary, details: Resource) -> void:
-	if _inspector_face_key != key:
-		_inspector_face_key = key
-		_inspector_face.configure(face_config)
-		_inspector_face.queue_redraw()
-	if details == null:
-		_insp_title.text = ""
-		_insp_meta.text = ""
-		_insp_stats.text = ""
-		_insp_text.text = ""
+func _set_inspector_content(_key: String, face_config: Dictionary, details: Resource) -> void:
+	_live_preview_overlay.show_details(details)
+	_live_preview_overlay.set_preview_controls_visible(false)
+	# The details panels are laid out for the same full-bleed art the field card
+	# prints. The framed plaque and trim would show as a second frame under them.
+	face_config = OTHER_GODS_CARD.hud_face_config(face_config)
+	var speed := -1
+	if details != null and str(details.card_type).to_lower() in ["creature", "structure", "spell", "hex", "charm"]:
+		speed = int(details.speed)
+	var signature := "%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
+		str(face_config.get("card_name", "")),
+		str(face_config.get("type_line", "")),
+		str(face_config.get("art_texture", "")),
+		str(face_config.get("art_region", Rect2())),
+		str(face_config.get("accent", "")),
+		str(face_config.get("ink", "")),
+		str(face_config.get("level", 0)),
+		str(face_config.get("attack", 0)) + ":" + str(face_config.get("defense", 0)),
+		str(speed),
+	]
+	if _preview_card == null:
+		_preview_card = OTHER_GODS_CARD.new()
+		_preview_card.name = "InspectorCard"
+		_preview_card.set("show_combat_badge", false)
+		OTHER_GODS_CARD.configure_from_face(_preview_card, face_config)
+		_preview_card.call("set_face_mode", OTHER_GODS_CARD.FaceMode.LIT_BEVEL)
+		_preview_viewport = OTHER_GODS_CARD.create_hud_viewport(_preview_card, INSPECTOR_RESOLUTION)
+		_inspector_face_holder.add_child(_preview_viewport)
+		var camera := _preview_viewport.get_camera_3d()
+		if camera != null:
+			camera.cull_mask |= (1 << 18) | (1 << 19)
+		_preview_card.call("set_preview_speed", speed)
+		_live_preview_art.texture = _preview_viewport.get_texture()
+		_preview_signature = signature
+		OTHER_GODS_CARD.refresh_hud_view(_preview_viewport)
 		return
-	_insp_title.text = str(details.get("display_name"))
-	var types: PackedStringArray = details.get("card_types")
-	var type_text := str(details.get("card_type"))
-	if types.size() > 0:
-		type_text += "  ·  " + " / ".join(types)
-	_insp_meta.text = "%s  ·  %s" % [str(details.get("culture")), type_text]
-	var level := int(details.get("level"))
-	if level <= 0 or str(details.get("culture")) == "Unknown":
-		_insp_stats.text = "Stats hidden in Stealth"
-	else:
-		_insp_stats.text = "Cost %d   LV %d   STR %d   RES %d   SPD %d" % [
-			int(details.get("mana_cost")), level,
-			int(details.get("strength")), int(details.get("resilience")), int(details.get("speed")),
-		]
-	_insp_text.text = str(details.get("ability_text"))
+	if signature == _preview_signature:
+		return
+	_preview_signature = signature
+	OTHER_GODS_CARD.configure_from_face(_preview_card, face_config)
+	# Swap the print on the existing card; a rebuild would recreate its mesh,
+	# materials and face viewport for every card the pointer crosses.
+	_preview_card.call("refresh_face_content")
+	_preview_card.call("set_preview_speed", speed)
+	OTHER_GODS_CARD.refresh_hud_view(_preview_viewport)
 
 
 func _on_inspector_input(event: InputEvent) -> void:
@@ -970,6 +1320,12 @@ func clear_draw_animations() -> void:
 func reset_ui() -> void:
 	_game_over = false
 	clear_draw_animations()
+	for side in range(2):
+		_cancel_follower_damage(side)
+		_follower_damage[side] = {}
+	_follower_pulse_tweens = [null, null]
+	_expected_follower_total = [-1, -1]
+	_displayed_followers = [-1, -1]
 	if _game_over_layer != null:
 		_game_over_layer.hide()
 	_hide_prompt_silent()
@@ -977,7 +1333,6 @@ func reset_ui() -> void:
 		_inspector.hide()
 	_inspector_pinned = false
 	_inspector_key = ""
-	_inspector_face_key = ""
 	clear_log()
 	if _callout_tween != null:
 		_callout_tween.kill()
@@ -998,6 +1353,8 @@ func reset_ui() -> void:
 			_fan_container.remove_child(child)
 			child.queue_free()
 	_hand_cards.clear()
+	_live_face_configs.clear()
+	_live_details.clear()
 	_hand_uids.clear()
 	_hand_list.clear()
 	_hint.text = DEFAULT_HINT
@@ -1016,7 +1373,7 @@ func _hide_prompt_silent() -> void:
 func _refresh_interaction() -> void:
 	if _fan_container == null:
 		return
-	var interactive := _human_turn and not _busy and not _prompt_open and not _game_over
+	var interactive := (_human_turn if not live_mode else live_hand_interactive) and not _busy and not _prompt_open and not _game_over
 	for card_uid in _hand_cards.keys():
 		var hand_card = _hand_cards[card_uid]
 		if is_instance_valid(hand_card):
@@ -1037,7 +1394,7 @@ func _on_hand_card_drag_started(uid: int, screen_pos: Vector2) -> void:
 	if _hand_cards.has(uid) and is_instance_valid(_hand_cards[uid]):
 		var hc = _hand_cards[uid]
 		hc.set_dragging(true)
-		_show_drag_ghost(hc.def_id, screen_pos)
+		_show_drag_ghost(hc.def_id, screen_pos, uid)
 	hand_drag_started.emit(uid, screen_pos)
 
 

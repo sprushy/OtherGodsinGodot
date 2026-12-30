@@ -21,7 +21,7 @@ func _init() -> void:
 	targets = true
 	# flavor_text = "The general enters the field already armed with practiced discipline and battlefield momentum."
 	flavor_text = ""
-	ability_text = "([b]Impact[/b]) Gain 7 tactic counters. When a friendly Warrior [b]Slay[/b]s a creature, gain 1 tactic counter.\nManoeuvre ([b]Activate[/b]): Move a tactic counter from this to another tactic-counter card you control."
+	ability_text = "([b]Impact[/b]) Gain 7 tactic counters. When a friendly Warrior [b]Slay[/b]s a creature, gain 1 tactic counter.\n[b]Manoeuvre[/b]: Move a tactic counter from this to another tactic-counter card you control."
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricardo Zoppello"
@@ -69,7 +69,7 @@ func can_activate(game_manager: GameManager) -> bool:
 		return false
 	if is_face_down or is_stealth or is_prepared:
 		return false
-	if abilities_suppressed() or is_activation_locked(game_manager):
+	if non_passive_abilities_suppressed() or is_activation_locked(game_manager):
 		return false
 	if is_sleeping:
 		return false
@@ -86,7 +86,7 @@ func get_activation_failure_reason(game_manager: GameManager) -> String:
 		return card_name + " must be on the field."
 	if is_face_down or is_stealth or is_prepared:
 		return card_name + " must be face-up to manoeuvre."
-	if abilities_suppressed():
+	if non_passive_abilities_suppressed():
 		return card_name + " is suppressed."
 	if is_activation_locked(game_manager):
 		return card_name + " cannot be activated this turn."

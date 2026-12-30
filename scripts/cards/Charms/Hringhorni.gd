@@ -5,13 +5,13 @@ func _init() -> void:
 	super._init()
 	card_name = "Hringhorni"
 	culture = "Norse"
-	card_types = ["Charm", "Recruitment", "Targeting"]
+	card_types = ["Recruitment", "Targeting"]
 	level = 3
 	mana_cost = 0
 	speed = 3
 	targets = true
 	flavor_text = ""
-	ability_text = "When one of your Norse Warriors is destroyed, you may activate Hringhorni. Summon a Norse Warrior from your deck with LVL no higher than the destroyed Warrior's."
+	ability_text = "When one of your Norse Warriors is destroyed, you may Summon a Norse Warrior from your deck of equal or lower Lvl."
 	artist = "Tim Nguyen"
 	art_path = "res://images/card_art/charms/HringhorniEdit.png"
 
@@ -163,7 +163,7 @@ func _is_valid_recruit(card: Card, max_level: int) -> bool:
 func _find_open_summon_zone() -> Zone:
 	if card_owner == null:
 		return null
-	for zone in card_owner.frontline_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones():
 		if zone.cards.is_empty():
 			return zone
 	for zone in card_owner.reserve_zones:

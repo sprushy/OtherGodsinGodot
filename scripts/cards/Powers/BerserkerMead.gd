@@ -18,7 +18,7 @@ func _init() -> void:
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	targets = true
-	ability_text = "[b]Unlock[/b] (3): Choose a Norse creature under level 5. This turn it gains +7 STR and [b]Immortal[/b] against enemy effects and creatures. After combat this turn, it sleeps until the end of your next turn."
+	ability_text = "[b]Unlock[/b] 3: Choose a Norse creature under level 5. This turn it gains +7 Str and [b]Immortal[/b]. After combat this turn, it [b]Sleep[/b]s until the end of your next turn."
 	artist = "Lorinda Tomko"
 	art_path = "res://images/card_art/powers/poetmead.jpg"
 

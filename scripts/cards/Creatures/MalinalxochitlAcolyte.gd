@@ -18,12 +18,15 @@ func _init() -> void:
 	resilience = 16
 	strength = 27
 	flavor_text = ""
-	ability_text = "[b]Poison Glands[/b] ([b]Passive[/b]): After combat with a friendly Insect, the other creature gains [b]Poison[/b]."
+	ranged = true
+	ability_text = "[b]Ranged[/b]\n[b]Poison Glands[/b] ([b]Passive[/b]): Friendly Insects inflict [b]Poison[/b] in combat."
 	culture = "Nahuatl"
 	artist = ""
 	art_path = ART_PATH
 
-func on_friendly_creature_after_combat(game_manager: GameManager, friendly_creature: Card, opposing_card: Card) -> void:
+func on_creature_enters_combat(game_manager: GameManager, attacker: Card, defender: Card) -> void:
+	var friendly_creature := attacker if attacker != null and attacker.get_controller() == get_controller() else defender
+	var opposing_card := defender if friendly_creature == attacker else attacker
 	if game_manager == null or friendly_creature == null or opposing_card == null:
 		return
 	if abilities_suppressed():
@@ -47,7 +50,7 @@ func on_friendly_creature_after_combat(game_manager: GameManager, friendly_creat
 	if opposing_card.is_immune_to_poison():
 		return
 
-	apply_poison(game_manager, opposing_card, POISON_SOURCE, self, card_owner)
+	apply_poison(game_manager, opposing_card, POISON_SOURCE, self, card_owner, friendly_creature)
 	game_manager.note_player_feedback(
 		"%s infects %s after combat with %s." % [
 			card_name,
@@ -60,7 +63,10 @@ static func process_persistent_poison_turn_start(game_manager: GameManager, star
 	if game_manager == null or starting_player == null:
 		return
 	var poisoned_targets: Array[Card] = []
-	for zone in starting_player.frontline_zones + starting_player.reserve_zones:
+	var zones_to_check: Array = starting_player.frontline_zones + starting_player.reserve_zones
+	if starting_player.hand_zone != null:
+		zones_to_check.append(starting_player.hand_zone)
+	for zone in zones_to_check:
 		for card in zone.cards:
 			if _get_poison_stack_count_for_source(card, game_manager.turn_number).is_empty():
 				continue
@@ -77,7 +83,8 @@ static func _get_poison_stack_count_for_source(card: Card, current_turn: int = -
 			continue
 		if current_turn >= 0:
 			var applied_turn := int(status.get("applied_turn", -999999))
-			if applied_turn + 1 == current_turn:
+			# Poison ticks at the start of the poisoned card owner's turn, but not on the same turn it was applied.
+			if applied_turn == current_turn:
 				continue
 		var source_card := status.get("source_card", null) as Card
 		var source_key := _get_poison_source_key(status)
@@ -97,7 +104,9 @@ static func _get_poison_stack_count_for_source(card: Card, current_turn: int = -
 	return counts
 
 static func _apply_persistent_poison_tick(game_manager: GameManager, target: Card) -> void:
-	if game_manager == null or target == null or target.current_zone == null or not target.current_zone.is_board_zone():
+	if game_manager == null or target == null or target.current_zone == null:
+		return
+	if not target.current_zone.is_board_zone() and target.current_zone.zone_type != Zone.ZoneType.HAND:
 		return
 	var counts := _get_poison_stack_count_for_source(target, game_manager.turn_number)
 	if counts.is_empty():
@@ -120,7 +129,9 @@ static func _apply_persistent_poison_tick(game_manager: GameManager, target: Car
 		var resilience_before_tick := target.get_unclamped_effective_resilience()
 		var source_owner := poison_source_card.card_owner if poison_source_card != null else null
 		var source := str(entry["source"])
-		for _i in range(stack_count):
+		# Multiple poison stacks do not multiply the turn-start tick; poison functions as normal poison.
+		var tick_count := 1
+		for _i in range(tick_count):
 			target.add_buff(
 				source,
 				0,
@@ -130,7 +141,7 @@ static func _apply_persistent_poison_tick(game_manager: GameManager, target: Car
 				source_owner,
 				POISON_EFFECT_TYPE
 			)
-		var total_loss := POISON_RES_LOSS * stack_count
+		var total_loss := POISON_RES_LOSS * tick_count
 		if resilience_before_tick > 0 and target.get_unclamped_effective_resilience() <= 0:
 			lethal_source = poison_source_card
 		var source_label := _get_poison_log_source(source, poison_source_card)
@@ -149,16 +160,21 @@ static func _apply_persistent_poison_tick(game_manager: GameManager, target: Car
 				game_manager.note_player_feedback("%s dies from poison." % destroyed_name)
 		, false, true, false, lethal_source)
 
-static func apply_poison(game_manager: GameManager, target: Card, source: String, source_card: Card, source_owner: Player) -> void:
+static func apply_poison(game_manager: GameManager, target: Card, source: String, source_card: Card, source_owner: Player, visual_source: Card = null) -> void:
 	if game_manager == null or target == null:
 		return
-	if target.current_zone == null or not target.current_zone.is_board_zone():
+	if target.current_zone == null:
+		return
+	if not target.current_zone.is_board_zone() and target.current_zone.zone_type != Zone.ZoneType.HAND:
 		return
 	if target.is_immune_to_poison():
 		return
 	if game_manager.is_immune_to_source(target, source_card):
 		return
+	var previous_status_count := target.active_statuses.size()
 	target.add_status_effect(POISON_STATUS, source, source_card, source_owner, {"applied_turn": game_manager.turn_number})
+	if target.active_statuses.size() > previous_status_count:
+		game_manager.poison_effect_requested.emit(target, visual_source if visual_source != null else source_card)
 	var viewer := game_manager.get_feedback_viewer()
 	var target_name := target.get_target_log_display_name(viewer)
 	var source_label := _get_poison_log_source(source, source_card)

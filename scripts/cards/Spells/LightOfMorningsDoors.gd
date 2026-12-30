@@ -7,14 +7,14 @@ func _init() -> void:
 	culture = "Norse"
 	card_types = ["Revelation"]
 	level = 1
-	mana_cost = 1
+	mana_cost = 0
 	speed = 1
 	is_legendary = false
 	sacrifice_cost = 0
 	flavor_text = ""
 	artist = "Lorinda Tomko"
 	art_path = "res://images/card_art/spells/MorningDoorsEdit.png"
-	ability_text = "Reveal all of your opponent's face-down cards."
+	ability_text = "[b]Reveal[/b] all of your opponent's face-down cards."
 	targets = false
 
 func resolve(game_manager: GameManager, _target = null) -> void:

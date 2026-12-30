@@ -41,7 +41,7 @@ func on_reveal(_game_manager: GameManager) -> void:
 	pass
 
 func on_death(_game_manager: GameManager) -> void:
-	# Called when creature is destroyed by combat during kill resolution.
+	# Called when a creature is destroyed in combat and reaches the Graveyard (Slain).
 	pass
 
 func on_perish(_game_manager: GameManager) -> void:

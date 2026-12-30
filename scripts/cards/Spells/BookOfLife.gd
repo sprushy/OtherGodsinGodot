@@ -1,7 +1,7 @@
 extends SpellCard
 class_name BookOfLife
 
-const FOLLOWERS_GAINED := 10
+const FOLLOWERS_GAINED := 20
 
 func _init() -> void:
 	super._init()
@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	is_legendary = true
 	flavor_text = ""
-	ability_text = "Gain 10 followers. Summon a non-machine creature from your hand and [b]Quell[/b] it."
+	ability_text = "Gain %d followers. Summon a non-machine creature from your hand and [b]Mute[/b] it." % FOLLOWERS_GAINED
 	artist = ""
 	art_path = "res://images/card_art/spells/BoofofLifeAIedit.png"
 
@@ -47,7 +47,7 @@ func summon_silenced_creature(game_manager: GameManager, creature: Card) -> Card
 		return null
 
 	var open_zone: Zone = null
-	for zone in card_owner.frontline_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones():
 		if zone.cards.is_empty():
 			open_zone = zone
 			break

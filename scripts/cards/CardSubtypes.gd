@@ -29,6 +29,16 @@ const FIXED_TYPES := [
 	"Targeting", "Token",
 ]
 
+# Card classes and rules markers stay in card_types for rules/interaction
+# checks and Metamorphosis aura preservation, but must never be printed in
+# visual type lines or offered as Metamorphosis typings.
+# Legendary and Token are exceptions that remain printed.
+const HIDDEN_DISPLAY_TYPES := [
+	"Active God", "Charm", "Creature", "Equipment", "God", "Hex",
+	"Magic", "Magical", "Permanent", "Physical", "Power", "Spell", "Structure",
+	"Targeting",
+]
+
 # Older card payloads may still include culture labels in their subtype arrays.
 const CULTURE_NAMES := [
 	"Ancient", "Atlanitan", "Atlantean", "Atlantian", "Nahuatl", "Nahutl", "Neutral",
@@ -65,8 +75,27 @@ static func get_transferable_subtypes(types: Array) -> Array[String]:
 				subtypes.append(subtype)
 	return subtypes
 
+static func is_hidden_display_type(type_name: String) -> bool:
+	var normalized := type_name.strip_edges().to_lower()
+	if normalized == "" or normalized == "card":
+		return true
+	for hidden_type: String in HIDDEN_DISPLAY_TYPES:
+		if hidden_type.to_lower() == normalized:
+			return true
+	return false
+
+static func visible_subtypes(types: Array) -> Array[String]:
+	var visible: Array[String] = []
+	for raw_type in types:
+		var type_name := str(raw_type).strip_edges()
+		if is_hidden_display_type(type_name):
+			continue
+		visible.append(type_name)
+	return visible
+
 static func format_typing(types: Array) -> String:
-	return " / ".join(types) if not types.is_empty() else "No subtypes"
+	var visible := visible_subtypes(types)
+	return " / ".join(visible) if not visible.is_empty() else "No subtypes"
 
 static func matches(type_name: String, requested_type: String) -> bool:
 	if type_name == requested_type:

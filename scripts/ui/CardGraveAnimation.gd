@@ -22,7 +22,7 @@ func set_tumble(turns: float) -> void:
 
 func _create_card_face(card: Card, _display_mana_cost: int, _cost_lines: Array[String]) -> Control:
 	var art := TextureRect.new()
-	art.texture = UITextureCache.get_texture(card.art_path)
+	art.texture = UITextureCache.get_texture(card.get_display_art_path())
 	if art.texture == null:
 		art.texture = CARD_BACK
 	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE

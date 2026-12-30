@@ -15,7 +15,7 @@ func _init() -> void:
 	resilience = 12
 	strength = 14
 	targets = true
-	ability_text = "[b]Magic Drain[/b] ([b]Reveal[/b]): Destroy a prepared magical card; if this effect is successful, gain 5 Str."
+	ability_text = "[b]Magic Drain[/b] ([b]Reveal[/b]): Destroy a prepared magical card; if successful, gain 5 Str."
 	flavor_text = ""
 	culture = "Triskelion"
 	artist = "Riccardo Zoppello"

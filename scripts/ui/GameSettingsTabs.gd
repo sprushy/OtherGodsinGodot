@@ -121,8 +121,14 @@ static func build_general_tab(get_value: Callable, set_value: Callable, created_
 			{"label": "Off", "value": "off"},
 		], get_text_value, set_text_value)
 		_add_setting_option(settings, "Board style", COMBAT_SETTINGS_SECTION, BOARD_STYLE_KEY, BOARD_STYLE_NORMAL, [
-			{"label": "Moss Stone (Normal)", "value": BOARD_STYLE_NORMAL},
+			{"label": "Forest Duel (Normal)", "value": BOARD_STYLE_NORMAL},
 			{"label": "Snow Stone (Snow)", "value": BOARD_STYLE_SNOW},
+		], get_text_value, set_text_value)
+		_add_setting_option(settings, "Forest deck backs", COMBAT_SETTINGS_SECTION, "forest_deck_back", "keyhole", [
+			{"label": "Other Gods (illuminated keyhole)", "value": "keyhole"},
+			{"label": "Forest Sun and Moon", "value": "celestial"},
+			{"label": "Forest Sun", "value": "sun"},
+			{"label": "Forest Moon", "value": "moon"},
 		], get_text_value, set_text_value)
 	_add_setting_toggle(settings, "Use splash image board background", COMBAT_SETTINGS_SECTION, USE_SPLASH_BOARD_BACKGROUND_KEY, false, get_value, set_value, created_toggles)
 	_add_setting_toggle(settings, "Show followers", COMBAT_SETTINGS_SECTION, SHOW_FOLLOWERS_KEY, true, get_value, set_value, created_toggles)

@@ -3,7 +3,7 @@ class_name CallOfTheValkyrie
 
 const UNLOCK_COST := 3
 const ACTIVATION_COST := 2
-const ART_PATH := "res://images/card_art/powers/CalloftheValkyrieAIEdit.png"
+const ART_PATH := "res://images/card_art/powers/CallOfTheValkyrieSquare.png"
 
 func _init() -> void:
 	super._init()
@@ -12,11 +12,11 @@ func _init() -> void:
 	culture = "Norse"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power", "Return", "Creature"]
+	card_types = ["Return", "Creature"]
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	targets = true
-	ability_text = "[b]Unlock[/b] (%d): [b]Activate[/b] - Pay %d mana to [b]Prime[/b] a Norse Warrior from your grave." % [UNLOCK_COST, ACTIVATION_COST]
+	ability_text = "[b]Unlock[/b] %d: Pay %d mana to [b]Prime[/b] a Norse Warrior from your grave." % [UNLOCK_COST, ACTIVATION_COST]
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH
 

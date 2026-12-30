@@ -16,7 +16,7 @@ func _init() -> void:
 	speed = 2
 	resilience = 19
 	strength = 21
-	ability_text = "[b]Inspired Strength[/b] ([b]Passive[/b]): Gain %d Str per level difference when in combat with a creature of higher level." % STR_PER_LEVEL
+	ability_text = "[b]Inspired Strength[/b] ([b]Passive[/b]): Gain %d Str per Lvl below the creature it is in combat with." % STR_PER_LEVEL
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricarrdo Zoppello"

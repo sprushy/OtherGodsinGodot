@@ -12,7 +12,7 @@ func _init() -> void:
 	culture = "Triskelion"
 	targets = false
 	flavor_text = ""
-	ability_text = "Mists of the Blessed Isles ([b]Activate[/b], %d mana): Put all your Triskelion creatures into stealth stance." % ACTIVATION_COST
+	ability_text = "[b]Mists of the Blessed Isles[/b] %d mana: Put all your Triskelion creatures into stealth stance." % ACTIVATION_COST
 	artist = "Ricardo Zoppello"
 	art_path = "res://images/card_art/gods/MannanMacLirEdit.png"
 	paragon_of_champions = "Sea"

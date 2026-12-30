@@ -21,7 +21,7 @@ func _init() -> void:
 	culture = "Ancient"
 	# flavor_text = "Awakened entropy devours the field, then sinks back beneath creation."
 	flavor_text = ""
-	ability_text = "[b]Entropy[/b] ([b]Passive[/b]): Choose to [b]Prime[/b] or [b]Shelve[/b] any card destroyed by Mummu. When Mummu leaves the field, [b]Activate[/b] Mummu as your God, or, if you have a God, return it to your hand."
+	ability_text = "[b]Entropy[/b] ([b]Passive[/b]): Choose to [b]Prime[/b] or [b]Shelve[/b] any card destroyed by Mummu. When Mummu leaves the field, return it as your god or to your hand."
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricarrdo Zoppello"

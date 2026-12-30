@@ -14,8 +14,8 @@ func _init() -> void:
 	mana_cost = 0
 	speed = 6
 	culture = "Norse"
-	card_types = ["Hex", "Permanent", "Binding", "Legendary", "Targeting"]
-	ability_text = "Bind a face-up creature. It is [b]Paralyzed[/b] and [b]Quelled[/b]. Gleipnir stays on the field as long as the bound creature does."
+	card_types = ["Permanent", "Binding", "Legendary", "Targeting"]
+	ability_text = "[b]Bind[/b] a face-up creature. [b]Mute[/b] and [b]Paralyze[/b] it."
 	art_path = ART_PATH
 	artist = "Lorinda Tomko"
 
@@ -76,14 +76,14 @@ func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 		return
 	if game_manager != null and target != null:
 		var target_name := target.get_target_log_display_name(game_manager.get_feedback_viewer())
-		if game_manager.is_immune_to_source(target, self):
+		if is_target_immune_to_hex_effect(game_manager, target):
 			game_manager.note_player_feedback(
-				"%s binds %s, but it has no effect while that creature remains protected from hexes."
+				"%s binds %s, but it has no effect while that creature remains immune to hexes."
 				% [card_name, target_name]
 			)
 		else:
 			game_manager.note_player_feedback(
-				"%s binds %s. It is Paralyzed and Quelled while Gleipnir remains attached."
+				"%s binds %s. It is Muted and Paralyzed while Gleipnir remains attached."
 				% [card_name, target_name]
 			)
 

@@ -14,22 +14,10 @@ func _init() -> void:
 	speed = 3
 	strength_modifier = 9
 	is_legendary = true
-	ability_text = "Can be equipped to Ancient creatures, Warriors, and Demons. Gain %d Str. If this unequipped card is on the field, equip to a friendly Ancient Warrior or Demon (Spd %d). If Sharur would be destroyed or stolen, you may pay %d mana and return it to your hand instead (Spd %d)." % [strength_modifier, speed, RETURN_TO_HAND_COST, speed]
+	ability_text = "Gain %d Str. Spd %d: If unequipped on the field, equip to a friendly creature.\nSpd %d, %d mana: If Sharur would be destroyed or stolen, return it to your hand instead." % [strength_modifier, speed, speed, RETURN_TO_HAND_COST]
 	flavor_text = ""
 	artist = "Lorinda Tomko"
 	art_path = ART_PATH
-
-func can_equip_to(creature: Card) -> bool:
-	return super.can_equip_to(creature) and _is_valid_bearer(creature)
-
-func get_cannot_equip_reason(creature: Card) -> String:
-	if creature == null:
-		return super.get_cannot_equip_reason(creature)
-	if not creature.can_receive_equipment():
-		return super.get_cannot_equip_reason(creature)
-	if not _is_valid_bearer(creature):
-		return card_name + " can only be equipped to Ancient creatures, Warriors, or Demons."
-	return super.get_cannot_equip_reason(creature)
 
 func request_self_graveyard_replacement_choice(
 	game_manager: GameManager,
@@ -109,14 +97,6 @@ func resolve_return_to_hand_replacement_choice(
 
 func get_effect_summary_lines() -> Array[String]:
 	var lines := super.get_effect_summary_lines()
-	lines.append("Unequipped on field: can equip to a friendly Ancient Warrior or Demon")
+	lines.append("Unequipped on field: can equip to a friendly creature")
 	lines.append("If it would be destroyed or stolen, you may pay %d to return it to hand instead" % RETURN_TO_HAND_COST)
 	return lines
-
-func _is_valid_bearer(creature: Card) -> bool:
-	return creature != null and (
-		creature.culture == "Ancient"
-		or creature.has_type("Warrior")
-		or creature.has_type("Demon")
-	)
-

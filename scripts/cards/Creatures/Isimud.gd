@@ -8,7 +8,7 @@ func _init() -> void:
 	super._init()
 	card_name = "Isimud"
 	card_types = ["Divine Manifestation", "Priest", "Aerial"]
-	level = 2
+	level = 1
 	mana_cost = 0
 	sacrifice_cost = 0
 	speed = 2
@@ -17,7 +17,7 @@ func _init() -> void:
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"
 	art_path = "res://images/card_art/creatures/Isimud(web).jpg"
-	ability_text = "Forerunner ([b]Passive[/b]): Your Divine Manifestations cost 6 less to summon.\nRevelation ([b]Major Action[/b]): Summon a Divine Manifestation from your hand. It costs 2 more mana."
+	ability_text = "[b]Forerunner[/b] ([b]Passive[/b]): Your Divine Manifestations cost 6 less to summon.\n[b]Revelation[/b] ([b]Major Action[/b]): Summon a Divine Manifestation from your hand. It costs 2 mana more."
 
 func get_cost_adjustment_entries(
 	target_card: Card,
@@ -44,7 +44,7 @@ func can_activate(game_manager: GameManager) -> bool:
 		return false
 	if current_zone == null or not current_zone.is_board_zone():
 		return false
-	if abilities_suppressed() or is_activation_locked(game_manager):
+	if non_passive_abilities_suppressed() or is_activation_locked(game_manager):
 		return false
 	if is_face_down or is_stealth or is_prepared:
 		return false
@@ -139,7 +139,7 @@ func _get_open_summon_zone() -> Zone:
 	var controller := get_controller()
 	if controller == null:
 		return null
-	for zone in controller.frontline_zones:
+	for zone in controller.get_creature_summon_frontline_zones():
 		if zone != null and zone.cards.is_empty():
 			return zone
 	for zone in controller.reserve_zones:

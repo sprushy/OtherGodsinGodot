@@ -7,13 +7,13 @@ func _init() -> void:
 	super._init()
 	linked_god_name = "Aphrodite"
 	card_name = "Aphrodite, Active Goddess"
-	card_types = ["Active God", "Divine Manifestation", "God", "Love", "Sex", "War"]
+	card_types = ["Active God", "Divine Manifestation", "God"]
 	mana_cost = 10
 	strength = 17
 	resilience = 17
 	speed = 2
 	culture = "Olympic"
-	ability_text = "[b]Loving Presence[/b]: During combat, opposing creatures Aphrodite engages have −%d STR and −%d RES. If she would destroy one in combat and you have an open lane, take control of it instead.\n[b]Subjugation of the Heart[/b]: After combat, she takes control of any engaged creature that survives, even if she dies, if you have an open lane." % [LOVING_PRESENCE_PENALTY, LOVING_PRESENCE_PENALTY]
+	ability_text = "[b]Loving Presence[/b]: Creatures in combat with Aphrodite have -%d Str and -%d Res.\n[b]Subjugation of the Heart[/b]: [b]Enslave[/b] opposing creatures after combat." % [LOVING_PRESENCE_PENALTY, LOVING_PRESENCE_PENALTY]
 	art_path = "res://images/card_art/gods/AphroditeActive.png"
 	artist = "User-provided"
 	name_at_bottom = true

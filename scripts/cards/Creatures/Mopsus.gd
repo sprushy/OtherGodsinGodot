@@ -16,7 +16,7 @@ func _init() -> void:
 	resilience = 11
 	strength = 21
 	targets = true
-	ability_text = "[b]Seer[/b] ([b]Activate[/b], [b]Minor Action[/b]): Reveal one of your opponent's hand cards, plus one more for each friendly Avian on the board. They remain revealed while in hand."
+	ability_text = "[b]Seer[/b] ([b]Minor Action[/b]): [b]Reveal[/b] one of your opponent's hand cards, plus one more for each friendly Avian on the field. They remain revealed while in hand."
 	flavor_text = ""
 	culture = "Olympic"
 	artist = "Ricardo Zoppello"

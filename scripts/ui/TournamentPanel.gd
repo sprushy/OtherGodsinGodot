@@ -1357,16 +1357,16 @@ func _rebuild_roster() -> void:
 		_roster.text = "Select a tournament to see its entrants."
 		return
 	for entrant in _snapshot.get("entrants", []):
-		var name := str(entrant.get("player_name", "Player"))
+		var entrant_name := str(entrant.get("player_name", "Player"))
 		if entrant.get("kind") == "bot":
-			name += " (bot)"
-		var seed := int(entrant.get("seed", 0))
-		if seed > 0:
-			name = "#%d %s" % [seed, name]
+			entrant_name += " (bot)"
+		var entrant_seed := int(entrant.get("seed", 0))
+		if entrant_seed > 0:
+			entrant_name = "#%d %s" % [entrant_seed, entrant_name]
 		var status := str(entrant.get("status", "registered"))
 		if status != "registered":
-			name += " · " + status.capitalize()
-		var index := _roster_list.add_item(name)
+			entrant_name += " · " + status.capitalize()
+		var index := _roster_list.add_item(entrant_name)
 		var entrant_id := str(entrant.get("entrant_id", ""))
 		_roster_list.set_item_metadata(index, entrant_id)
 		_roster_list.set_item_selectable(index, not entrant_id.is_empty())
@@ -1504,14 +1504,14 @@ func _on_ladder_received(summary: Dictionary) -> void:
 	for row in summary.get("ladder", []):
 		if bool(row.get("is_bot", false)) != bots:
 			continue
-		var name := str(row.get("name", "")).strip_edges()
-		var entrant_key := str(row.get("list_id", "")) if bots else name
+		var row_name := str(row.get("name", "")).strip_edges()
+		var entrant_key := str(row.get("list_id", "")) if bots else row_name
 		if entrant_key.is_empty():
 			continue
-		var label := "%s  ·  %s" % [name, str(row.get("rank", ""))]
-		var owner := str(row.get("owner_name", ""))
-		if not owner.is_empty():
-			label += "  ·  " + owner
+		var label := "%s  ·  %s" % [row_name, str(row.get("rank", ""))]
+		var row_owner := str(row.get("owner_name", ""))
+		if not row_owner.is_empty():
+			label += "  ·  " + row_owner
 		var index := _ladder_list.add_item(label)
 		_ladder_list.set_item_metadata(index, entrant_key)
 	if _ladder_list.item_count == 0:
@@ -1565,15 +1565,15 @@ func _require_tournament() -> bool:
 func _on_create_pressed() -> void:
 	if not _require_client():
 		return
-	var name := _name_line_edit.text.strip_edges()
-	if name.is_empty():
-		name = "Tournament"
-	var size := _size_option.get_selected_id()
+	var tournament_name := _name_line_edit.text.strip_edges()
+	if tournament_name.is_empty():
+		tournament_name = "Tournament"
+	var tournament_size := _size_option.get_selected_id()
 	var best_of := 3 if _best_of_option.selected == 1 else 1
 	var deck_policy := "per_round" if _deck_policy_option.selected == 1 else "locked"
 	_lobby_client.admin_create_tournament(
-		name,
-		size,
+		tournament_name,
+		tournament_size,
 		best_of,
 		deck_policy,
 		_auto_advance_check.button_pressed,

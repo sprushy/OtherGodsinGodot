@@ -11,7 +11,8 @@ func _init() -> void:
 	resilience = 5
 	strength = 21
 	sacrifice_cost = 0
-	ability_text = ""
+	ranged = true
+	ability_text = "[b]Ranged[/b]"
 	flavor_text = "\"Án is a dangerous reminder that not all Norse heroes lie within the bounds of law\"\n~Thórir"
 	culture = "Norse"
 	artist = "Ricardo Zoppello"

@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 20
 	strength = 27
-	ability_text = "[b]Augury Reading[/b] ([b]Passive[/b]): Every time Humbaba enters combat, your opponent looks at the top three cards of their deck, [b]Primes[/b] one, and [b]Shelves[/b] the others."
+	ability_text = "[b]Augury Reading[/b] ([b]Passive[/b]): When Humbaba enters combat, your opponent [b]Scouts[/b] the top 3 cards of their deck, [b]Primes[/b] one, and [b]Shelves[/b] the rest."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"
@@ -70,12 +70,7 @@ func get_augury_cards(game_manager: GameManager) -> Array[Card]:
 	var opponent := _get_opponent(game_manager)
 	if opponent == null or opponent.deck_zone == null:
 		return cards
-	var limit := mini(3, opponent.deck_zone.cards.size())
-	for i in range(limit):
-		var card := opponent.deck_zone.cards[i] as Card
-		if card != null:
-			cards.append(card)
-	return cards
+	return opponent.deck_zone.scout_top_cards(3)
 
 func resolve_augury_reading(game_manager: GameManager, chosen_card: Card = null) -> String:
 	var opponent := _get_opponent(game_manager)

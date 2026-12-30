@@ -19,7 +19,7 @@ func _init() -> void:
 	resilience = 20
 	strength = 20
 	targets = true
-	ability_text = "[b]Wolf Master[/b]: [b]Shuffle[/b] Fenrir from your hand. For your turn summon, you may summon a Lupine from your deck, paying its summon cost.\n[b]Devour[/b] ([b]Impact[/b]): Destroy a creature at least 2 levels weaker than Fenrir and gain its Str and Res.\n[b]Sleep Immunity[/b]."
+	ability_text = "[b]Wolf Master[/b]: [b]Acquire[/b] a Lupine from your deck and [b]Shuffle[/b] Fenrir from your hand.\n[b]Devour[/b] ([b]Impact[/b]): Destroy a creature at least 2 levels weaker than Fenrir and gain its Str and Res.\n[b]Sleep[/b] [b]Immune[/b] ([b]Passive[/b])."
 	culture = "Norse"
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH
@@ -31,6 +31,8 @@ func is_immune_to_sleep() -> bool:
 	return true
 
 func can_activate(game_manager: GameManager) -> bool:
+	if non_passive_abilities_suppressed():
+		return false
 	if not is_god:
 		return false
 	if card_owner == null:
@@ -70,58 +72,30 @@ func get_hand_ability_label() -> String:
 	return "Wolf Master"
 
 func can_use_hand_ability(game_manager: GameManager) -> bool:
-	if game_manager == null or card_owner == null:
-		return false
-	if current_zone != card_owner.hand_zone:
-		return false
-	if card_owner != game_manager.current_player:
-		return false
-	if card_owner.has_summoned_this_turn:
-		return false
-	if _get_open_summon_zones().is_empty():
-		return false
-	return not get_valid_wolf_master_summons_after_shuffle(game_manager).is_empty()
+	return game_manager != null and card_owner != null \
+		and current_zone == card_owner.hand_zone \
+		and card_owner == game_manager.current_player \
+		and game_manager.can_player_add_to_hand_now(card_owner) \
+		and not get_valid_wolf_master_lupines(game_manager).is_empty()
 
-func get_hand_ability_unavailable_reason(game_manager: GameManager) -> String:
-	if game_manager == null or card_owner == null:
-		return "No active game."
-	if current_zone != card_owner.hand_zone:
-		return card_name + " must be in your hand."
-	if card_owner != game_manager.current_player:
-		return "Wait for your turn."
-	if card_owner.has_summoned_this_turn:
-		return "You have already used your normal summon this turn."
-	if _get_open_summon_zones().is_empty():
-		return "No empty friendly zone available."
-	if get_valid_wolf_master_summons_after_shuffle(game_manager).is_empty():
-		return "No payable Lupine in your deck."
-	return ""
+func get_hand_ability_unavailable_reason(_game_manager: GameManager) -> String:
+	return "Wolf Master requires your turn and a Lupine in your deck."
 
 func perform_wolf_master_shuffle() -> bool:
-	if card_owner == null:
-		return false
-	return card_owner.shuffle_card_into_deck(self)
+	return card_owner != null and card_owner.shuffle_card_into_deck(self)
 
-func get_valid_wolf_master_summons(game_manager: GameManager = null) -> Array[Card]:
+func get_valid_wolf_master_lupines(_game_manager: GameManager = null) -> Array[Card]:
 	var valid_cards: Array[Card] = []
 	if card_owner == null:
 		return valid_cards
 	for card in card_owner.deck_zone.cards:
-		if _is_valid_lupine(card) and _can_pay_wolf_master_cost_for(card, game_manager):
+		if _is_valid_lupine(card):
 			valid_cards.append(card)
 	return valid_cards
 
-func get_valid_wolf_master_summons_after_shuffle(game_manager: GameManager = null) -> Array[Card]:
-	if card_owner == null:
-		return []
-	if current_zone == card_owner.deck_zone:
-		return get_valid_wolf_master_summons(game_manager)
-	var valid_cards := get_valid_wolf_master_summons(game_manager)
-	if _is_valid_lupine(self) and current_zone == card_owner.hand_zone and self not in valid_cards and _can_pay_wolf_master_cost_for(self, game_manager):
-		valid_cards.append(self)
-	return valid_cards
-
 func on_impact(game_manager: GameManager) -> void:
+	if non_passive_abilities_suppressed():
+		return
 	var valid_targets := get_valid_devour_targets(game_manager)
 	if valid_targets.is_empty():
 		if game_manager != null:
@@ -193,11 +167,11 @@ func resolve_devour_impact(game_manager: GameManager, target: Card, continue_cal
 		_emit_devour_result(continue_callback, target.get_target_log_display_name(game_manager.get_feedback_viewer()) + " is immune to " + card_name + "'s creature abilities this turn.")
 		return
 	if is_god:
-		var viewer := game_manager.get_feedback_viewer()
-		var devoured_name := target.get_target_log_display_name(viewer)
+		var god_viewer := game_manager.get_feedback_viewer()
+		var god_devoured_name := target.get_target_log_display_name(god_viewer)
 		consumed_cards.append(target)
 		game_manager.remove_card_from_game_with_hook(target)
-		_emit_devour_result(continue_callback, "%s consumes %s under him." % [card_name, devoured_name])
+		_emit_devour_result(continue_callback, "%s consumes %s under him." % [card_name, god_devoured_name])
 		return
 
 	var viewer := game_manager.get_feedback_viewer()
@@ -240,7 +214,7 @@ func _get_open_summon_zones() -> Array[Zone]:
 	var open_zones: Array[Zone] = []
 	if card_owner == null:
 		return open_zones
-	for zone in card_owner.frontline_zones + card_owner.reserve_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones() + card_owner.reserve_zones:
 		if zone.cards.is_empty():
 			open_zones.append(zone)
 	return open_zones

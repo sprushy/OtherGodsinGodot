@@ -14,7 +14,7 @@ func _init() -> void:
 	speed = 5
 	resilience = 14
 	strength = 17
-	ability_text = "[b]Evasive[/b]: Only aerial creatures and archers can engage it.\n[b]Steed[/b]: Once summoned, a human or active god can use Pegasus as equipment that makes its Spd 5 and gains [b]Aerial[/b] and [b]Evasive[/b]."
+	ability_text = "[b]Evasive[/b]: Only Aerial creatures and Archers can [b]Engage[/b] it.\n[b]Steed[/b]: Pegasus can be [b]Equip[/b]ped to Humans and Divine Manifestations. Their Spd is 5 and they gain [b]Aerial[/b] and [b]Evasive[/b]."
 	flavor_text = ""
 	culture = "Olympic"
 	artist = ""
@@ -43,9 +43,9 @@ func can_be_used_as_steed_by(creature: Card, game_manager: GameManager = null) -
 		return false
 	if is_face_down or is_stealth or is_prepared:
 		return false
-	if abilities_suppressed():
+	if non_passive_abilities_suppressed():
 		return false
-	if not creature.has_type("Human") and not creature.has_type("Active God"):
+	if not creature.has_type("Human") and not creature.has_type("Divine Manifestation"):
 		return false
 	if not creature.can_receive_equipment():
 		return false

@@ -22,12 +22,24 @@ var _target_angle := 0.0
 var _move_time := MOVE_SECONDS
 var _dirt: Array[Dictionary] = []
 var _shovel_region := Rect2()
+static var _shovel_used_rect := Rect2()
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	_shovel_region = Rect2(SHOVEL_TEXTURE.get_image().get_used_rect())
+	_shovel_region = _resolve_shovel_region()
 	resized.connect(queue_redraw)
+
+static func _resolve_shovel_region() -> Rect2:
+	if not _shovel_used_rect.has_area() and SHOVEL_TEXTURE != null:
+		var image := SHOVEL_TEXTURE.get_image()
+		if image != null and not image.is_empty():
+			_shovel_used_rect = Rect2(image.get_used_rect())
+	if _shovel_used_rect.has_area():
+		return _shovel_used_rect
+	# Texture readback can fail (for example when the rendering device is lost);
+	# fall back to the full texture instead of aborting _ready().
+	return Rect2(Vector2.ZERO, SHOVEL_TEXTURE.get_size() if SHOVEL_TEXTURE != null else Vector2.ZERO)
 
 func _has_point(point: Vector2) -> bool:
 	var side := minf(size.x, size.y)

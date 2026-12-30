@@ -62,8 +62,9 @@ func _build_full(card: Card, count: int, other_count: int) -> void:
 	art.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	if card != null and not str(card.art_path).strip_edges().is_empty():
-		art.texture = UITextureCacheScript.get_texture(str(card.art_path))
+	var display_art_path := card.get_display_art_path().strip_edges() if card != null else ""
+	if not display_art_path.is_empty():
+		art.texture = UITextureCacheScript.get_texture(display_art_path)
 	box.add_child(art)
 
 	var footer := HBoxContainer.new()
@@ -98,8 +99,9 @@ func _build_compact(card: Card, count: int, other_count: int) -> void:
 	art.custom_minimum_size = Vector2(48, 44)
 	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	if card != null and not str(card.art_path).strip_edges().is_empty():
-		art.texture = UITextureCacheScript.get_texture(str(card.art_path))
+	var display_art_path := card.get_display_art_path().strip_edges() if card != null else ""
+	if not display_art_path.is_empty():
+		art.texture = UITextureCacheScript.get_texture(display_art_path)
 	row.add_child(art)
 
 	var title := Label.new()

@@ -506,7 +506,7 @@ func _send_admin_tournament_request(type: String, action: String, payload: Dicti
 	_send_request(type, payload)
 
 func admin_create_tournament(
-	name: String,
+	tournament_name: String,
 	size: int = 4,
 	best_of: int = 1,
 	deck_policy: String = "locked",
@@ -514,7 +514,7 @@ func admin_create_tournament(
 	max_concurrent_matches: int = 4
 ) -> void:
 	_send_admin_tournament_request(LobbyProtocolScript.ADMIN_CREATE_TOURNAMENT, "create", {
-		"name": name.strip_edges(),
+		"name": tournament_name.strip_edges(),
 		"size": size,
 		"best_of": 3 if best_of == 3 else 1,
 		"deck_policy": "per_round" if deck_policy == "per_round" else "locked",

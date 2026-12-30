@@ -15,7 +15,7 @@ func _init() -> void:
 	resilience = 21
 	strength = 21
 	targets = true
-	ability_text = "[b]Good Fortune[/b] ([b]Impact[/b]): Choose a Mer Sage. It cannot be targeted by spells or creature abilities for as long as Third Sage Enmedugga remains face-up on the field."
+	ability_text = "[b]Good Fortune[/b] ([b]Impact[/b]): Choose a Mer Sage. It cannot be targeted by spells or creature abilities while Third Sage Enmedugga is face-up on the field."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"

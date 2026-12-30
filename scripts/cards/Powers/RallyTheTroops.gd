@@ -12,8 +12,8 @@ func _init() -> void:
 	culture = "Neutral"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power", "Aura", "Warrior", "Search"]
-	ability_text = "Aura ([b]Passive[/b]): When you summon a Lvl 5 or higher Warrior from your hand, you may look at the top 3 cards of your deck and [b]Acquire[/b] a Warrior from among them. [b]Shelve[/b] the rest."
+	card_types = ["Warrior", "Search"]
+	ability_text = "[b]Passive[/b]: When you summon a Lvl 5 or higher Warrior from your hand, you may [b]Scout[/b] 3 and [b]Acquire[/b] a Warrior among them. [b]Shelve[/b] the rest."
 	artist = "Mike Caprotti"
 	art_path = ART_PATH
 
@@ -107,14 +107,11 @@ func resolve_rally_choice(game_manager: GameManager, chosen_card: Card = null, s
 	var shelved_cards: Array[Card] = []
 	for card in top_cards:
 		if card == recruited_card:
-			controller.deck_zone.reveal_deck_card(card)
 			controller.move_card(card, controller.hand_zone)
 			card.card_owner = controller
 			continue
 		if card.current_zone == controller.deck_zone:
-			# These cards were just revealed publicly, so the shelve keeps
-			# their identity known to both players.
-			controller.deck_zone.shelve_deck_card(card, true)
+			controller.deck_zone.shelve_deck_card(card, false)
 		shelved_cards.append(card)
 
 	var summon_text := ""
@@ -125,7 +122,7 @@ func resolve_rally_choice(game_manager: GameManager, chosen_card: Card = null, s
 		var shelved_only_names: Array[String] = []
 		for card in shelved_cards:
 			shelved_only_names.append(card.get_target_log_display_name(viewer))
-		return "%s revealed %s%s and shelved them all." % [
+		return "%s scouted %s%s and shelved them all." % [
 			card_name,
 			reveal_summary,
 			summon_text
@@ -133,7 +130,7 @@ func resolve_rally_choice(game_manager: GameManager, chosen_card: Card = null, s
 
 	var recruited_name := recruited_card.get_target_log_display_name(viewer)
 	if shelved_cards.is_empty():
-		return "%s revealed %s%s and added %s to %s's hand." % [
+		return "%s scouted %s%s and added %s to %s's hand." % [
 			card_name,
 			reveal_summary,
 			summon_text,
@@ -144,7 +141,7 @@ func resolve_rally_choice(game_manager: GameManager, chosen_card: Card = null, s
 	var shelved_names: Array[String] = []
 	for card in shelved_cards:
 		shelved_names.append(card.get_target_log_display_name(viewer))
-	return "%s revealed %s%s and added %s to %s's hand, shelving %s." % [
+	return "%s scouted %s%s and added %s to %s's hand, shelving %s." % [
 		card_name,
 		reveal_summary,
 		summon_text,

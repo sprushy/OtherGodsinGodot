@@ -77,7 +77,7 @@ const BOARD_ABILITIES := ["Alu", "Lindwyrm", "Lamashatu", "ClayEaters", "Ancient
 # separately.
 const STEALTH_SUPPRESSED_KEYS := [
 	"AgainWalker", "AnkouServantToTheReaper", "AsagTheDestroyer", "Asakku", "Asaruludu",
-	"Aurboda", "BlessedKnights", "Caleuche", "DurinnSecondborn", "EnkiLordOfEridu",
+	"Aurboda", "BlessedKnights", "Caleuche", "DurinnSecondborn", "EnHeduAnna", "EnkiLordOfEridu",
 	"ErlqueensNightingale", "Fenrir", "FirstSageAdapa", "FourthSageEnmegalamma", "GalaTura",
 	"Garm", "GiantMasterArchitect", "Gilgamesh", "GugalannaBullOfHeaven", "Gullinbursti",
 	"HariiFransiscan", "HariiJarl", "HelBlarDraug", "HumbabaTheTerrible", "HyenaPack",
@@ -261,7 +261,7 @@ static func _would_destroying_god_cause_god_death(bot, god: Card) -> bool:
 	return owner != null \
 		and god.current_zone == owner.god_zone \
 		and owner.has_had_god_in_play \
-		and not bot.game_manager.player_has_face_up_awake_active_god(owner)
+		and not bot.game_manager.player_has_face_up_active_god(owner)
 
 static func combat_visible(bot, action: CardAction) -> bool:
 	if action == null or not visible(bot, action.attacker):
@@ -640,6 +640,8 @@ static func _disable_durations(bot, target: Card, include_pending: bool = false)
 				_extend_disables(durations, ["cannot_attack"], INF)
 			if pending.card is Gleipnir:
 				_extend_disables(durations, ["cannot_intercept", "activation_locked", Card.ABILITY_NEGATED_STATUS], INF)
+	if target.cannot_be_prevented_from_attacking():
+		durations.erase("cannot_attack")
 	return durations
 
 static func _disable_weight(duration: float) -> float:
@@ -795,7 +797,7 @@ static func _jiang_counterstroke_reserve_value(bot, jiang: Card) -> int:
 		if attacker.current_zone in bot.opponent.frontline_zones \
 				and visible(bot, attacker) \
 				and not attacker.is_sleeping \
-				and not attacker.has_status_effect("cannot_attack") \
+				and (attacker.cannot_be_prevented_from_attacking() or not attacker.has_status_effect("cannot_attack")) \
 				and bot._can_attack_creature(attacker, jiang):
 			reserve_value = maxi(reserve_value, int((value(bot, jiang) + value(bot, attacker)) / 2.0))
 	return reserve_value
@@ -936,6 +938,8 @@ static func stat_gain(bot, card: Card, target: Card, action: CardAction = null, 
 			for status in target._get_effective_statuses():
 				var status_name := str(status.get("name", ""))
 				if status_name in ["cannot_attack", "cannot_intercept"]:
+					if status_name == "cannot_attack" and target.cannot_be_prevented_from_attacking():
+						continue
 					hard_disabled = true
 					break
 		if hard_disabled:
@@ -1517,16 +1521,16 @@ static func namburbi_remaining_destruction_threat(bot, enemy_mana: int) -> int:
 		for creature in bot._get_board_creatures(bot.bot_player):
 			_record_best_destruction_threat(bot, source, creature, best_per_creature)
 	var threat := 0
-	for value in best_per_creature.values():
-		threat += int(value)
+	for best_value in best_per_creature.values():
+		threat += int(best_value)
 	return threat
 
 static func _record_best_destruction_threat(bot, source: Card, target: Card, best_per_creature: Dictionary) -> void:
 	for doomed in namburbi_saved_creatures(bot, source, target):
-		var value := namburbi_saved_creature_value(bot, doomed)
+		var creature_value := namburbi_saved_creature_value(bot, doomed)
 		var card_id := doomed.get_instance_id()
-		if value > int(best_per_creature.get(card_id, 0)):
-			best_per_creature[card_id] = value
+		if creature_value > int(best_per_creature.get(card_id, 0)):
+			best_per_creature[card_id] = creature_value
 
 static func _opponent_can_time_destruction_this_turn(bot, source: Card) -> bool:
 	if source == null or bot.opponent == null:
@@ -1891,13 +1895,12 @@ static func opponent_has_breakout_threat(bot) -> bool:
 		if not (card is HabrokParagonOfHawks):
 			continue
 		var habrok := card as HabrokParagonOfHawks
-		# Ending player is the bot: Breakout resolves at the end of the
-		# Habrok controller's opponent's turn.
-		if habrok.can_trigger_breakout(game, bot.bot_player):
+		# Breakout resolves on the opponent's next upkeep.
+		if habrok.can_trigger_breakout(game, bot.opponent):
 			return true
 	return false
 
-# The body the opponent's lone Habrok would delete at end of the bot's turn:
+# The body the opponent's lone Habrok would delete on its next upkeep:
 # the lowest effective STR among the bot's board creatures.
 static func breakout_victim_card(bot) -> Card:
 	if bot == null or bot.game_manager == null or bot.bot_player == null:
@@ -2054,7 +2057,8 @@ static func _harii_shaman_transform_gain(bot, _source: Card, target: Card) -> in
 		for attacker in bot._get_board_creatures(bot.bot_player):
 			if attacker == target or attacker.current_zone == null \
 					or attacker.current_zone not in bot.bot_player.frontline_zones \
-					or attacker.is_sleeping or attacker.has_status_effect("cannot_attack"):
+					or attacker.is_sleeping \
+					or (not attacker.cannot_be_prevented_from_attacking() and attacker.has_status_effect("cannot_attack")):
 				continue
 			if _is_hunting_tactics_attacker(attacker) and tactics.get_support_choices(attacker).is_empty():
 				return 1400
@@ -2077,6 +2081,7 @@ static func equipment_score(bot, equipment: Card, bearer: Card) -> int:
 		var reserve: bool = bearer.current_zone in bot.bot_player.reserve_zones
 		var income := mana_gain_value(bot, DraupnirTheMultiplying.MANA_GAIN)
 		var later := mana_gain_value(bot, DraupnirTheMultiplying.MANA_GAIN, bot.bot_player.mana + DraupnirTheMultiplying.MANA_GAIN)
+		@warning_ignore("integer_division")
 		return income + roundi(later * (1.5 if reserve else 1.0)) - CARD_VALUE / 2
 	if equipment is Gambanteinn:
 		for enemy in bot._get_board_creatures(bot.opponent):
@@ -2274,22 +2279,22 @@ static func structure_score(bot, structure: Card, excluded: Array = []) -> int:
 
 static func _doorway_grave_denial_gain(bot, excluded: Array) -> int:
 	var opponent: Player = bot.opponent
-	var targets: Array[Card] = []
+	var grave_targets: Array[Card] = []
 	for card in bot._get_board_creatures(opponent):
 		if card in excluded:
 			continue
 		if not visible(bot, card):
 			# The body is publicly there, but its identity is hidden. Count it
 			# as a generic grave-fuel body without reading is_god/is_token.
-			targets.append(card)
+			grave_targets.append(card)
 			continue
 		if card.card_owner == opponent and not card.is_god and not card.is_token:
-			targets.append(card)
-	if targets.is_empty():
+			grave_targets.append(card)
+	if grave_targets.is_empty():
 		return 0
 	# Even an unknown deck can exploit the grave. Price a longer stream of
 	# deaths more highly, with extra credit for specific known enablers.
-	var gain := 3800 + mini(targets.size(), 3) * 700
+	var gain := 3800 + mini(grave_targets.size(), 3) * 700
 	var norse_recovery := 0
 	var kur_jara := false
 	var gala_tura := false
@@ -2302,7 +2307,7 @@ static func _doorway_grave_denial_gain(bot, excluded: Array) -> int:
 				norse_recovery = maxi(norse_recovery, 1000)
 			elif visible(bot, power) and power is CallOfTheValkyrie and not power.abilities_suppressed_by_effects():
 				norse_recovery = 2000
-	for source: Card in targets + opponent.hand_zone.cards + opponent.god_zone.cards:
+	for source: Card in grave_targets + opponent.hand_zone.cards + opponent.god_zone.cards:
 		if source in excluded:
 			continue
 		if not visible(bot, source):
@@ -2315,7 +2320,7 @@ static func _doorway_grave_denial_gain(bot, excluded: Array) -> int:
 		kur_jara = kur_jara or source is KurJara
 		gala_tura = gala_tura or source is GalaTura
 	var engine_gain := 0
-	for target in targets:
+	for target in grave_targets:
 		if not visible(bot, target):
 			continue
 		if target is AgainWalker or target is Huginn or target is Muninn or target is Capricorn or target is PictishBeast:
@@ -2402,14 +2407,14 @@ static func preparation_score(bot, card: Card) -> int:
 		var game: GameManager = bot.game_manager
 		if not game.can_player_gain_mana_now(bot.bot_player):
 			return 0
-		var value := clampi(mana_gain_value(bot, HeroicStand.MANA_GAIN) - CARD_VALUE, 0, 1700)
+		var stand_value := clampi(mana_gain_value(bot, HeroicStand.MANA_GAIN) - CARD_VALUE, 0, 1700)
 		if not card.get_qualified_creatures(game).is_empty():
-			return value
-		if value > 0 and bot._board_creature_count(bot.opponent) > 0:
+			return stand_value
+		if stand_value > 0 and bot._board_creature_count(bot.opponent) > 0:
 			for creature: Card in bot._get_board_creatures(bot.bot_player):
 				if creature.get_controller() == bot.bot_player and not creature.is_petrified() \
 						and not expires_after_combat(creature) and creature.combats_this_game == HeroicStand.COMBAT_THRESHOLD - 1:
-					return value
+					return stand_value
 		return 0
 	if id in ["Exorcism", "Hringhorni"]:
 		return 1700 if bot._board_creature_count(bot.opponent) > 0 or bot._board_creature_count(bot.bot_player) > 0 else 0
@@ -2598,7 +2603,7 @@ static func _eris_stance_flip_gain(bot, compelled: Array[Card]) -> int:
 		if ally.current_zone not in bot.bot_player.frontline_zones \
 				or ally.creature_mode != Card.CreatureMode.AGGRESSIVE:
 			continue
-		if ally.is_sleeping or ally.has_status_effect("cannot_attack"):
+		if ally.is_sleeping or (not ally.cannot_be_prevented_from_attacking() and ally.has_status_effect("cannot_attack")):
 			continue
 		best_strength = maxi(best_strength, ally.get_effective_strength())
 	var gain := 0
@@ -2736,6 +2741,9 @@ static func best_reclaimed_pair(bot, candidates: Array[Card], budget: int, mana:
 	var best_score := 0
 	for i in range(candidates.size()):
 		var first := candidates[i]
+		if first.get_effective_level() <= budget and int(scores[first]) > best_score:
+			best.assign([first])
+			best_score = int(scores[first])
 		for j in range(i + 1, candidates.size()):
 			var second := candidates[j]
 			if first.get_effective_level() + second.get_effective_level() > budget:
@@ -2769,7 +2777,7 @@ static func unkindness_plan(bot, ravens: Array[Card], limit: int, mana: int) -> 
 		score += gain
 	return {"uids": chosen, "score": score}
 
-static func manifestation_payoff(bot, card: Card, mana_left: int, danger: int) -> int:
+static func manifestation_payoff(bot, card: Card, mana_left: int, _danger: int) -> int:
 	var player: Player = bot.bot_player
 	var game: GameManager = bot.game_manager
 	if card is AphroditeActive:
@@ -2880,6 +2888,7 @@ static func power_score(bot, power: PowerCard, target: Card = null, available_ma
 				SupplyDisruption.PREVENT_UPKEEP_CHOICE:
 					gain = supply_disruption_upkeep_value(bot)
 				SupplyDisruption.SHUFFLE_OPPONENT_DECK:
+					@warning_ignore("integer_division")
 					gain = CARD_VALUE / 2
 	return gain - mana_penalty(bot, cost) if gain > BAD else BAD
 
@@ -2911,7 +2920,8 @@ static func palisade_gain(bot) -> int:
 	var damage := 0
 	var pressure := 0
 	for attacker in bot._get_board_creatures(bot.opponent):
-		if not visible(bot, attacker) or attacker.is_sleeping or attacker.has_type("Aerial") or attacker.has_status_effect("cannot_attack"):
+		if not visible(bot, attacker) or attacker.is_sleeping or attacker.has_type("Aerial") \
+				or (not attacker.cannot_be_prevented_from_attacking() and attacker.has_status_effect("cannot_attack")):
 			continue
 		if attacker.current_zone not in bot.opponent.frontline_zones or attacker.creature_mode != Card.CreatureMode.AGGRESSIVE:
 			continue
@@ -3056,7 +3066,7 @@ static func unlock_score(bot, power: PowerCard, unlock_cost: int = -1) -> int:
 			if card is BitMeseri or card is VoidShield or card is WheelOfFire or card is AsagTheDestroyer:
 				gain += bot._score_follower_loss(bot.opponent, ACostToWalkTheWorlds.LOSS_AMOUNT)
 			elif card is E2Abzu or card is SixthSageAnEnlilda:
-				gain -= bot._score_follower_loss(bot.bot_player, ACostToWalkTheWorlds.LOSS_AMOUNT - ACostToWalkTheWorlds.GAIN_AMOUNT) / 2
+				gain -= bot._score_follower_loss(bot.bot_player, ACostToWalkTheWorlds.LOSS_AMOUNT) / 2
 		if bot.opponent.followers <= ACostToWalkTheWorlds.LOSS_AMOUNT and gain > 0:
 			gain += MANA_VALUE * 2
 	elif id == "Ragnarok":

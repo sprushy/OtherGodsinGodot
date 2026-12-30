@@ -14,7 +14,7 @@ func _init() -> void:
 	speed = 2
 	resilience = 29
 	strength = 30
-	ability_text = "Sun Hunt ([b]Upkeep[/b], after turn 1): Instead of your other Upkeep options, you may summon Skoll from your hand without paying its summon cost. Your other creature summons cost %d more mana this turn." % SUMMON_TAX_AMOUNT
+	ability_text = "[b]Sun Hunt[/b] ([b]Upkeep[/b]): Decline Upkeep to summon Skoll. Your other creature summons cost %d more mana this turn." % SUMMON_TAX_AMOUNT
 	culture = "Norse"
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH
@@ -25,8 +25,6 @@ func can_use_upkeep_summon(game_manager: GameManager) -> bool:
 	if game_manager.current_player != card_owner:
 		return false
 	if not game_manager.is_player_in_upkeep_window(card_owner):
-		return false
-	if game_manager.is_first_game_turn():
 		return false
 	if current_zone != card_owner.hand_zone:
 		return false
@@ -43,7 +41,7 @@ func _get_open_summon_zones() -> Array[Zone]:
 	var open_zones: Array[Zone] = []
 	if card_owner == null:
 		return open_zones
-	for zone in card_owner.frontline_zones + card_owner.reserve_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones() + card_owner.reserve_zones:
 		if zone.cards.is_empty():
 			open_zones.append(zone)
 	return open_zones

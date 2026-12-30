@@ -18,7 +18,7 @@ func _init() -> void:
 	speed = 2
 	resilience = 26
 	strength = 26
-	ability_text = "[b]Shift[/b]\n[b]Medicine[/b] ([b]Activate[/b], [b]Spd[/b] 2): Negate enemy effects targeting your cards until end of turn."
+	ability_text = "[b]Shift[/b]\n[b]Medicine[/b] ([b]Spd[/b] 2): Negate enemy effects targeting your cards until end of turn."
 	flavor_text = ""
 	culture = "Tian"
 	artist = "Ricardo Zoppello"
@@ -292,3 +292,12 @@ func _get_serpent_form_types() -> Array[String]:
 		"Anguine",
 		"Shapeshifter",
 	]
+
+func get_face_type_runs() -> Array[Dictionary]:
+	var shared: Array[String] = ["Shapeshifter"]
+	var first: Array[String] = _get_human_form_types()
+	var second: Array[String] = _get_serpent_form_types()
+	return BaseCard.shapeshifter_type_runs(shared, first, second)
+
+func get_face_stat_previews() -> Dictionary:
+	return BaseCard.unchanged_shifter_stats(self, in_serpent_form)

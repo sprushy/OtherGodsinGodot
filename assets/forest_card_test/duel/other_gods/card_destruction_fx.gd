@@ -99,8 +99,8 @@ func _flight_position(t: float) -> Vector2:
 	var control := (origin + grave) / 2.0 + Vector2(0, -minf(125.0, origin.distance_to(grave) * 0.24))
 	return (1.0-s)*(1.0-s)*origin + 2.0*s*(1.0-s)*control + s*s*grave
 
-func _sprite(tex: Texture2D, pos: Vector2, size: Vector2, alpha: float = 1.0, rotation: float = 0.0, anchor: Vector2 = Vector2(0.5, 0.5)) -> void:
-	draw_set_transform(pos, rotation)
+func _sprite(tex: Texture2D, pos: Vector2, size: Vector2, alpha: float = 1.0, angle: float = 0.0, anchor: Vector2 = Vector2(0.5, 0.5)) -> void:
+	draw_set_transform(pos, angle)
 	draw_texture_rect(tex, Rect2(-size * anchor, size), false, Color(tint.r,tint.g,tint.b,clampf(alpha,0.0,1.0)*tint.a))
 	draw_set_transform(Vector2.ZERO)
 

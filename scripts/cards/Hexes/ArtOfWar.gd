@@ -15,10 +15,11 @@ func _init() -> void:
 	culture = "Tian"
 	level = 4
 	mana_cost = 1
+	speed = 2
 	is_legendary = true
-	card_types = ["Hex", "Legendary", "Aura", "Permanent", "Targeting"]
+	card_types = ["Legendary", "Aura", "Permanent", "Targeting"]
 	targets = true
-	ability_text = "When this Hex resolves, gain %d tactic counters.\n[b]Activate[/b]: Spend %d tactic counter to move a face-up creature to an adjacent empty slot or switch its stance." % [STARTING_COUNTERS, TACTIC_COST]
+	ability_text = "Art of War gains %d %s.\n%d %s: Move a face-up creature or change its stance." % [STARTING_COUNTERS, get_tactic_symbol_bbcode(), TACTIC_COST, get_tactic_symbol_bbcode()]
 	art_path = "res://images/card_art/hexes/art_of_war.png"
 
 func can_activate_prepared(game_manager: GameManager, player: Player) -> bool:
@@ -47,15 +48,15 @@ func can_activate_tactics(game_manager: GameManager) -> bool:
 		and not abilities_suppressed() and not is_activation_locked(game_manager)
 
 func get_valid_tactic_targets(game_manager: GameManager) -> Array[Card]:
-	var targets: Array[Card] = []
+	var tactic_targets: Array[Card] = []
 	if not can_activate_tactics(game_manager):
-		return targets
+		return tactic_targets
 	for player in game_manager.players:
 		for zone in player.frontline_zones + player.reserve_zones:
 			var creature := zone.get_creature()
 			if _is_valid_tactic_target(game_manager, creature):
-				targets.append(creature)
-	return targets
+				tactic_targets.append(creature)
+	return tactic_targets
 
 func get_valid_move_zones(creature: Card) -> Array[Zone]:
 	var zones: Array[Zone] = []

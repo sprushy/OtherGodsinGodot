@@ -37,6 +37,8 @@ func resolve_from_command(game_manager: GameManager, command: Dictionary) -> voi
 
 # Spells can only be played on your turn (speed 1)
 func can_be_played(game_manager: GameManager, player: Player) -> bool:
+	if is_activation_locked(game_manager):
+		return false
 	if player != game_manager.current_player:
 		print("Spells can only be cast on your turn")
 		return false
@@ -45,6 +47,8 @@ func can_be_played(game_manager: GameManager, player: Player) -> bool:
 func get_play_failure_reason(game_manager: GameManager, player: Player) -> String:
 	if game_manager == null:
 		return super.get_play_failure_reason(game_manager, player)
+	if is_activation_locked(game_manager):
+		return card_name + " cannot be activated right now."
 	if player != game_manager.current_player:
 		return "Spells can only be cast on your turn."
 	return super.get_play_failure_reason(game_manager, player)

@@ -15,7 +15,7 @@ func _init() -> void:
 	resilience = 22
 	strength = 18
 	incorporeal = true
-	ability_text = "[b]Incorporeal[/b] ([b]Passive[/b])\nGuardian ([b]Passive[/b]): Creatures that attack your Followers [b]Sleep[/b] until the end of their controller's next turn. Gidim Ensi can't attack."
+	ability_text = "[b]Incorporeal[/b] ([b]Passive[/b])\n[b]Guardian[/b] ([b]Passive[/b]): Creatures that attack your Followers [b]Sleep[/b] until the end of their controller's next turn. Gidim Ensi can't attack."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricarrdo Zoppello"

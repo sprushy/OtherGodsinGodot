@@ -18,30 +18,15 @@ func _init() -> void:
 	culture = "Norse"
 	# flavor_text = "Baldr's radiance turns every blow against the faithful into renewed devotion."
 	flavor_text = ""
-	ability_text = "[b]Divine Resilience[/b] ([b]Passive[/b]): Immune to creature abilities. Cannot be destroyed in combat. Follower damage resulting from combat with Baldr is halved.\n[b]Radiant Wisdom[/b] ([b]Passive[/b]): Any time you would inflict follower damage, convert the followers instead."
+	ability_text = "[b]Divine Resilience[/b] ([b]Passive[/b]): [b]Immortal[/b] and [b]Immune[/b] to all creatures higher than Lvl 1.\n[b]Radiant Wisdom[/b] ([b]Passive[/b]): Halve follower damage and [b]Convert[/b] instead."
 	art_path = ART_PATH
 	name_at_bottom = true
 	artist = "Ricardo Zoppello"
 
-func get_self_graveyard_replacement_zone(
-	_game_manager: GameManager,
-	combat_death: bool,
-	_destruction: bool,
-	send_to_abyss: bool
-) -> Zone:
-	if not combat_death or send_to_abyss:
-		return null
-	if not _passives_are_active():
-		return null
-	if current_zone == null or not current_zone.is_board_zone():
-		return null
-	return current_zone
-
-func get_combat_follower_damage_halving_sources(inflicts_damage: bool) -> PackedStringArray:
-	var sources := super.get_combat_follower_damage_halving_sources(inflicts_damage)
-	if _passives_are_active():
-		sources.append("Divine Resilience")
-	return sources
+func get_follower_damage_conversion_amount(damage: int, _game_manager: GameManager = null) -> int:
+	# Follower-damage halving rounds down (see docs/new-player-rules.md).
+	@warning_ignore("integer_division")
+	return damage / 2
 
 func converts_follower_damage_to_conversion(_game_manager: GameManager = null) -> bool:
 	return _passives_are_active()
@@ -74,20 +59,20 @@ func _passives_are_active() -> bool:
 		and not is_face_down \
 		and not is_stealth
 
+func has_immortality_against(source: Card) -> bool:
+	if not _passives_are_active():
+		return false
+	return source == null or source.card_type != Card.CardType.CREATURE \
+		or source.is_god or source.get_effective_level() != 1
+
+func is_immune_to_creature_ability(source: Card) -> bool:
+	return _passives_are_active() and source != null \
+		and source.card_type == Card.CardType.CREATURE and not source.is_god \
+		and source.get_ability_immunity_tag() == "creature_abilities" \
+		and source.get_effective_level() >= 2
+
 func _refresh_divine_resilience() -> void:
 	_clear_divine_resilience()
-	if not _passives_are_active():
-		return
-	var controller := get_controller()
-	if controller == null:
-		return
-	add_status_effect(
-		DIVINE_RESILIENCE_STATUS,
-		"Divine Resilience",
-		self,
-		controller,
-		{"ward_kind": "creature_abilities"}
-	)
 
 func _clear_divine_resilience() -> void:
 	remove_status_effects_from_source_card(self, DIVINE_RESILIENCE_STATUS)

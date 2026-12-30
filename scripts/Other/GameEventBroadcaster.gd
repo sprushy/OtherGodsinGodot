@@ -46,6 +46,7 @@ func _connect_signals() -> void:
 	game_manager.game_ended.connect(_on_game_ended)
 	game_manager.board_effect_requested.connect(_on_board_effect_requested)
 	game_manager.card_effect_requested.connect(_on_card_effect_requested)
+	game_manager.poison_effect_requested.connect(_on_poison_effect_requested)
 	game_manager.field_effect_requested.connect(_on_field_effect_requested)
 	game_manager.combat_follower_damage_dealt.connect(_on_combat_follower_damage_dealt)
 	for player in game_manager.players:
@@ -90,6 +91,70 @@ func _on_card_effect_requested(effect_name: String, target_zone: Zone, source_zo
 		data["source_zone"] = CardAction._zone_to_dict(source_zone, game_manager)
 		data["source_uid"] = source_uid
 	network_manager.broadcast_event_to_all("card_effect", data)
+
+## Only information that the receiving player can already see on the card.
+## The snapshot lets the renderer show a newly summoned creature even when
+## lethal poison removes it before the next authoritative state update.
+static func poison_visual_snapshot(target: Card, known: bool) -> Dictionary:
+	if target == null:
+		return {}
+	var data := {
+		"uid": target.uid, "known": known, "face_down": target.is_face_down,
+		"stealth": target.is_stealth, "defending": target.creature_mode == Card.CreatureMode.DEFENSIVE,
+	}
+	if known:
+		data.merge({
+			"name": target.get_display_name_for_control(), "art": preload("res://scripts/ui/SelectedCardArtwork.gd").display_path(target),
+			"level": target.get_effective_level(), "speed": target.get_effective_speed(),
+			"strength": target.get_effective_strength(), "resilience": target.get_effective_resilience(),
+			"base_strength": target.get_base_strength(), "base_resilience": target.get_base_resilience(),
+			"creature": target.card_type == Card.CardType.CREATURE,
+		})
+	return data
+
+
+func _on_poison_effect_requested(target: Card, source: Card) -> void:
+	if network_manager == null or game_manager == null or target == null or target.current_zone == null:
+		return
+	var zone := target.current_zone
+	var zone_data := CardAction._zone_to_dict(zone, game_manager)
+	if zone_data.is_empty():
+		return
+	var data := {"target_zone": zone_data}
+	# A public source can be used as the trajectory origin. Never disclose a
+	# private hand/deck identity or the location of an unrevealed hidden source.
+	if source != null and source.current_zone != null:
+		var origin := source.current_zone
+		var public_source := source.is_revealed_to_all() or (not source.is_face_down and not source.is_stealth and not source.is_prepared)
+		if origin.zone_type == Zone.ZoneType.HAND:
+			public_source = source.is_revealed_in_hand() or source.is_revealed_to_all()
+		elif origin.zone_type == Zone.ZoneType.DECK:
+			public_source = origin.is_deck_card_publicly_known(source)
+		if public_source:
+			data["source_zone"] = CardAction._zone_to_dict(origin, game_manager)
+			if origin.zone_type == Zone.ZoneType.HAND:
+				data["source_uid"] = source.uid
+	if zone.zone_type != Zone.ZoneType.HAND:
+		var target_public := target.is_revealed_to_all() or (not target.is_face_down and not target.is_stealth and not target.is_prepared)
+		data["target_snapshot"] = poison_visual_snapshot(target, target_public)
+		data["target_uid"] = target.uid
+		network_manager.broadcast_event_to_all("poison_effect", data)
+		return
+	# The identity and position of a hidden hand card go only to its owner
+	# and observers authorized to see that hand.
+	var owner_index := game_manager.players.find(zone.zone_owner)
+	if owner_index < 0:
+		return
+	data["target_uid"] = target.uid
+	data["target_snapshot"] = poison_visual_snapshot(target, true)
+	var peer_id := int(network_manager.player_peer_ids.get(owner_index, 0))
+	if peer_id == 1:
+		network_manager.game_event_received.emit("poison_effect", data)
+	elif peer_id > 0:
+		network_manager.broadcast_event_to_peer(peer_id, "poison_effect", data)
+	for spectator_id in network_manager.spectator_peer_ids:
+		if owner_index in network_manager.get_spectator_visible_player_indices(int(spectator_id)):
+			network_manager.broadcast_event_to_peer(int(spectator_id), "poison_effect", data)
 
 func _on_field_effect_requested(effect_name: String, source_card: Card) -> void:
 	if network_manager == null or source_card == null:
@@ -369,6 +434,8 @@ func shutdown() -> void:
 			game_manager.board_effect_requested.disconnect(_on_board_effect_requested)
 		if game_manager.card_effect_requested.is_connected(_on_card_effect_requested):
 			game_manager.card_effect_requested.disconnect(_on_card_effect_requested)
+		if game_manager.poison_effect_requested.is_connected(_on_poison_effect_requested):
+			game_manager.poison_effect_requested.disconnect(_on_poison_effect_requested)
 		if game_manager.field_effect_requested.is_connected(_on_field_effect_requested):
 			game_manager.field_effect_requested.disconnect(_on_field_effect_requested)
 		if game_manager.combat_follower_damage_dealt.is_connected(_on_combat_follower_damage_dealt):
@@ -392,7 +459,11 @@ func _on_ui_interaction_requested(player_index: int, type: String, data: Diction
 				network_manager.game_event_received.emit("full_state", event_data)
 			elif peer_id > 1:
 				network_manager.broadcast_event_to_peer(peer_id, "full_state", event_data)
-		_send_full_state_to_spectators("")
+		# A seat with no peer is a bot, which answers within a step. Its prompt
+		# only moves the cosmetic clock for spectators, and the state that
+		# follows the answer carries that clock, so skip the snapshot between.
+		if network_manager.player_peer_ids.get(player_index, -1) > 0:
+			_send_full_state_to_spectators("")
 	_broadcast_ui_interaction(player_index, type, data)
 
 func _broadcast_ui_interaction(player_index: int, type: String, data: Dictionary) -> void:
@@ -442,14 +513,42 @@ func _broadcast_full_state_for_move(move: Dictionary) -> void:
 func _broadcast_full_state_for_action(action: CardAction) -> void:
 	if network_manager == null:
 		return
+	var resolved_attack := _resolved_attack_data(action)
 	_broadcast_action_state(
 		func(viewer: Player) -> String: return _label_for_resolved_action(action, viewer),
 		_consume_pending_ui_sound_cues(),
 		false,
-		func(viewer: Player) -> Dictionary: return match_manager.get_resolved_action_presentation(action, viewer) if match_manager != null else {}
+		func(viewer: Player) -> Dictionary: return match_manager.get_resolved_action_presentation(action, viewer) if match_manager != null else {},
+		resolved_attack
 	)
 
-func _broadcast_action_state(label_for_viewer: Callable, ui_sound_cues: Array[String], priority_response: bool = false, presentation_for_viewer: Callable = Callable()) -> void:
+## Uid-only attack summary for remote clients' Forest replay. Card names and
+## hidden faces stay masked by the existing serialized state and action message.
+func _resolved_attack_data(action: CardAction) -> Dictionary:
+	if action == null or action.type != CardAction.Type.ATTACK \
+			or bool(action.event_data.get("suppress_public_resolution_log", false)) \
+			or not (action.attacker is Card) or game_manager == null:
+		return {}
+	var data: Dictionary = {
+		"attacker_uid": action.attacker.uid,
+	}
+	if action.united_front_partner is Card:
+		data["partner_uid"] = (action.united_front_partner as Card).uid
+	if action.interceptor is Card:
+		data["interceptor_uid"] = (action.interceptor as Card).uid
+	if action.target is Card:
+		data["target_uid"] = (action.target as Card).uid
+	elif action.target is Player:
+		data["target_player_index"] = game_manager.players.find(action.target as Player)
+	return data
+
+func _broadcast_action_state(
+	label_for_viewer: Callable,
+	ui_sound_cues: Array[String],
+	priority_response: bool = false,
+	presentation_for_viewer: Callable = Callable(),
+	resolved_attack: Dictionary = {}
+) -> void:
 	_action_log_event_id += 1
 	# Format at the time of the event, including for viewers who are absent.
 	# A later reveal cannot change what an earlier event disclosed.
@@ -468,13 +567,15 @@ func _broadcast_action_state(label_for_viewer: Callable, ui_sound_cues: Array[St
 				event_data["opponent_action_presentation"] = presentation
 		if priority_response:
 			event_data["priority_response"] = true
+		if not resolved_attack.is_empty():
+			event_data["resolved_attack"] = resolved_attack
 		if peer_id == 1:
 			network_manager.game_event_received.emit("full_state", event_data)
 		else:
 			network_manager.broadcast_event_to_peer(peer_id, "full_state", event_data)
 	var spectator_message: String = label_for_viewer.call(_viewer_for_player_index(GameState.SPECTATOR_VIEWER_INDEX))
 	_record_action_log_entry(GameState.SPECTATOR_VIEWER_INDEX, spectator_message)
-	_send_full_state_to_spectators(spectator_message, ui_sound_cues, true, presentation_for_viewer)
+	_send_full_state_to_spectators(spectator_message, ui_sound_cues, true, presentation_for_viewer, resolved_attack)
 
 func _record_action_log_entry(viewer_index: int, message: String) -> void:
 	var entry := message.strip_edges()
@@ -491,7 +592,13 @@ func _record_action_log_entry(viewer_index: int, message: String) -> void:
 ## once per visibility class and reuse it for each spectator peer in that
 ## class, so spectator count no longer multiplies the host's serialization
 ## work per broadcast.
-func _send_full_state_to_spectators(action_message: String, ui_sound_cues: Array[String] = [], log_action: bool = false, presentation_for_viewer: Callable = Callable()) -> void:
+func _send_full_state_to_spectators(
+	action_message: String,
+	ui_sound_cues: Array[String] = [],
+	log_action: bool = false,
+	presentation_for_viewer: Callable = Callable(),
+	resolved_attack: Dictionary = {}
+) -> void:
 	if network_manager == null or network_manager.spectator_peer_ids.is_empty():
 		return
 	var event_data_by_visibility: Dictionary = {}
@@ -511,6 +618,8 @@ func _send_full_state_to_spectators(action_message: String, ui_sound_cues: Array
 				var presentation: Dictionary = presentation_for_viewer.call(_viewer_for_player_index(GameState.SPECTATOR_VIEWER_INDEX))
 				if not presentation.is_empty():
 					data["opponent_action_presentation"] = presentation
+			if not resolved_attack.is_empty():
+				data["resolved_attack"] = resolved_attack
 			event_data_by_visibility[visibility_key] = data
 		var event_data: Dictionary = event_data_by_visibility[visibility_key]
 		network_manager.broadcast_event_to_peer(int(peer_id), "full_state", event_data)
@@ -661,7 +770,7 @@ func _consume_pending_ui_sound_cues(extra_cues: Array[String] = []) -> Array[Str
 			cues.append(normalized_cue)
 	return cues
 
-func _ui_sound_cues_for_move(move: Dictionary) -> Array[String]:
+func _ui_sound_cues_for_move(_move: Dictionary) -> Array[String]:
 	return []
 
 func _serialize_pending_attack_preview() -> Dictionary:
@@ -762,8 +871,6 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 				null,
 				viewer
 			)
-		"shroud_reposition":
-			return "Shroud reposition"
 		"activate_card_ability":
 			return _label_for_stack_move(
 				game_manager.get_card_by_uid(move.get("source_uid", "")),
@@ -819,8 +926,7 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 				return "%s channels %s." % [_card_label_for_viewer(sage, viewer), _card_label_for_viewer(chosen, viewer)]
 			return ("%s resolves Channel Ally." % _card_label_for_viewer(sage, viewer)) if sage != null else "Channel Ally resolves."
 		"reclaimed_by_nature_choice":
-			return "Reclaimed by Nature added two cards to hand." if not move.get("chosen_uids", []).is_empty() \
-				else "Reclaimed by Nature added no cards to hand."
+			return "Reclaimed by Nature acquired %d card(s)." % move.get("chosen_uids", []).size()
 		"tiamat_active_summon_choice":
 			var tiamat := game_manager.get_card_by_uid(move.get("source_uid", ""))
 			var chosen := game_manager.get_card_by_uid(move.get("target_uid", ""))
@@ -947,6 +1053,16 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 			if gala_tura != null and not chosen_names.is_empty():
 				return "%s returns %s to the deck." % [_card_label_for_viewer(gala_tura, viewer), ", ".join(chosen_names)]
 			return ("%s resolves Water of Life." % _card_label_for_viewer(gala_tura, viewer)) if gala_tura != null else "Water of Life resolves."
+		"nidhoggr_ravening_choice":
+			var nidhoggr := game_manager.get_card_by_uid(move.get("source_uid", ""))
+			var chosen_names: Array[String] = []
+			for chosen_uid in move.get("chosen_uids", []):
+				var chosen := game_manager.get_card_by_uid(str(chosen_uid))
+				if chosen != null:
+					chosen_names.append(_card_label_for_viewer(chosen, viewer))
+			if nidhoggr != null and not chosen_names.is_empty():
+				return "%s's Ravening voids %s." % [_card_label_for_viewer(nidhoggr, viewer), ", ".join(chosen_names)]
+			return ("%s resolves Ravening." % _card_label_for_viewer(nidhoggr, viewer)) if nidhoggr != null else "Ravening resolves."
 		"gawain_healing_hands_choice":
 			var gawain := game_manager.get_card_by_uid(move.get("source_uid", ""))
 			var target := game_manager.get_card_by_uid(move.get("target_uid", ""))
@@ -974,6 +1090,8 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 			if spell != null and chosen != null:
 				return "%s chooses %s." % [_card_label_for_viewer(spell, viewer), _card_label_for_viewer(chosen, viewer)]
 			return ("%s resolves." % _card_label_for_viewer(spell, viewer)) if spell != null else "Apollyon's Demiurge resolves."
+		"dellingr_radiate_reveal_choice":
+			return "Radiate allows %d Reveal ability(s) to resolve." % move.get("target_uids", []).size()
 		"celestial_mischief_choice":
 			var spell := game_manager.get_card_by_uid(move.get("source_uid", ""))
 			var raw_choice = move.get("choice", {})
@@ -1056,7 +1174,7 @@ func _label_for_move(move: Dictionary, viewer: Player = null) -> String:
 			return ("%s changed stance." % _card_label_for_viewer(card, viewer)) if card else "Stance changed."
 		"tiamat_upkeep_choice":
 			var tiamat_card := game_manager.get_card_by_uid(str(move.get("card_uid", "")))
-			return ("Matriarch Rule returned %s to hand." % _card_label_for_viewer(tiamat_card, viewer)) if tiamat_card else "Matriarch Rule returned a slotted creature to hand."
+			return ("Mother of Demons returned %s to hand." % _card_label_for_viewer(tiamat_card, viewer)) if tiamat_card else "Mother of Demons returned a slotted creature to hand."
 		"return_to_hand_choice":
 			var return_card := game_manager.get_card_by_uid(str(move.get("card_uid", "")))
 			return ("Resolved %s's escape choice." % _card_label_for_viewer(return_card, viewer)) if return_card else "Resolved a return-to-hand choice."

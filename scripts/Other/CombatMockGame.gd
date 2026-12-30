@@ -1,6 +1,5 @@
-﻿extends Control
+extends Control
 
-const EnHeduAnnaScript = preload("res://scripts/cards/Creatures/EnHeduAnna.gd")
 const HariiShamanScript = preload("res://scripts/cards/Creatures/HariiShaman.gd")
 const ErlqueensNightingaleScript = preload("res://scripts/cards/Creatures/ErlqueensNightingale.gd")
 const MopsusScript = preload("res://scripts/cards/Creatures/Mopsus.gd")
@@ -68,6 +67,7 @@ const CardDrawAnimationScript = preload("res://scripts/ui/CardDrawAnimation.gd")
 const CardShelveAnimationScript = preload("res://scripts/ui/CardShelveAnimation.gd")
 const CardGraveAnimationScript = preload("res://scripts/ui/CardGraveAnimation.gd")
 const CardVoidEffectScript = preload("res://scripts/ui/CardVoidEffect.gd")
+const PoisonSplashEffectScript = preload("res://scripts/ui/PoisonSplashEffect.gd")
 const NeutralLockFlashOverlayScript = preload("res://scripts/ui/NeutralLockFlashOverlay.gd")
 const SPELL_DEMOLITION_OVERLAY_TEXTURE = preload("res://images/ui/spell_demolition_overlay.png")
 const MeteorStormEffectScript = preload("res://scripts/ui/MeteorStormEffect.gd")
@@ -78,6 +78,7 @@ const PaintedTargetingScript = preload("res://scripts/ui/PaintedTargeting.gd")
 const IllustratedTargetingScript = preload("res://scripts/ui/IllustratedTargeting.gd")
 const OccultSingularityEffectScript = preload("res://scripts/ui/OccultSingularityEffect.gd")
 const RagnarokSerpentEffectScript = preload("res://scripts/ui/RagnarokSerpentEffect.gd")
+const DelugeWaveEffectScript = preload("res://scripts/ui/DelugeWaveEffect.gd")
 const BoardScorchMarksScript = preload("res://scripts/ui/BoardScorchMarks.gd")
 const VOID_GATEWAY_DELAY_SECONDS := 0.2
 const DrawDeckButtonScript = preload("res://scripts/ui/DrawDeckButton.gd")
@@ -94,6 +95,14 @@ const FOLLOWER_CASUALTY_FEMALE_ALIVE_TEXTURE := preload("res://images/ui/followe
 const FOLLOWER_CASUALTY_FEMALE_WALK_SIDE_TEXTURE := preload("res://images/ui/followers/god_follower_female_walk_sheet.png")
 const FOLLOWER_CASUALTY_FEMALE_WALK_TOWARD_TEXTURE := preload("res://images/ui/followers/god_follower_female_walk_toward.png")
 const FOLLOWER_CASUALTY_FEMALE_WALK_AWAY_TEXTURE := preload("res://images/ui/followers/god_follower_female_walk_away.png")
+const FOREST_MATCH_BACKDROP_PATH := "res://scripts/ui/ForestMatchBackdrop.gd"
+## Smoke-only opt-in. A headless run builds no Forest world, so with this set
+## the match still creates the Forest surface and HUD it would have live.
+const FOREST_HEADLESS_SMOKE_ENV := "OTHERGODS_SMOKE_FOREST_BOARD"
+## The legacy 2D board is quarantined (quarantine/legacy-board). Nothing of it
+## is mounted, built or refreshed unless this is set, which exists only for
+## debugging a restore.
+const LEGACY_BOARD_ENV := "OTHERGODS_LEGACY_BOARD"
 const BOARD_FLOOR_TEXTURE_PATH := "res://images/board/moss_stone_floor_albedo.png"
 const SNOW_BOARD_FLOOR_TEXTURE_PATH := "res://images/board/snow_stone_floor_albedo.png"
 const BOARD_STYLE_KEY := "board_style"
@@ -390,10 +399,110 @@ var _pending_mopsus_flip_uid: String = ""
 var _pending_mopsus_waiting_reveal_uid: String = ""
 var _hand_hover_preview: Control = null
 var _hand_hover_vc: VisualCard = null
-var _hand_hover_preview_card: VisualCard = null
+var _hand_hover_preview_card: Control = null
 var _hand_hover_preview_keywords: Control = null
 var _action_log_shell: Control = null
 var _board_art_background: TextureRect = null
+var _poison_effect_times: Dictionary = {}
+var _forest_backdrop: Control = null
+var _legacy_board_layout: Control
+var _legacy_board_park: Node
+var _legacy_board_mounts: Array[Control] = []
+var _legacy_board_detached := false
+var _legacy_mounts_ready := false
+# Match interaction state. Forest consumes this data; legacy widgets are only
+# mirrors for the alternate board and headless compatibility presentation.
+var _match_upkeep_open: bool = false:
+	set(value):
+		_match_upkeep_open = value
+		if is_instance_valid(choice_container):
+			choice_container.visible = value
+var _match_placement_open: bool = false:
+	set(value):
+		_match_placement_open = value
+		if is_instance_valid(placement_container):
+			placement_container.visible = value
+var _match_end_turn_visible: bool = false:
+	set(value):
+		_match_end_turn_visible = value
+		if is_instance_valid(end_turn_button):
+			end_turn_button.visible = value
+var _match_end_turn_disabled: bool = true:
+	set(value):
+		_match_end_turn_disabled = value
+		if is_instance_valid(end_turn_button):
+			end_turn_button.disabled = value
+var _match_action_message: String = "":
+	set(value):
+		_match_action_message = value
+		if is_instance_valid(action_label):
+			action_label.text = value
+var _match_mana_label: String = "+4 mana":
+	set(value):
+		_match_mana_label = value
+		if is_instance_valid(mana_button):
+			mana_button.text = value
+var _match_draw_disabled: bool = true:
+	set(value):
+		_match_draw_disabled = value
+		if is_instance_valid(draw_button):
+			draw_button.disabled = value
+var _match_mana_disabled: bool = true:
+	set(value):
+		_match_mana_disabled = value
+		if is_instance_valid(mana_button):
+			mana_button.disabled = value
+var _match_stealth_visible: bool = true:
+	set(value):
+		_match_stealth_visible = value
+		if is_instance_valid(stealth_mode_btn):
+			stealth_mode_btn.visible = value
+var _match_stealth_disabled: bool = false:
+	set(value):
+		_match_stealth_disabled = value
+		if is_instance_valid(stealth_mode_btn):
+			stealth_mode_btn.disabled = value
+var _match_sun_hunt_visible: bool = false:
+	set(value):
+		_match_sun_hunt_visible = value
+		if is_instance_valid(_sun_hunt_button):
+			_sun_hunt_button.visible = value
+var _match_sun_hunt_disabled: bool = true:
+	set(value):
+		_match_sun_hunt_disabled = value
+		if is_instance_valid(_sun_hunt_button):
+			_sun_hunt_button.disabled = value
+var _match_matriarch_visible: bool = false:
+	set(value):
+		_match_matriarch_visible = value
+		if is_instance_valid(_matriarch_rule_button):
+			_matriarch_rule_button.visible = value
+var _match_matriarch_disabled: bool = true:
+	set(value):
+		_match_matriarch_disabled = value
+		if is_instance_valid(_matriarch_rule_button):
+			_matriarch_rule_button.disabled = value
+var _match_draw_available := false
+var _match_mana_available := false
+var _match_priority_open := false
+var _match_priority_title := ""
+var _match_priority_action := ""
+# Intercept decision offered to the defending player; empty while none is
+# pending. Forest renders it as a match choice and the legacy board mirrors it
+# as a button on the enemy board.
+var _match_no_intercept_label := ""
+var _match_no_intercept_equipment := false
+# Conceding a whole Bo3 match. Forest offers the action from its own control
+# and the legacy board mirrors it as a corner button.
+var _match_forfeit_match_available := false:
+	set(value):
+		_match_forfeit_match_available = value
+		_mirror_forfeit_match_button()
+var _match_forfeit_match_submitting := false:
+	set(value):
+		_match_forfeit_match_submitting = value
+		_mirror_forfeit_match_button()
+
 var _board_floor_texture: Texture2D = null
 var _snow_board_floor_texture: Texture2D = null
 var _board_splash_texture: Texture2D = null
@@ -630,7 +739,6 @@ var _queued_skoll_turn_start_summon: Skoll = null
 var _queued_skoll_turn_start_zone: Zone = null
 var _queued_skoll_turn_start_mode: String = ""
 var _pending_creature_play_resolver: Callable = Callable()
-var _pending_en_hedu_anna: Card = null
 var _pending_harii_shaman: HariiShamanScript = null
 var _pending_harii_shaman_target: Card = null
 var _pending_kur_jara: KurJara = null
@@ -649,6 +757,7 @@ var _pending_erlqueens_nightingale: ErlqueensNightingaleScript = null
 var _hati_prompt_panel: Control = null
 var _skoll_prompt_panel: Control = null
 var _gala_tura_prompt_panel: Control = null
+var _nidhoggr_ravening_prompt_panel: Control = null
 var _kur_jara_prompt_panel: Control = null
 var _compelled_attack_prompt_panel: Control = null
 var _habrok_breakout_prompt_panel: Control = null
@@ -657,6 +766,8 @@ var _sharur_escape_prompt_panel: Control = null
 var _tezcatlipoca_shift_prompt_panel: Control = null
 var _wheel_of_fire_prompt_panel: Control = null
 var _nusku_active_core_flame_panel: Control = null
+var _radiate_reveal_prompt_panel: Control = null
+var _radiate_reveal_prompt_data: Dictionary = {}
 var _celestial_mischief_prompt_panel: Control = null
 var _pending_celestial_mischief: CelestialMischief = null
 var _pending_celestial_mischief_options: Array[Dictionary] = []
@@ -679,12 +790,6 @@ var _pending_divine_caprice_power: DivineCaprice = null
 var _pending_divine_caprice_selected_zone: Zone = null
 var _pending_divine_caprice_plan: Array[Dictionary] = []
 var _pending_divine_caprice_virtual_slots: Dictionary = {}
-var _pending_shroud_reposition: bool = false
-var _pending_shroud_reposition_power: DivineCaprice = null
-var _pending_shroud_reposition_selected_zone: Zone = null
-var _pending_shroud_reposition_plan: Array[Dictionary] = []
-var _pending_shroud_reposition_virtual_slots: Dictionary = {}
-var _shroud_reposition_panel: Control = null
 var _stack_resolution_paused: bool = false
 var _pending_post_execute_source_player: Player = null
 var _priority_recovery_check_scheduled: bool = false
@@ -1018,7 +1123,7 @@ const DECISION_PROMPT_Z_INDEX := TRANSIENT_UI_Z_INDEX + 105
 const MATCH_REPLAY_MAX_ENTRIES := 250
 const ACTION_LOG_PREVIEW_COUNT := 4
 const BOARD_ZONE_COLUMN_GAP := 2.0
-const BOARD_MAIN_COLUMN_COUNT := 7.0
+const BOARD_MAIN_COLUMN_COUNT := float(Player.BOARD_LANE_COUNT + 2)
 const BOARD_ROW_COUNT := 4.0
 const CENTER_PANEL_SECTION_GAP := 2
 const BOARD_SEPARATOR_HEIGHT := 4
@@ -1234,7 +1339,7 @@ const LEFT_LOG_VERTICAL_BIAS := -84.0
 const CENTER_ACTION_FONT_SIZE := 12
 
 func _is_turn_choice_pending() -> bool:
-	return choice_container.visible
+	return _match_upkeep_open
 
 func _reject_pre_turn_action() -> void:
 	_set_action_label_text("Finish resolving upkeep before taking other actions.")
@@ -1245,6 +1350,7 @@ func _has_active_modal_prompt() -> bool:
 		or (_retreat_prompt_panel != null and is_instance_valid(_retreat_prompt_panel)) \
 		or (_resurrection_panel != null and is_instance_valid(_resurrection_panel)) \
 		or is_instance_valid(_habrok_breakout_prompt_panel) \
+		or (_radiate_reveal_prompt_panel != null and is_instance_valid(_radiate_reveal_prompt_panel)) \
 		or (_celestial_mischief_prompt_panel != null and is_instance_valid(_celestial_mischief_prompt_panel)) \
 		or (_champions_call_prompt_panel != null and is_instance_valid(_champions_call_prompt_panel)) \
 		or (_sharur_escape_prompt_panel != null and is_instance_valid(_sharur_escape_prompt_panel)) \
@@ -1418,6 +1524,9 @@ func _set_use_splash_board_background(pressed: bool) -> void:
 	_use_splash_board_background = pressed
 	_save_combat_bool_setting(USE_SPLASH_BOARD_BACKGROUND_KEY, pressed)
 	_apply_board_art_background_texture()
+	_hide_hand_hover_preview()
+	_invalidate_cached_board_layouts()
+	update_ui()
 
 func _set_show_followers(pressed: bool) -> void:
 	_save_combat_bool_setting(SHOW_FOLLOWERS_KEY, pressed)
@@ -1456,17 +1565,30 @@ func _refresh_hermes_priority_toggle_ui() -> void:
 	if _hermes_priority_toggle_button == null or not is_instance_valid(_hermes_priority_toggle_button):
 		return
 	var god_card: Card = null
-	if _player_god_zone_ui != null \
-			and is_instance_valid(_player_god_zone_ui) \
-			and _player_god_zone_ui.zone != null \
-			and not _player_god_zone_ui.zone.cards.is_empty():
-		god_card = _player_god_zone_ui.zone.cards[0] as Card
+	var god_zone: Zone = null
+	if _player_god_zone_ui != null and is_instance_valid(_player_god_zone_ui):
+		god_zone = _player_god_zone_ui.zone
+	elif _legacy_board_detached and _get_display_player() != null:
+		god_zone = _get_display_player().god_zone
+	if god_zone != null and not god_zone.cards.is_empty():
+		god_card = god_zone.cards[0] as Card
 	_hermes_priority_toggle_button.visible = _hermes_add_priority_toggle_to_card \
 		and god_card != null \
 		and god_card.card_name == "Hermes"
 	_hermes_priority_toggle_button.set_pressed_no_signal(_hermes_offer_priority)
 	if _hermes_priority_toggle_button.visible:
 		call_deferred("_layout_hermes_priority_toggle")
+
+## Screen rect of a player's god slot on whichever board presents it. The
+## legacy board answers with its god zone control and Forest with the god
+## portrait on that player's profile panel.
+func _get_god_zone_rect(player: Player) -> Rect2:
+	if player == null:
+		return Rect2()
+	if _legacy_board_detached:
+		return _get_forest_zone_rect(player.god_zone)
+	var zone_ui := _get_zone_ui_for_zone(player.god_zone)
+	return zone_ui.get_global_rect() if is_instance_valid(zone_ui) and zone_ui.is_visible_in_tree() else Rect2()
 
 func _ensure_hermes_priority_toggle_button() -> void:
 	if _hermes_priority_toggle_button != null and is_instance_valid(_hermes_priority_toggle_button):
@@ -1490,10 +1612,10 @@ func _layout_hermes_priority_toggle() -> void:
 		return
 	if not _hermes_priority_toggle_button.visible:
 		return
-	if _player_god_zone_ui == null or not is_instance_valid(_player_god_zone_ui) or not _player_god_zone_ui.is_inside_tree():
+	var god_rect := _get_god_zone_rect(_get_display_player())
+	if not god_rect.has_area():
 		_hermes_priority_toggle_button.visible = false
 		return
-	var god_rect := _player_god_zone_ui.get_global_rect()
 	_hermes_priority_toggle_button.global_position = god_rect.end - Vector2(46.0, 38.0)
 	_hermes_priority_toggle_button.move_to_front()
 
@@ -2666,13 +2788,20 @@ func _show_wheel_of_fire_turn_start_prompt(card: WheelOfFire) -> void:
 	vbox.add_child(buttons)
 
 	var pay_btn := Button.new()
-	pay_btn.text = "Pay %d Mana" % WheelOfFire.ADVANCE_COST
-	pay_btn.pressed.connect(_resolve_wheel_of_fire_turn_start_prompt.bind(true))
+	var reserve_target := card.is_target_in_reserves()
+	pay_btn.text = "Destroy (%d Mana)" % WheelOfFire.DESTROY_COST if reserve_target else "Pay %d Mana" % WheelOfFire.ADVANCE_COST
+	pay_btn.disabled = reserve_target and (card.card_owner == null or card.card_owner.mana < WheelOfFire.DESTROY_COST)
+	pay_btn.pressed.connect(_resolve_wheel_of_fire_turn_start_prompt.bind(true, false))
 	buttons.add_child(pay_btn)
+	if reserve_target and card.card_owner != null and card.card_owner.mana >= WheelOfFire.DESTROY_COST + WheelOfFire.VOID_EXTRA_COST:
+		var void_btn := Button.new()
+		void_btn.text = "Void (%d Mana)" % (WheelOfFire.DESTROY_COST + WheelOfFire.VOID_EXTRA_COST)
+		void_btn.pressed.connect(_resolve_wheel_of_fire_turn_start_prompt.bind(true, true))
+		buttons.add_child(void_btn)
 
 	var skip_btn := Button.new()
 	skip_btn.text = "Skip"
-	skip_btn.pressed.connect(_resolve_wheel_of_fire_turn_start_prompt.bind(false))
+	skip_btn.pressed.connect(_resolve_wheel_of_fire_turn_start_prompt.bind(false, false))
 	buttons.add_child(skip_btn)
 
 	add_child(panel)
@@ -2715,13 +2844,14 @@ func _make_wheel_of_fire_target_preview(target: Card) -> Control:
 	var use_prepared_magical_cover := hide_target \
 		and target.is_prepared \
 		and target.is_magical_card()
-	var texture: Texture2D = (
-		PreparedMagicalCardCoverTexture
-		if use_prepared_magical_cover
-		else CardBackTexture if hide_target else null
-	)
-	if texture == null and target != null and target.art_path != "":
-		texture = UITextureCacheScript.get_texture(target.art_path)
+	var texture: Texture2D = null
+	if use_prepared_magical_cover:
+		texture = PreparedMagicalCardCoverTexture
+	elif hide_target:
+		texture = CardBackTexture
+	var target_art_path := target.get_display_art_path() if target != null else ""
+	if texture == null and target_art_path != "":
+		texture = UITextureCacheScript.get_texture(target_art_path)
 	if texture != null:
 		var art := TextureRect.new()
 		art.name = "WheelOfFireTargetArt"
@@ -2743,7 +2873,7 @@ func _hide_wheel_of_fire_turn_start_prompt(clear_active: bool = true) -> void:
 	if clear_active:
 		_active_wheel_of_fire_prompt = null
 
-func _resolve_wheel_of_fire_turn_start_prompt(pay_cost: bool) -> void:
+func _resolve_wheel_of_fire_turn_start_prompt(pay_cost: bool, void_target: bool = false) -> void:
 	var card := _active_wheel_of_fire_prompt
 	if card == null:
 		return
@@ -2751,6 +2881,7 @@ func _resolve_wheel_of_fire_turn_start_prompt(pay_cost: bool) -> void:
 		"type": "wheel_of_fire_turn_start_choice",
 		"source_uid": card.uid,
 		"pay_cost": pay_cost,
+		"void_target": void_target,
 	}):
 		if _active_wheel_of_fire_prompt == card:
 			_hide_wheel_of_fire_turn_start_prompt()
@@ -2791,6 +2922,20 @@ func _ensure_board_art_background() -> void:
 	_board_art_background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_board_art_background)
 	move_child(_board_art_background, 0)
+	# Match scenes are warmed by ResourceLoader on background threads. Load
+	# the Forest presentation here on the scene thread instead of preloading
+	# its full script/scene dependency tree during those requests.
+	var forest_script := ResourceLoader.load(FOREST_MATCH_BACKDROP_PATH, "GDScript") as GDScript
+	if forest_script != null and forest_script.can_instantiate():
+		_forest_backdrop = forest_script.new() as Control
+	if is_instance_valid(_forest_backdrop):
+		_forest_backdrop.name = "ForestMatchBackdrop"
+		_forest_backdrop.z_index = TRANSIENT_UI_Z_INDEX - 1
+		_forest_backdrop.set("host", self)
+		add_child(_forest_backdrop)
+		call_deferred("_raise_forest_surface")
+	else:
+		push_warning("Forest presentation failed to initialize; the match has no board (the legacy board is quarantined).")
 	_apply_board_art_background_texture()
 	_layout_board_art_background()
 
@@ -2798,6 +2943,164 @@ func _layout_board_art_background() -> void:
 	if _board_art_background == null or not is_instance_valid(_board_art_background):
 		return
 	_board_art_background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	call_deferred("_layout_forest_backdrop")
+
+func _wants_forest_presentation() -> bool:
+	if _board_style != BOARD_STYLE_NORMAL or _use_splash_board_background:
+		return false
+	if DisplayServer.get_name() == "headless":
+		return OS.get_environment(FOREST_HEADLESS_SMOKE_ENV) == "1"
+	return true
+
+func _uses_forest_presentation() -> bool:
+	return _wants_forest_presentation() and is_instance_valid(_forest_backdrop) and _forest_backdrop.visible and bool(_forest_backdrop.call("has_live_view"))
+
+func _raise_forest_surface() -> void:
+	if is_instance_valid(_forest_backdrop):
+		move_child(_forest_backdrop, get_child_count() - 1)
+
+func _forest_owns_presentation() -> bool:
+	# Stable for the whole match: Forest owns the board from the moment its
+	# presentation loads. A hidden match tears its 3D world down without
+	# handing the board back, so no legacy interface is rebuilt underneath.
+	if not _wants_forest_presentation() or not is_instance_valid(_forest_backdrop):
+		return false
+	if bool(_forest_backdrop.call("load_failed")):
+		return false
+	var tree := get_tree()
+	return tree != null and get_viewport() == tree.root
+
+## The legacy board mounts only when explicitly asked for. Forest presents a
+## desktop match; a headless run, Story or another board style has no board
+## rather than building quarantined code. A Forest load failure is reported
+## and leaves no board, instead of falling back to the legacy interface.
+func _legacy_board_wanted() -> bool:
+	return OS.get_environment(LEGACY_BOARD_ENV) == "1"
+
+func _layout_forest_backdrop() -> void:
+	if not is_instance_valid(_forest_backdrop):
+		return
+	_forest_backdrop.call("set_active", _wants_forest_presentation())
+	if _legacy_mounts_ready:
+		_set_legacy_board_mounted(_legacy_board_wanted())
+	if is_instance_valid(_board_art_background):
+		_board_art_background.visible = not _legacy_board_detached
+	if _uses_forest_presentation():
+		_forest_backdrop.call("sync_match")
+
+func _dispose_legacy_live_cards() -> void:
+	# These are projections of authoritative zones, not the zones themselves.
+	# Destroy the second set of rendered cards and slots, never the Card/Zone.
+	if _small_screen_play_view != null and _small_screen_play_view.active:
+		# The tap-focus view zooms the legacy layout; it has no board to zoom.
+		_small_screen_play_view.exit_focus(true)
+	_hide_hand_hover_preview()
+	_hide_power_hover_popup()
+	_clear_match_move_indicators()
+	_clear_board_drag_followers_highlight()
+	_clear_card_draw_animation()
+	_clear_card_shelve_animations()
+	_clear_card_grave_animations()
+	_clear_all_card_priority_toggle_buttons()
+	_detach_container_children(board_container)
+	_detach_container_children(enemy_board_container)
+	_board_zone_uis.clear()
+	_enemy_zone_uis.clear()
+	_player_god_zone_ui = null
+	_enemy_god_zone_ui = null
+	_match_player_grave = null
+	_match_opponent_grave = null
+	_match_player_abyss = null
+	_match_opponent_abyss = null
+	_no_intercept_btn = null
+	_banishment_chains_zone_ui = null
+	_spell_demolition_zone_ui = null
+	_gleipnir_chains_zones.clear()
+	_bdrag_visual = null
+	_bdrag_source_zone_ui = null
+	_invalidate_cached_board_layouts()
+	for old in [_fan_container, _enemy_hand_overlay, _follower_casualty_overlay, _opponent_follower_casualty_overlay]:
+		if is_instance_valid(old):
+			if old.get_parent() != null:
+				old.get_parent().remove_child(old)
+			old.queue_free()
+	_fan_container = null
+	_enemy_hand_overlay = null
+	_follower_casualty_overlay = null
+	_opponent_follower_casualty_overlay = null
+	_hand_visual_cards.clear()
+	_enemy_hand_visual_cards.clear()
+	_hand_render_signature = ""
+	_enemy_hand_render_signature = ""
+	_previous_hand_card_poses.clear()
+	_hand_fan_layout_rect = Rect2()
+
+func _set_legacy_board_mounted(mounted: bool) -> void:
+	if _legacy_board_detached == not mounted:
+		return
+	_legacy_board_detached = not mounted
+	if not mounted:
+		_dispose_legacy_live_cards()
+		if is_instance_valid(_get_priority_seal()):
+			var seal := _get_priority_seal()
+			remove_child(seal)
+			seal.queue_free()
+		# The remaining chrome stays cold and off-tree so the Snow Stone and
+		# splash board styles, Story, and headless runs can mount it again. In a
+		# Forest match it owns no canvas items, hit regions, signal routes or
+		# per-frame updates; board and hand visuals are destroyed outright.
+		if not is_instance_valid(_legacy_board_park):
+			_legacy_board_park = Node.new()
+			_legacy_board_park.name = "LegacyBoardQuarantine"
+		var turn_choice_nodes := [choice_container, choice_intro_label, draw_button, mana_button]
+		for control in [_board_art_background, _legacy_board_layout, _opponent_draw_deck, _turn_clocktower,
+			_action_log_button, forfeit_button, forfeit_match_button, _local_deck_badge, _opponent_deck_badge,
+			_local_deck_badge_name, _opponent_deck_badge_name, _priority_controls_panel] + turn_choice_nodes:
+			if not is_instance_valid(control) or control.get_parent() != self:
+				continue
+			_legacy_board_mounts.append(control)
+			remove_child(control)
+			_legacy_board_park.add_child(control)
+		if _upkeep_hint_tween != null:
+			_upkeep_hint_tween.kill()
+			_upkeep_hint_tween = null
+	else:
+		for control in _legacy_board_mounts:
+			if is_instance_valid(control) and control.get_parent() == _legacy_board_park:
+				_legacy_board_park.remove_child(control)
+				add_child(control)
+		_legacy_board_mounts.clear()
+		if is_instance_valid(_board_art_background) and _board_art_background.get_parent() == self:
+			move_child(_board_art_background, 0)
+		if _match_priority_open and is_visible_in_tree():
+			_show_priority_seal(_match_priority_title, _match_priority_action, _visible_priority_prompt_has_responses)
+		if is_visible_in_tree() and game_manager != null:
+			_request_ui_refresh()
+
+func forest_drop_board_card(card: Card, zone: Zone, direct: bool) -> void:
+	if card == null or card.current_zone == null:
+		return
+	var move_zone: Zone = null
+	var attack_target = null
+	if direct:
+		attack_target = _get_display_opponent()
+	elif zone != null:
+		if zone.zone_owner == card.get_controller() and zone.cards.is_empty():
+			move_zone = zone
+		elif zone.zone_owner != card.get_controller():
+			if not zone.cards.is_empty():
+				var target: Card = zone.cards[0]
+				if _is_direct_attack_target_card(target):
+					attack_target = target
+			elif zone.zone_type == Zone.ZoneType.FRONTLINE:
+				attack_target = zone.zone_owner
+	if move_zone == null and attack_target == null:
+		return
+	var source := card.current_zone
+	var intent := _build_board_drag_attack_intent(card, attack_target) if move_zone == null else {}
+	var replay := _retry_board_drag_drop.bind(card.uid, _get_zone_replay_data(source), _get_zone_replay_data(move_zone), intent)
+	if not _reject_non_priority_action_if_blocked(replay, "move " + card.card_name if move_zone != null else "attack with " + card.card_name):
+		_execute_board_drag_drop(card, source, move_zone, attack_target)
 
 func _get_board_floor_texture() -> Texture2D:
 	if _board_floor_texture != null:
@@ -2841,27 +3144,34 @@ func _set_board_style(style: String) -> void:
 	_board_style = style
 	_save_string_setting(COMBAT_SETTINGS_SECTION, BOARD_STYLE_KEY, style)
 	_apply_board_art_background_texture()
+	_hide_hand_hover_preview()
+	_invalidate_cached_board_layouts()
 	_update_ui_immediately()
 
 func _apply_board_art_background_texture() -> void:
 	if _board_art_background == null or not is_instance_valid(_board_art_background):
 		return
 	_board_art_background.texture = _get_board_art_background_texture()
+	if is_instance_valid(_forest_backdrop):
+		_forest_backdrop.call("set_active", _wants_forest_presentation())
+		_board_art_background.visible = _legacy_board_wanted() and not _forest_owns_presentation()
+		call_deferred("_layout_forest_backdrop")
 	if _use_splash_board_background:
 		_board_art_background.modulate = Color.WHITE
 	else:
 		_board_art_background.modulate = Color.WHITE
 
 func _ready() -> void:
+	_legacy_board_layout = get_node_or_null("MainHBox") as Control
 	add_to_group("combat_mock_game")
 	add_to_group("music_mute_observers")
 	add_to_group(UIHoverSfxScript.SUPPRESS_CLICK_GROUP)
 	_load_user_settings()
 	BoardZoneUI.set_always_show_ability_badges(_always_show_ability_badges)
 	_ensure_board_art_background()
-	choice_container.visible = false
-	end_turn_button.visible = false
-	placement_container.visible = false
+	_match_upkeep_open = false
+	_match_end_turn_visible = false
+	_match_placement_open = false
 	board_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	enemy_board_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	board_container.size_flags_stretch_ratio = PLAYER_BOARD_STRETCH_RATIO
@@ -2973,9 +3283,21 @@ func _ready() -> void:
 	call_deferred("_apply_board_horizontal_offset")
 
 	_restore_default_selection_cursor()
-	_small_screen_play_view = SmallScreenPlayViewScript.new()
-	add_child(_small_screen_play_view)
-	_small_screen_play_view.setup(self)
+	# The tap-focus view zooms the legacy layout, so it only exists with it.
+	if _legacy_board_wanted():
+		_small_screen_play_view = SmallScreenPlayViewScript.new()
+		add_child(_small_screen_play_view)
+		_small_screen_play_view.setup(self)
+	_legacy_mounts_ready = true
+	# Detach before the first refresh or frame, so the legacy board is never
+	# built just to be torn down when Forest presents the match.
+	_set_legacy_board_mounted(_legacy_board_wanted())
+	call_deferred("_layout_forest_backdrop")
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE and is_instance_valid(_legacy_board_park):
+		_legacy_board_park.free()
+		_legacy_board_park = null
 
 func _exit_tree() -> void:
 	_clear_resolution_effects()
@@ -4167,8 +4489,11 @@ func _apply_divine_lightning_cursor() -> bool:
 func _apply_snowball_cursor() -> bool:
 	var target_height := UIArtScalerScript.get_board_cursor_target_height(SNOWBALL_CURSOR_TARGET_HEIGHT, PREFERRED_BOARD_ZONE_EXTENT)
 	if _snowball_cursor_texture == null or _snowball_cursor_target_height != target_height:
+		var sheet := SnowballThrowEffectScript.ROTATION_SHEET.get_image()
+		if sheet == null or sheet.is_empty():
+			return false
 		var cell := SnowballThrowEffectScript.ROTATION_CELL
-		var frame := SnowballThrowEffectScript.ROTATION_SHEET.get_image().get_region(Rect2i(0, 0, cell, cell))
+		var frame := sheet.get_region(Rect2i(0, 0, cell, cell))
 		_snowball_cursor_texture = UIArtScalerScript.build_cursor_texture(ImageTexture.create_from_image(frame), target_height)
 		_snowball_cursor_target_height = target_height
 	if _snowball_cursor_texture == null:
@@ -4898,6 +5223,8 @@ func _reparent_control(node: Control, new_parent: Control) -> void:
 	new_parent.add_child(node)
 
 func _update_center_action_panel_layout() -> void:
+	if _legacy_board_detached:
+		return
 	if board_separator != null and _board_separator_line != null and is_instance_valid(_board_separator_line):
 		_board_separator_line.position = Vector2.ZERO
 		_board_separator_line.size = Vector2(_get_separator_line_width(), BOARD_SEPARATOR_HEIGHT)
@@ -5302,8 +5629,13 @@ func _auto_act_after_move_timeout(expected_context: Dictionary) -> void:
 			_auto_choose_well_of_fire_after_timeout()
 		"habrok_breakout":
 			_resolve_habrok_breakout_prompt(false)
+		"fifa_buyback":
+			if _pending_resurrection_card is FifaTheMagicalArrow:
+				_submit_resurrection_choice(_pending_resurrection_card, false)
 		"hati_moon_hunt":
 			_resolve_hati_prompt_decline()
+		"dellingr_radiate_reveal":
+			_submit_radiate_reveal_choices([])
 		"celestial_mischief":
 			if _pending_celestial_mischief != null and not _pending_celestial_mischief_options.is_empty():
 				_resolve_celestial_mischief_choice(_pending_celestial_mischief.uid, _pending_celestial_mischief_options[0])
@@ -5624,7 +5956,7 @@ func _set_left_control_width(control: Control, width: float) -> void:
 func _get_action_log_preview_height(viewport_height: float) -> float:
 	var height_ratio := ACTION_LOG_PREVIEW_HEIGHT_RATIO
 	var max_height := ACTION_LOG_MAX_HEIGHT
-	if choice_container != null and choice_container.visible:
+	if choice_container != null and _match_upkeep_open:
 		var compact_range := ACTION_LOG_COMPACT_FULL_VIEWPORT_HEIGHT - ACTION_LOG_COMPACT_VIEWPORT_HEIGHT
 		var compact_blend := clampf(
 			(ACTION_LOG_COMPACT_FULL_VIEWPORT_HEIGHT - viewport_height) / compact_range,
@@ -5652,6 +5984,8 @@ func _get_action_log_shell_height(log_box: Control, log_height: float) -> float:
 	return shell_height
 
 func _sync_turn_choice_vertical_order() -> void:
+	if _legacy_board_detached:
+		return
 	if left_panel == null or action_label == null or choice_container == null:
 		return
 	if choice_container.get_parent() != left_panel:
@@ -5661,7 +5995,7 @@ func _sync_turn_choice_vertical_order() -> void:
 	var action_index := left_panel.get_children().find(action_label)
 	if action_index < 0:
 		return
-	if choice_container.visible:
+	if _match_upkeep_open:
 		left_panel.move_child(_turn_choice_gap, action_index + 1)
 		left_panel.move_child(choice_container, action_index + 2)
 		left_panel.move_child(_action_log_shell, action_index + 3)
@@ -5671,19 +6005,15 @@ func _sync_turn_choice_vertical_order() -> void:
 		left_panel.move_child(choice_container, action_index + 3)
 
 func _set_action_label_text(message, force_log: bool = false, record_log: bool = true) -> void:
-	if action_label == null:
-		return
-	action_label.text = str(message)
+	_match_action_message = str(message)
 	_action_label_log_suppressed = not record_log
 	if record_log:
 		_capture_action_log_message(force_log)
 
 func _capture_action_log_message(force: bool = false) -> void:
-	if action_label == null:
-		return
 	if _action_label_log_suppressed or _uses_authoritative_action_log:
 		return
-	var message = action_label.text.strip_edges()
+	var message = _match_action_message.strip_edges()
 	if message == "":
 		return
 	if _is_internal_priority_log_message(message):
@@ -5989,7 +6319,7 @@ func _ensure_match_replay_history_seed() -> void:
 		return
 	if game_manager == null or game_manager.turn_number <= 0:
 		return
-	var fallback_message: String = action_label.text.strip_edges() if action_label != null else ""
+	var fallback_message: String = _match_action_message.strip_edges()
 	if fallback_message == "":
 		var current_player := game_manager.current_player
 		fallback_message = "%s's turn." % (current_player.player_name if current_player != null else "Current player")
@@ -7235,6 +7565,7 @@ func _connect_game_and_player_ui_signals() -> void:
 		game_manager.combat_follower_damage_dealt.connect(_on_combat_follower_damage_dealt)
 	game_manager.board_effect_requested.connect(_on_board_effect_requested)
 	game_manager.card_effect_requested.connect(_on_card_effect_requested)
+	game_manager.poison_effect_requested.connect(_on_poison_effect_requested)
 	game_manager.field_effect_requested.connect(_on_field_effect_requested)
 	if not game_manager.ascension_offered.is_connected(_on_ascension_offered):
 		game_manager.ascension_offered.connect(_on_ascension_offered)
@@ -7343,6 +7674,7 @@ func _prepare_for_match_launch(status_message: String = "Connecting to match..."
 	_pending_equip_actor = null
 	_pending_equip_target = null
 	_pending_equip_action = ""
+	_set_match_no_intercept_choice("", false)
 	_set_action_label_text(status_message, false, false)
 	_refresh_turn_label()
 	_refresh_side_stats()
@@ -7411,11 +7743,11 @@ func show_turn_choice() -> void:
 	if _game_finished:
 		return
 	_clear_locked_power_cursor_hover()
-	choice_container.visible = true
-	end_turn_button.visible = false
+	_match_upkeep_open = true
+	_match_end_turn_visible = false
 	_refresh_turn_choice_options()
 	_update_match_side_panel_layout()
-	placement_container.visible = false
+	_match_placement_open = false
 
 	for vc in _hand_visual_cards:
 		vc.set_disabled(true)
@@ -7424,11 +7756,11 @@ func hide_turn_choice() -> void:
 	if _game_finished:
 		return
 	_clear_locked_power_cursor_hover()
-	choice_container.visible = false
-	draw_button.disabled = true
-	mana_button.disabled = true
-	draw_button.set_draw_available(false)
-	mana_button.set_available(false)
+	_match_upkeep_open = false
+	_match_draw_disabled = true
+	_match_mana_disabled = true
+	_set_match_draw_available(false)
+	_set_match_mana_available(false)
 	_hide_sun_hunt_button()
 	_hide_matriarch_rule_button()
 	_update_match_side_panel_layout()
@@ -7478,15 +7810,15 @@ func _setup_turn_choice_buttons() -> void:
 		_sun_hunt_button = Button.new()
 		_sun_hunt_button.name = "SunHuntButton"
 		_sun_hunt_button.text = "Sun Hunt"
-		_sun_hunt_button.visible = false
+		_match_sun_hunt_visible = false
 		_sun_hunt_button.pressed.connect(_on_sun_hunt_button_pressed)
 		_sun_hunt_button.mouse_entered.connect(_clear_locked_power_cursor_hover)
 		choice_container.add_child(_sun_hunt_button)
 	if _matriarch_rule_button == null:
 		_matriarch_rule_button = Button.new()
 		_matriarch_rule_button.name = "MatriarchRuleButton"
-		_matriarch_rule_button.text = "Matriarch Rule"
-		_matriarch_rule_button.visible = false
+		_matriarch_rule_button.text = "Acquire from Brood"
+		_match_matriarch_visible = false
 		_matriarch_rule_button.pressed.connect(_on_matriarch_rule_button_pressed)
 		_matriarch_rule_button.mouse_entered.connect(_clear_locked_power_cursor_hover)
 		choice_container.add_child(_matriarch_rule_button)
@@ -7494,14 +7826,14 @@ func _setup_turn_choice_buttons() -> void:
 func _hide_sun_hunt_button() -> void:
 	if _sun_hunt_button == null:
 		return
-	_sun_hunt_button.visible = false
-	_sun_hunt_button.disabled = true
+	_match_sun_hunt_visible = false
+	_match_sun_hunt_disabled = true
 
 func _hide_matriarch_rule_button() -> void:
 	if _matriarch_rule_button == null:
 		return
-	_matriarch_rule_button.visible = false
-	_matriarch_rule_button.disabled = true
+	_match_matriarch_visible = false
+	_match_matriarch_disabled = true
 
 func _get_available_skoll_upkeep_cards() -> Array[Skoll]:
 	var available: Array[Skoll] = []
@@ -7527,27 +7859,27 @@ func _refresh_turn_choice_options() -> void:
 	if game_manager != null and game_manager.current_player != null and game_manager.current_player.deck_zone != null:
 		draw_button.set_deck_count(game_manager.current_player.deck_zone.get_card_count())
 	# Automatic mana has already been granted before opening this choice.
-	mana_button.text = "+%d mana" % mana_gain
-	draw_button.disabled = false
-	mana_button.disabled = false
-	draw_button.set_draw_available(true)
-	mana_button.set_available(true)
+	_match_mana_label = "+%d mana" % mana_gain
+	_match_draw_disabled = false
+	_match_mana_disabled = false
+	_set_match_draw_available(true)
+	_set_match_mana_available(true)
 	var available_skolls := _get_available_skoll_upkeep_cards()
 	var available_tiamat_cards := _get_available_tiamat_upkeep_cards()
 	if _sun_hunt_button != null:
 		_sun_hunt_button.text = "Sun Hunt"
-		_sun_hunt_button.visible = not available_skolls.is_empty()
-		_sun_hunt_button.disabled = available_skolls.is_empty()
+		_match_sun_hunt_visible = not available_skolls.is_empty()
+		_match_sun_hunt_disabled = available_skolls.is_empty()
 	if _matriarch_rule_button != null:
-		_matriarch_rule_button.text = "Matriarch Rule"
-		_matriarch_rule_button.visible = not available_tiamat_cards.is_empty()
-		_matriarch_rule_button.disabled = available_tiamat_cards.is_empty()
+		_matriarch_rule_button.text = "Acquire from Brood"
+		_match_matriarch_visible = not available_tiamat_cards.is_empty()
+		_match_matriarch_disabled = available_tiamat_cards.is_empty()
 	_sync_turn_start_props()
 
 func _can_choose_turn_start_option() -> bool:
 	if _game_finished or _is_observer_mode or game_manager == null or game_manager.current_player == null:
 		return false
-	return choice_container.visible and _has_authoritative_local_player_view() \
+	return _match_upkeep_open and _has_authoritative_local_player_view() \
 		and game_manager.players.find(game_manager.current_player) == _get_authoritative_turn_local_player_index() \
 		and game_manager.is_player_in_upkeep_window(game_manager.current_player) \
 		and game_manager.action_stack.is_empty() \
@@ -7596,6 +7928,13 @@ func _add_deck_rank_badge_name(node_name: String) -> Label:
 	return label
 
 func _sync_turn_start_props() -> void:
+	if _legacy_board_detached:
+		_sync_upkeep_choice_learning()
+		_match_draw_disabled = false
+		_match_mana_disabled = false
+		_match_draw_available = _can_choose_turn_start_option()
+		_match_mana_available = _match_draw_available
+		return
 	var board_style := _get_turn_start_prop_board_style()
 	if mana_button != null:
 		mana_button.set_board_style(board_style)
@@ -7612,15 +7951,15 @@ func _sync_turn_start_props() -> void:
 	_sync_upkeep_choice_hint(props_ready and _can_choose_turn_start_option())
 	# Explicit prompts enable the choices; polling only closes them to preserve locks.
 	if not _can_choose_turn_start_option():
-		draw_button.disabled = false
-		mana_button.disabled = false
-		draw_button.set_draw_available(false)
-		mana_button.set_available(false)
+		_match_draw_disabled = false
+		_match_mana_disabled = false
+		_set_match_draw_available(false)
+		_set_match_mana_available(false)
 	else:
-		draw_button.disabled = false
-		mana_button.disabled = false
-		draw_button.set_draw_available(true)
-		mana_button.set_available(true)
+		_match_draw_disabled = false
+		_match_mana_disabled = false
+		_set_match_draw_available(true)
+		_set_match_mana_available(true)
 	if not props_ready:
 		_local_deck_badge.hide()
 		_opponent_deck_badge.hide()
@@ -7684,6 +8023,8 @@ func _should_show_upkeep_choice_glow() -> bool:
 	return _upkeep_hint_mode == "always" or _should_show_upkeep_choice_hint()
 
 func _sync_upkeep_choice_hint(available: bool) -> void:
+	if _legacy_board_detached:
+		return
 	choice_intro_label.visible = available and _should_show_upkeep_choice_hint()
 	var show_glow := available and _should_show_upkeep_choice_glow()
 	if not show_glow:
@@ -7724,6 +8065,8 @@ func _get_turn_start_prop_horizontal_blend() -> float:
 	return 0.04
 
 func _layout_turn_start_props() -> void:
+	if _legacy_board_detached:
+		return
 	if _opponent_draw_deck == null or not _turn_start_props_are_ready() or board_separator == null:
 		return
 	var to_local := get_global_transform().affine_inverse()
@@ -7788,17 +8131,85 @@ func _position_turn_start_prop(prop: Control, center: Vector2, prop_size: Vector
 	prop.scale = Vector2.ONE * prop_scale
 	prop.position = center - prop_size * prop_scale * 0.5
 
+func _set_match_draw_available(available: bool) -> void:
+	_match_draw_available = available
+	if is_instance_valid(draw_button):
+		draw_button.set_draw_available(available)
+
+func _set_match_mana_available(available: bool) -> void:
+	_match_mana_available = available
+	if is_instance_valid(mana_button):
+		mana_button.set_available(available)
+
+## Only data crosses the boundary into the Forest renderer. Actions use the
+## same match commands as keyboard, bot, and networked input.
+func get_forest_match_controls() -> Dictionary:
+	var choices: Array[Dictionary] = []
+	# Only offer the intercept decision while the attack or equipment action
+	# it answers is still waiting, so a stale offer never survives a reset.
+	var intercept_open := _match_no_intercept_equipment and _pending_equip_action != "" \
+		or not _match_no_intercept_equipment and pending_attack_target != null
+	if not _match_no_intercept_label.is_empty() and intercept_open:
+		choices.append({"id": "no_intercept", "text": _match_no_intercept_label, "disabled": false})
+	if _match_placement_open:
+		choices.append({"id": "aggressive", "text": "Aggressive Stance", "disabled": false})
+		choices.append({"id": "defensive", "text": "Defensive Stance", "disabled": false})
+		if _match_stealth_visible:
+			choices.append({"id": "stealth", "text": "Stealth Mode", "disabled": _match_stealth_disabled})
+	if _match_upkeep_open:
+		if _match_sun_hunt_visible:
+			choices.append({"id": "sun_hunt", "text": "Sun Hunt", "disabled": _match_sun_hunt_disabled})
+		if _match_matriarch_visible:
+			choices.append({"id": "matriarch", "text": "Acquire from Brood", "disabled": _match_matriarch_disabled})
+	return {"message": _match_action_message, "end_turn": _match_end_turn_visible and not _match_end_turn_disabled,
+		"priority": _is_priority_prompt_visible(),
+		"priority_title": _match_priority_title, "priority_action": _match_priority_action,
+		"priority_phase": _get_priority_phase_name() if _match_priority_open else "",
+		"priority_has_responses": _visible_priority_prompt_has_responses,
+		"priority_local": _local_player_holds_priority(),
+		"priority_play": _priority_auto_mode == PRIORITY_AUTO_MODE_PLAY,
+		"priority_fast_forward": _priority_auto_mode == PRIORITY_AUTO_MODE_FAST_FORWARD,
+		"priority_auto_mode_active": _priority_auto_mode_visual_active,
+		"priority_auto_mode_permanent": _priority_auto_mode_permanent,
+		"full_control": _is_full_control_active(), "full_control_permanent": _constant_full_control,
+		"draw_available": _can_choose_turn_start_option() and _match_draw_available and not _match_draw_disabled,
+		"mana_available": _can_choose_turn_start_option() and _match_mana_available and not _match_mana_disabled,
+		"mana_label": _match_mana_label, "choices": choices, "upkeep": _match_upkeep_open,
+		"forfeit_match": _match_forfeit_match_available and not _match_forfeit_match_submitting,
+		"forfeit_match_label": "Confirm Forfeit Match" if _forfeit_match_confirm_pending else "Forfeit Match"}
+
+func press_forest_choice(id: String) -> void:
+	for choice in get_forest_match_controls().choices:
+		if choice.id != id or choice.disabled:
+			continue
+		match id:
+			"no_intercept": _on_no_intercept_choice_pressed()
+			"aggressive": _on_aggressive_stance_pressed()
+			"defensive": _on_defensive_stance_pressed()
+			"stealth": _on_stealth_mode_pressed()
+			"sun_hunt": _on_sun_hunt_button_pressed()
+			"matriarch": _on_matriarch_rule_button_pressed()
+		return
+
+## Whether pressing "pass" would answer the open priority window. It mirrors the
+## seat check in _on_priority_pass_pressed: a local table may pass for either
+## seat, while a networked match can only pass for its own player.
+func _local_player_holds_priority() -> bool:
+	if game_manager == null or game_manager.priority_player == null:
+		return true
+	return _get_local_priority_player_index() == game_manager.players.find(game_manager.priority_player)
+
 func _set_turn_choice_controls_disabled(disabled: bool) -> void:
 	if draw_button != null:
-		draw_button.disabled = false
-		draw_button.set_draw_available(not disabled)
+		_match_draw_disabled = false
+		_set_match_draw_available(not disabled)
 	if mana_button != null:
-		mana_button.disabled = false
-		mana_button.set_available(not disabled)
-	if _sun_hunt_button != null and _sun_hunt_button.visible:
-		_sun_hunt_button.disabled = disabled
-	if _matriarch_rule_button != null and _matriarch_rule_button.visible:
-		_matriarch_rule_button.disabled = disabled
+		_match_mana_disabled = false
+		_set_match_mana_available(not disabled)
+	if _sun_hunt_button != null and _match_sun_hunt_visible:
+		_match_sun_hunt_disabled = disabled
+	if _matriarch_rule_button != null and _match_matriarch_visible:
+		_match_matriarch_disabled = disabled
 
 func _is_local_authoritative_upkeep_pending() -> bool:
 	if game_manager == null or game_manager.has_resolved_turn_upkeep():
@@ -7813,10 +8224,10 @@ func _lock_turn_choice_for_sun_hunt() -> void:
 	choice_intro_label.text = "Choose one"
 	_set_turn_choice_controls_disabled(true)
 	if _sun_hunt_button != null:
-		_sun_hunt_button.visible = true
-		_sun_hunt_button.disabled = true
+		_match_sun_hunt_visible = true
+		_match_sun_hunt_disabled = true
 	if _matriarch_rule_button != null:
-		_matriarch_rule_button.disabled = true
+		_match_matriarch_disabled = true
 
 func _restore_turn_choice_after_skoll_prompt() -> void:
 	_clear_skoll_upkeep_summon()
@@ -7907,6 +8318,7 @@ func _apply_card_option_preview_visual_refresh() -> void:
 		return
 	draw_board()
 	draw_enemy_board()
+	call_deferred("_layout_forest_backdrop")
 	_refresh_move_indicators()
 
 func _set_hover_card_options_card(card: Card) -> void:
@@ -7957,7 +8369,7 @@ func _can_attack_preview_attacker_declare(attacker: Card) -> bool:
 func _can_attack_preview_target(attacker: Card, attack_target) -> bool:
 	if game_manager == null or attacker == null or attack_target == null:
 		return false
-	if not _can_attack_preview_attacker_declare(attacker):
+	if not _can_attack_preview_attacker_declare(attacker) or not attacker.can_attack_from_current_position(attack_target):
 		return false
 	if attack_target is Card:
 		var target_card := attack_target as Card
@@ -8271,9 +8683,11 @@ func _get_board_zone_extent_target() -> float:
 	var horizontal_extent: float = floor(available_width / BOARD_MAIN_COLUMN_COUNT)
 	var vertical_extent: float = floor(available_height / BOARD_ROW_COUNT) - BOARD_SIZE_TRIM
 	var top_band_extent_cost := OPPONENT_FOLLOWER_BAND_HEIGHT / BOARD_ROW_COUNT
-	return maxf(base_extent, minf(horizontal_extent, vertical_extent) - top_band_extent_cost)
+	return maxf(112.0, minf(horizontal_extent, vertical_extent) - top_band_extent_cost)
 
 func _update_board_zone_extent() -> void:
+	if _legacy_board_detached:
+		return
 	var previous_extent := BoardZoneUI.get_zone_extent()
 	BoardZoneUI.set_zone_extent(_get_board_zone_extent_target())
 	var extent_changed := not is_equal_approx(previous_extent, BoardZoneUI.get_zone_extent())
@@ -8295,6 +8709,10 @@ func _update_board_zone_extent() -> void:
 	call_deferred("_update_center_action_panel_layout")
 
 func _on_board_layout_resized() -> void:
+	if _legacy_board_detached:
+		call_deferred("_layout_forest_backdrop")
+		return
+	call_deferred("_layout_forest_backdrop")
 	call_deferred("_layout_match_grave_turn_label")
 	if _fan_container != null and is_instance_valid(_fan_container):
 		call_deferred("_layout_fan")
@@ -8600,15 +9018,21 @@ func _on_match_targeting_ended() -> void:
 	update_ui()
 
 func _apply_board_horizontal_offset() -> void:
+	if _legacy_board_detached:
+		_layout_forest_backdrop()
+		return
 	if enemy_board_container != null:
 		enemy_board_container.position.x = BOARD_HORIZONTAL_OFFSET
 	if board_separator != null:
 		board_separator.position.x = BOARD_HORIZONTAL_OFFSET
 	if board_container != null:
 		board_container.position.x = BOARD_HORIZONTAL_OFFSET
+	_layout_forest_backdrop()
 	_layout_priority_seal()
 
 func _update_match_side_panel_layout() -> void:
+	if _legacy_board_detached:
+		return
 	if left_panel == null or right_panel == null:
 		return
 	var viewport_size := size
@@ -8860,6 +9284,12 @@ func _get_visual_stack_action_type_name(action: CardAction) -> String:
 func _get_visual_stack_anchor_for_value(value) -> Vector2:
 	if value == null:
 		return Vector2.INF
+	if _uses_forest_presentation():
+		var zone: Zone = value.current_zone if value is Card else (value.god_zone if value is Player else (value as Zone if value is Zone else null))
+		if zone != null:
+			var rect := _get_forest_zone_rect(zone)
+			if rect.has_area():
+				return rect.get_center()
 	if value is Card:
 		var card := value as Card
 		if card.current_zone != null:
@@ -8959,6 +9389,20 @@ func _get_available_stack_display_zones(player: Player) -> Array[Zone]:
 func _find_nearest_stack_display_zone(player: Player, reference_zone: Zone) -> Zone:
 	if player == null or reference_zone == null:
 		return null
+	if _uses_forest_presentation():
+		var reference_rect := _get_forest_zone_rect(reference_zone)
+		var closest: Zone = null
+		var closest_distance := INF
+		if reference_rect.has_area():
+			for candidate in _get_available_stack_display_zones(player):
+				var candidate_rect := _get_forest_zone_rect(candidate)
+				if not candidate_rect.has_area():
+					continue
+				var distance := candidate_rect.get_center().distance_squared_to(reference_rect.get_center())
+				if distance < closest_distance:
+					closest_distance = distance
+					closest = candidate
+		return closest if closest != null else _find_available_stack_display_zone(player)
 	var reference_ui := _get_zone_ui_for_zone(reference_zone)
 	if reference_ui == null or not is_instance_valid(reference_ui):
 		return _find_available_stack_display_zone(player)
@@ -9474,6 +9918,8 @@ func _get_enemy_hand_overlay_card_count(enemy_player: Player) -> int:
 
 func _get_enemy_hand_overlay_rect() -> Rect2:
 	var dock_height := ENEMY_HAND_CARD_HEIGHT + 8.0 if _observer_reveals_bot_hidden_cards else ENEMY_HAND_DOCK_HEIGHT
+	if _legacy_board_detached:
+		return _get_forest_hand_dock_rect(dock_height, true)
 	if center_panel == null:
 		return Rect2(Vector2.ZERO, Vector2(180.0, dock_height))
 	var center_rect: Rect2 = center_panel.get_global_rect()
@@ -9504,6 +9950,8 @@ func _get_enemy_hand_render_signature(enemy_player: Player, display_cards: Array
 func draw_enemy_hand_overlay() -> void:
 	_refresh_mopsus_hand_selection_state()
 	_resume_pending_mopsus_reveal_if_ready()
+	if _legacy_board_detached:
+		return
 
 	var enemy_player := _get_display_opponent()
 	var display_cards := _get_enemy_hand_overlay_display_cards(enemy_player)
@@ -9550,6 +9998,24 @@ func draw_enemy_hand_overlay() -> void:
 		if previous_overlay.get_parent() == self:
 			remove_child(previous_overlay)
 		previous_overlay.free()
+
+func get_forest_enemy_hand_entries() -> Array[Dictionary]:
+	var entries: Array[Dictionary] = []
+	var enemy := _get_display_opponent()
+	if enemy == null:
+		return entries
+	for card in _get_enemy_hand_overlay_display_cards(enemy):
+		var revealed := _observer_reveals_bot_hidden_cards or _is_enemy_hand_card_revealed(card)
+		var selectable := _is_mopsus_hand_selection_target(card)
+		if revealed or selectable:
+			entries.append({"uid": card.uid, "card": card if revealed else null, "selectable": selectable})
+	return entries
+
+func select_forest_enemy_hand_card(uid: String) -> void:
+	if game_manager != null:
+		var card := game_manager.get_card_by_uid(uid)
+		if _is_mopsus_hand_selection_target(card):
+			_select_mopsus_enemy_hand_card(card)
 
 func _get_enemy_hand_overlay_display_cards(enemy_player: Player) -> Array[Card]:
 	var display_cards: Array[Card] = []
@@ -9691,6 +10157,8 @@ func _layout_enemy_hand_overlay() -> void:
 			create_tween().tween_property(hand_card, "scale:x", 1.0, 0.13)
 
 func _update_enemy_hand_back_hover(delta: float) -> void:
+	if _legacy_board_detached:
+		return
 	if not is_instance_valid(_enemy_hand_overlay) or not _enemy_hand_overlay.is_visible_in_tree():
 		return
 	var mouse_pos := get_global_mouse_position()
@@ -9819,6 +10287,8 @@ func _continue_mopsus_hand_selection_after_reveal() -> void:
 		])
 
 func _get_hand_overlay_rect() -> Rect2:
+	if _legacy_board_detached:
+		return _get_forest_hand_dock_rect(HAND_DOCK_HEIGHT + HAND_OVERLAY_TOP_BLEED, false)
 	if center_panel == null:
 		return Rect2(Vector2.ZERO, Vector2(180.0, HAND_DOCK_HEIGHT + HAND_OVERLAY_TOP_BLEED))
 	var center_rect: Rect2 = center_panel.get_global_rect()
@@ -9828,6 +10298,17 @@ func _get_hand_overlay_rect() -> Rect2:
 	var overlay_height := HAND_DOCK_HEIGHT + HAND_OVERLAY_TOP_BLEED
 	var overlay_y: float = local_top_left.y + center_rect.size.y - HAND_DOCK_HEIGHT - HAND_OVERLAY_BOTTOM_PADDING - HAND_OVERLAY_TOP_BLEED
 	return Rect2(Vector2(overlay_x, overlay_y), Vector2(overlay_width, overlay_height))
+
+## Hand origins while Forest presents the board. Forest fans the local hand
+## along the bottom of the match and shows the opposing hand as a strip along
+## the top, so neither comes from the parked legacy center panel.
+func _get_forest_hand_dock_rect(height: float, opposing: bool) -> Rect2:
+	var match_size := size
+	if match_size.x <= 0.0 or match_size.y <= 0.0:
+		match_size = get_viewport_rect().size
+	var dock_width := maxf(180.0, match_size.x - HAND_OVERLAY_SIDE_PADDING * 2.0)
+	var dock_y := ENEMY_HAND_OVERLAY_TOP_PADDING if opposing else match_size.y - height
+	return Rect2(Vector2((match_size.x - dock_width) * 0.5, dock_y), Vector2(dock_width, height))
 
 func _get_follower_casualty_player_key(player: Player) -> String:
 	if player == null:
@@ -10460,6 +10941,10 @@ func _is_mouse_over_follower_sprites(sprites: Array) -> bool:
 	return false
 
 func _update_follower_count_hover() -> void:
+	if _legacy_board_detached:
+		if is_instance_valid(_follower_count_hover):
+			_follower_count_hover.hide()
+		return
 	if _follower_count_hover != null and is_instance_valid(_follower_count_hover):
 		_follower_count_hover.visible = false
 	if not _show_followers or game_manager == null or _game_finished or _has_active_modal_prompt() or _bdrag_active:
@@ -11244,7 +11729,7 @@ func _can_board_drag_attack_followers(target_player: Player) -> bool:
 			or match_manager == null \
 			or _bdrag_card == null:
 		return false
-	if target_player != game_manager.other_player:
+	if target_player != game_manager.other_player or not _bdrag_card.can_attack_from_current_position(target_player):
 		return false
 	if _bdrag_card.get_controller() != game_manager.current_player:
 		return false
@@ -11272,7 +11757,7 @@ func _can_board_drag_attack_target(attack_target) -> bool:
 		return false
 	if not match_manager.can_attack(_bdrag_card) and not _can_auto_switch_drag_attacker(_bdrag_card):
 		return false
-	return game_manager.can_cards_engage_each_other(_bdrag_card, target_card)
+	return _bdrag_card.can_attack_from_current_position(target_card) and game_manager.can_cards_engage_each_other(_bdrag_card, target_card)
 
 func _get_board_drag_attack_target_at(global_pos: Vector2, require_legal_attack: bool = true):
 	if not _bdrag_active or _bdrag_card == null:
@@ -11348,7 +11833,7 @@ func _can_selected_attacker_target_followers() -> bool:
 		return false
 	if selected_attacker.get_controller() != game_manager.current_player:
 		return false
-	if not match_manager.can_attack(selected_attacker):
+	if not match_manager.can_attack(selected_attacker) or not selected_attacker.can_attack_from_current_position(game_manager.other_player):
 		return false
 	var allied_attackers: Array = []
 	var united_front_partner := _get_declared_attack_partner(selected_attacker)
@@ -11556,6 +12041,11 @@ func _layout_opponent_follower_casualty_sprites(records: Array) -> void:
 		_layout_follower_speech_bubble(bubble, record, state, age_seconds, sprite.position, OPPONENT_FOLLOWER_HEIGHT_SCALE)
 
 func _sync_follower_casualty_overlay() -> void:
+	if _legacy_board_detached:
+		for overlay in [_follower_casualty_overlay, _opponent_follower_casualty_overlay]:
+			if is_instance_valid(overlay):
+				overlay.hide()
+		return
 	if not _show_followers:
 		if _follower_casualty_overlay != null and is_instance_valid(_follower_casualty_overlay):
 			_follower_casualty_overlay.visible = false
@@ -11733,8 +12223,11 @@ func _get_graveyard_hand_proxy_display_mana_cost(card: Card) -> int:
 
 func _get_hand_render_entries(
 	hand_player: Player,
-	blot_valid_choices: Array[Card]
+	blot_valid_choices: Array[Card],
+	include_cost_adjustment_lines: bool = true
 ) -> Array[Dictionary]:
+	# The cost lines feed the hand's cost tooltip. A caller that only shows
+	# the cost, such as the Forest poll, skips the per-card cost source walk.
 	var entries: Array[Dictionary] = []
 	var revealed_hand_cards: Array[Card] = []
 	var other_hand_cards: Array[Card] = []
@@ -11747,22 +12240,12 @@ func _get_hand_render_entries(
 			other_hand_cards.append(card)
 	# Known cards always render on the left of the hand; relative order is
 	# preserved within each group.
-	for card in revealed_hand_cards:
+	for card in revealed_hand_cards + other_hand_cards:
 		entries.append({
 			"card": card,
 			"is_proxy": false,
 			"display_mana_cost": _get_hand_card_display_mana_cost(card),
-			"cost_adjustment_lines": _get_hand_card_cost_adjustment_lines(card),
-			"highlighted": false,
-			"blot_summonable": card in blot_valid_choices,
-			"blot_selected": card in _pending_blot_selected_creatures,
-		})
-	for card in other_hand_cards:
-		entries.append({
-			"card": card,
-			"is_proxy": false,
-			"display_mana_cost": _get_hand_card_display_mana_cost(card),
-			"cost_adjustment_lines": _get_hand_card_cost_adjustment_lines(card),
+			"cost_adjustment_lines": _get_hand_card_cost_adjustment_lines(card) if include_cost_adjustment_lines else [],
 			"highlighted": false,
 			"blot_summonable": card in blot_valid_choices,
 			"blot_selected": card in _pending_blot_selected_creatures,
@@ -11868,6 +12351,8 @@ func draw_hand() -> void:
 	var hand_player := _get_visible_hand_player()
 	if _is_hand_context_menu_stale(hand_player):
 		_close_context_menu()
+	if _legacy_board_detached:
+		return
 	if hand_player == null:
 		_clear_card_draw_animation()
 		_hide_hand_hover_preview()
@@ -12105,6 +12590,8 @@ func _play_pending_enemy_hand_returns() -> void:
 	_pending_enemy_hand_returns.clear()
 
 func _start_card_draw_animation(card: Card, source: Dictionary, delay: float = 0.0, opponent_hand: bool = false) -> void:
+	if _legacy_board_detached:
+		return
 	var animation := CardDrawAnimationScript.new()
 	animation.name = "CardDrawAnimation"
 	animation.return_to_hand = bool(source.get("return_to_hand", false))
@@ -12220,8 +12707,8 @@ func _clear_card_draw_animation() -> void:
 	for uid in _draw_arrival_uids.keys():
 		_restore_draw_arrival_slot(uid)
 
-func _get_deck_button_for_shelve_owner(owner: Player) -> DrawDeckButtonScript:
-	if owner == null or owner == _get_display_player():
+func _get_deck_button_for_shelve_owner(shelve_owner: Player) -> DrawDeckButtonScript:
+	if shelve_owner == null or shelve_owner == _get_display_player():
 		return draw_button
 	return _opponent_draw_deck
 
@@ -12284,6 +12771,8 @@ func _get_shelve_insert_geometry(card_uid: String, animation_deck: DrawDeckButto
 	}
 
 func _start_card_shelve_animation(card: Card, source: Dictionary, deck_was_empty: bool) -> void:
+	if _legacy_board_detached:
+		return
 	var deck_button := _get_deck_button_for_shelve_owner(card.card_owner if card != null else null)
 	if card == null or source.is_empty() or _card_shelve_animations.has(card.uid) \
 			or _game_finished or deck_button == null or not deck_button.is_visible_in_tree() \
@@ -12395,7 +12884,7 @@ func _get_grave_card_source(card: Card, from_zone: Zone) -> Dictionary:
 	if visual != null and visual.is_visible_in_tree() and visual.modulate.a > 0.0:
 		# Match the actual artwork's bounds, rather than a slot or framed preview.
 		var art_visual := visual
-		var card_texture := UITextureCache.get_texture(card.art_path)
+		var card_texture := UITextureCache.get_texture(card.get_display_art_path())
 		for child in visual.find_children("*", "TextureRect", true, false):
 			var art := child as TextureRect
 			if art.texture == card_texture and art.is_visible_in_tree() and art.size.x > 0.0 and art.size.y > 0.0:
@@ -12454,6 +12943,8 @@ func _get_gravesite_geometry(owner_index: int) -> Dictionary:
 	}
 
 func _start_card_grave_animation(card: Card, source: Dictionary) -> void:
+	if _legacy_board_detached:
+		return
 	if card == null or card.current_zone == null or source.is_empty() \
 			or card.current_zone.zone_type != Zone.ZoneType.GRAVEYARD \
 			or _card_grave_animations.has(card.uid) or _game_finished:
@@ -12512,6 +13003,12 @@ func _start_card_grave_animation(card: Card, source: Dictionary) -> void:
 			if is_source or is_victim:
 				effect.adopt_grave_card(card.uid, animation, source, is_source)
 				break
+		if is_instance_valid(effect) and effect.get_script() == DelugeWaveEffectScript \
+				and card.uid != effect.source_uid \
+				and bool(source.get("from_field", false)) \
+				and resolution_uid == effect.source_uid:
+			effect.adopt_grave_card(card.uid, animation, source)
+			break
 
 func _has_active_resolution_effects(before_destruction_cue_only: bool = false) -> bool:
 	for effect in _active_board_effects:
@@ -12906,6 +13403,9 @@ func _on_hand_hover_preview_gui_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 func _update_hand_hover_preview() -> void:
+	if _legacy_board_detached:
+		_hide_hand_hover_preview()
+		return
 	if _small_screen_play_view != null and _small_screen_play_view.active:
 		_hide_hand_hover_preview()
 		return
@@ -13012,6 +13512,8 @@ func _is_hand_context_menu_keepalive_point(global_pos: Vector2) -> bool:
 	return false
 
 func _update_hand_context_menu_dismissal() -> void:
+	if _legacy_board_detached:
+		return
 	if not _is_hand_context_menu_active():
 		return
 	if _is_pause_menu_open() or _any_hand_card_interacting():
@@ -13213,10 +13715,12 @@ func _make_match_abyss_slot(zone: Zone, is_opponent: bool) -> Control:
 	return slot
 
 func _sync_turn_clocktower() -> void:
+	if _legacy_board_detached:
+		return
 	if not is_instance_valid(_turn_clocktower):
 		return
 	var remaining := _get_move_timer_remaining_msec()
-	var available: bool = end_turn_button != null and end_turn_button.visible and not end_turn_button.disabled
+	var available: bool = end_turn_button != null and _match_end_turn_visible and not _match_end_turn_disabled
 	var status := "End Turn" if available else "Waiting"
 	if _game_finished:
 		status = "Match Over"
@@ -13243,6 +13747,8 @@ func _sync_turn_clocktower() -> void:
 	_turn_clocktower.set_turn_state(remaining, MOVE_TIMEOUT_MSEC, _move_timer_running, status, player_name, opponent_turn, turn_number)
 
 func _layout_match_grave_turn_label() -> void:
+	if _legacy_board_detached:
+		return
 	if not is_instance_valid(_match_player_grave) or not is_instance_valid(_match_opponent_grave) or turn_label == null:
 		return
 	if not is_instance_valid(_turn_clocktower):
@@ -13568,9 +14074,11 @@ func _refresh_visible_mana_globes() -> void:
 	var display_opponent := _get_display_opponent()
 	var player_globe := _get_mana_globe_for_zone_ui(_player_god_zone_ui)
 	if player_globe != null and display_player != null:
+		player_globe.visible = not _legacy_board_detached
 		player_globe.set_mana(display_player.mana)
 	var enemy_globe := _get_mana_globe_for_zone_ui(_enemy_god_zone_ui)
 	if enemy_globe != null and display_opponent != null:
+		enemy_globe.visible = not _legacy_board_detached
 		enemy_globe.set_mana(display_opponent.mana)
 
 func _make_god_cluster(zone: Zone, player: Player, is_enemy: bool) -> Control:
@@ -13596,6 +14104,7 @@ func _make_god_cluster(zone: Zone, player: Player, is_enemy: bool) -> Control:
 
 	var mana_globe := ManaGlobeScript.new()
 	mana_globe.name = "ManaGlobe"
+	mana_globe.visible = not _legacy_board_detached
 	mana_globe.size = ManaGlobeScript.DISPLAY_SIZE
 	# Keep the corner overlap fixed when changing the globe's size.
 	mana_globe.position = Vector2(26.0 - mana_globe.size.x, zone_size.y - 88.5)
@@ -14127,8 +14636,9 @@ func _make_power_icon(card: Card, is_enemy: bool, _player: Player, zone: Zone = 
 			style.bg_color = Color(0.18, 0.10, 0.14, 0.9)
 			style.border_color = Color(0.9, 0.45, 0.6, 0.95)
 			panel.add_theme_stylebox_override("panel", style)
-			if card.art_path != "":
-				var tex := UITextureCacheScript.get_texture(card.art_path)
+			var revealed_art_path := card.get_display_art_path()
+			if revealed_art_path != "":
+				var tex := UITextureCacheScript.get_texture(revealed_art_path)
 				if tex:
 					var art := TextureRect.new()
 					art.texture = tex
@@ -14792,230 +15302,6 @@ func _hide_divine_caprice_prompt(clear_state: bool = true) -> void:
 		_pending_divine_caprice_plan.clear()
 		_pending_divine_caprice_virtual_slots.clear()
 
-func _get_shroud_reposition_power() -> DivineCaprice:
-	if _pending_shroud_reposition_power == null:
-		_pending_shroud_reposition_power = DivineCaprice.new()
-		if game_manager != null and game_manager.current_player != null:
-			_pending_shroud_reposition_power.card_owner = game_manager.current_player
-	return _pending_shroud_reposition_power
-
-func _get_shroud_reposition_slot_cards(zone: Zone) -> Array[Card]:
-	var result: Array[Card] = []
-	if zone == null:
-		return result
-	if _pending_shroud_reposition_virtual_slots.has(zone):
-		for c in _pending_shroud_reposition_virtual_slots[zone]:
-			if c is Card:
-				result.append(c as Card)
-		return result
-	for c in zone.cards:
-		if c is Card:
-			result.append(c as Card)
-	return result
-
-func _shroud_reposition_can_target_zone(source_zone: Zone, target_zone: Zone) -> bool:
-	var power := _pending_shroud_reposition_power
-	if power == null or source_zone == null or target_zone == null:
-		return false
-	if source_zone == target_zone:
-		return false
-	if _get_shroud_reposition_slot_cards(source_zone).is_empty():
-		return false
-	return power.get_slot_group(source_zone) == power.get_slot_group(target_zone)
-
-func _shroud_reposition_source_has_target(source_zone: Zone) -> bool:
-	var power := _pending_shroud_reposition_power
-	if power == null or source_zone == null:
-		return false
-	if _get_shroud_reposition_slot_cards(source_zone).is_empty():
-		return false
-	for target_zone in power.get_reposition_zones():
-		if _shroud_reposition_can_target_zone(source_zone, target_zone):
-			return true
-	return false
-
-func _apply_shroud_reposition_virtual_swap(source_zone: Zone, target_zone: Zone) -> void:
-	var source_cards := _get_shroud_reposition_slot_cards(source_zone)
-	var target_cards := _get_shroud_reposition_slot_cards(target_zone)
-	_pending_shroud_reposition_virtual_slots[source_zone] = target_cards
-	_pending_shroud_reposition_virtual_slots[target_zone] = source_cards
-
-func _show_shroud_reposition_prompt() -> void:
-	if not _pending_shroud_reposition:
-		return
-	var power := _get_shroud_reposition_power()
-	if power == null:
-		update_ui()
-		return
-	if _pending_shroud_reposition_power == null:
-		_pending_shroud_reposition_power = power
-		_pending_shroud_reposition_selected_zone = null
-		_pending_shroud_reposition_plan.clear()
-		_pending_shroud_reposition_virtual_slots.clear()
-		for zone in power.get_reposition_zones():
-			_pending_shroud_reposition_virtual_slots[zone] = zone.cards.duplicate()
-	_hide_shroud_reposition_prompt(false)
-
-	var panel := PanelContainer.new()
-	panel.name = "ShroudRepositionPromptPanel"
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.10, 0.08, 0.16, 0.97)
-	style.border_color = Color(0.92, 0.78, 0.38, 0.95)
-	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-		style.set_border_width(side as Side, 2)
-	panel.add_theme_stylebox_override("panel", style)
-	panel.z_index = 220
-	panel.anchor_left = 0.5
-	panel.anchor_right = 0.5
-	panel.anchor_top = 0.5
-	panel.anchor_bottom = 0.5
-	panel.offset_left = -330
-	panel.offset_right = 330
-	panel.offset_top = -190
-	panel.offset_bottom = 190
-
-	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", 12)
-	margin.add_theme_constant_override("margin_right", 12)
-	margin.add_theme_constant_override("margin_top", 12)
-	margin.add_theme_constant_override("margin_bottom", 12)
-	panel.add_child(margin)
-
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	margin.add_child(vbox)
-
-	var title := Label.new()
-	title.text = "Shroud of the Ancients"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 18)
-	vbox.add_child(title)
-
-	var info := Label.new()
-	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	if _pending_shroud_reposition_selected_zone == null:
-		info.text = "Choose an occupied friendly board slot, then choose another legal friendly board slot. You can plan multiple swaps before confirming."
-	else:
-		info.text = "Selected " + _get_divine_caprice_zone_title(_pending_shroud_reposition_selected_zone) + ". Choose another legal friendly board slot."
-	vbox.add_child(info)
-
-	var grid := GridContainer.new()
-	grid.columns = 5
-	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 8)
-	vbox.add_child(grid)
-
-	for zone in power.get_reposition_zones():
-		var button := Button.new()
-		button.custom_minimum_size = Vector2(116, 58)
-		button.text = _get_shroud_reposition_slot_label(zone)
-		var is_selected := zone == _pending_shroud_reposition_selected_zone
-		if is_selected:
-			button.text = "[Selected]\n" + button.text
-		if _pending_shroud_reposition_selected_zone == null:
-			button.disabled = not _shroud_reposition_source_has_target(zone)
-		else:
-			button.disabled = not is_selected and not _shroud_reposition_can_target_zone(_pending_shroud_reposition_selected_zone, zone)
-		button.pressed.connect(_on_shroud_reposition_zone_pressed.bind(zone))
-		grid.add_child(button)
-
-	var buttons := HBoxContainer.new()
-	buttons.add_theme_constant_override("separation", 8)
-	vbox.add_child(buttons)
-
-	var confirm_btn := Button.new()
-	confirm_btn.text = "Confirm Swaps"
-	confirm_btn.disabled = _pending_shroud_reposition_plan.is_empty()
-	confirm_btn.pressed.connect(_on_shroud_reposition_confirm_pressed)
-	buttons.add_child(confirm_btn)
-
-	var skip_btn := Button.new()
-	skip_btn.text = "Skip"
-	skip_btn.pressed.connect(_on_shroud_reposition_cancel_pressed)
-	buttons.add_child(skip_btn)
-
-	add_child(panel)
-	_promote_transient_ui(panel)
-	_shroud_reposition_panel = panel
-
-func _get_shroud_reposition_slot_label(zone: Zone) -> String:
-	var title := _get_divine_caprice_zone_title(zone)
-	var cards := _get_shroud_reposition_slot_cards(zone)
-	if cards.is_empty():
-		return title + "\nEmpty"
-	var main_card := cards[0]
-	var is_hidden_card := main_card.is_face_down or main_card.is_prepared or main_card.is_stealth
-	if main_card is PowerCard and (main_card as PowerCard).is_face_down and not (main_card as PowerCard).is_publicly_revealed and not main_card.is_temporarily_revealed():
-		is_hidden_card = true
-	var name_text := "Hidden card" if is_hidden_card else main_card.card_name
-	if cards.size() > 1:
-		name_text += " +" + str(cards.size() - 1)
-	return title + "\n" + name_text
-
-func _hide_shroud_reposition_prompt(clear_state: bool = true) -> void:
-	if _shroud_reposition_panel != null and is_instance_valid(_shroud_reposition_panel):
-		_shroud_reposition_panel.queue_free()
-	_shroud_reposition_panel = null
-	if clear_state:
-		_pending_shroud_reposition = false
-		_pending_shroud_reposition_power = null
-		_pending_shroud_reposition_selected_zone = null
-		_pending_shroud_reposition_plan.clear()
-		_pending_shroud_reposition_virtual_slots.clear()
-
-func _on_shroud_reposition_zone_pressed(zone: Zone) -> void:
-	var power := _pending_shroud_reposition_power
-	if power == null or zone == null:
-		return
-	if _pending_shroud_reposition_selected_zone == null:
-		if not _shroud_reposition_source_has_target(zone):
-			_set_action_label_text(_get_divine_caprice_zone_title(zone) + " cannot be moved.", false, false)
-			return
-		_pending_shroud_reposition_selected_zone = zone
-		_set_action_label_text("Shroud: selected " + _get_divine_caprice_zone_title(zone) + ".", false, false)
-		_show_shroud_reposition_prompt()
-		return
-	if zone == _pending_shroud_reposition_selected_zone:
-		_pending_shroud_reposition_selected_zone = null
-		_set_action_label_text("Shroud: selection cleared.", false, false)
-		_show_shroud_reposition_prompt()
-		return
-	if not _shroud_reposition_can_target_zone(_pending_shroud_reposition_selected_zone, zone):
-		_set_action_label_text("Choose another legal friendly board slot for Shroud.")
-		return
-	_pending_shroud_reposition_plan.append({
-		"source_zone": _pending_shroud_reposition_selected_zone,
-		"target_zone": zone
-	})
-	_apply_shroud_reposition_virtual_swap(_pending_shroud_reposition_selected_zone, zone)
-	_set_action_label_text("Shroud: planned " + _get_divine_caprice_zone_title(_pending_shroud_reposition_selected_zone) + " -> " + _get_divine_caprice_zone_title(zone) + ".", false, false)
-	_pending_shroud_reposition_selected_zone = null
-	_show_shroud_reposition_prompt()
-
-func _on_shroud_reposition_confirm_pressed() -> void:
-	var power := _pending_shroud_reposition_power
-	var plan := _pending_shroud_reposition_plan.duplicate()
-	_hide_shroud_reposition_prompt()
-	if plan.is_empty():
-		update_ui()
-		return
-	if game_input == null:
-		_set_action_label_text("No match command transport is available.")
-		return
-	var serialized_plan: Array = []
-	for step in plan:
-		serialized_plan.append({
-			source_zone = MatchManager.zone_to_dict(step.get("source_zone") as Zone, game_manager),
-			target_zone = MatchManager.zone_to_dict(step.get("target_zone") as Zone, game_manager)
-		})
-	game_input.submit_action({type = "shroud_reposition", plan = serialized_plan})
-	return
-
-func _on_shroud_reposition_cancel_pressed() -> void:
-	_hide_shroud_reposition_prompt()
-	_set_action_label_text("Cancelled Shroud reposition.")
-	update_ui()
-
 func _on_divine_caprice_zone_pressed(zone: Zone) -> void:
 	var power := _pending_divine_caprice_power
 	if power == null or zone == null:
@@ -15278,13 +15564,16 @@ func _resolve_skoll_upkeep_summon(zone: Zone) -> void:
 		_restore_turn_choice_after_skoll_prompt()
 		update_ui()
 		return
+	if zone != null and zone.zone_type == Zone.ZoneType.FRONTLINE and game_manager.creature_summons_require_reserve():
+		_set_action_label_text("Heavy Snow requires creatures to be summoned on the reserve line.")
+		return
 	if zone == null or zone.zone_owner != game_manager.current_player or zone.zone_type not in [Zone.ZoneType.FRONTLINE, Zone.ZoneType.RESERVE] or not zone.cards.is_empty():
 		_set_action_label_text("Skoll: choose an empty friendly zone.")
 		update_ui()
 		return
 	selected_card = null
 	placement_mode = ""
-	placement_container.visible = false
+	_match_placement_open = false
 	if game_input == null:
 		_set_action_label_text("No match command transport is available.")
 		return
@@ -15530,7 +15819,7 @@ func _on_matriarch_rule_button_pressed() -> void:
 	var available_cards := _get_available_tiamat_upkeep_cards()
 	if available_cards.is_empty():
 		_refresh_turn_choice_options()
-		_set_action_label_text("Matriarch Rule is not available right now.")
+		_set_action_label_text("No Brood creature is available right now.")
 		update_ui()
 		return
 	var on_choose_tiamat_card := func(chosen_card: Card) -> void:
@@ -15539,12 +15828,12 @@ func _on_matriarch_rule_button_pressed() -> void:
 		_set_action_label_text("Choose an upkeep option.")
 		update_ui()
 	_show_card_selection_overlay(
-		"Matriarch Rule: choose a slotted creature to add to your hand",
+		"Choose a Brood creature to add to your hand",
 		available_cards,
 		on_choose_tiamat_card,
 		on_cancel_tiamat_choice
 	)
-	_set_action_label_text("Matriarch Rule: choose a creature from your power slots to return to hand.")
+	_set_action_label_text("Choose a Brood creature to add to your hand.")
 	update_ui()
 
 func _get_absence_targets() -> Array[Card]:
@@ -15956,7 +16245,7 @@ func _matches_card_selection_search(card: Card, query: String) -> bool:
 		return true
 	if CardCatalog.to_lookup_key(card.culture).contains(search_key):
 		return true
-	for card_type: String in card.get_subtypes():
+	for card_type: String in CardSubtypes.visible_subtypes(card.get_subtypes()):
 		if CardCatalog.to_lookup_key(card_type).contains(search_key):
 			return true
 	if CardCatalog.to_lookup_key(card.ability_text).contains(search_key):
@@ -16129,11 +16418,9 @@ func _make_hidden_selection_preview(card: Card) -> Control:
 	name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(name_lbl)
 
-	var tex: Texture2D = (
-		PreparedMagicalCardCoverTexture
-		if card != null and card.is_prepared and card.is_magical_card()
-		else CardBackTexture
-	)
+	var tex: Texture2D = CardBackTexture
+	if card != null and card.is_prepared and card.is_magical_card():
+		tex = PreparedMagicalCardCoverTexture
 	if tex != null:
 		var art := TextureRect.new()
 		art.texture = tex
@@ -16152,6 +16439,7 @@ func _dismiss_zone_overlay() -> void:
 	_zone_overlay = null
 	_raven_prime_overlay = null
 	_gala_tura_prompt_panel = null
+	_nidhoggr_ravening_prompt_panel = null
 	_deck_overlay_zone = null
 	_deck_overlay_cards.clear()
 	_deck_overlay_title = null
@@ -16734,7 +17022,7 @@ func _retry_empty_zone_pressed(
 			selected_card = _get_hand_interaction_card_by_uid(selected_card_uid)
 			placement_mode = replay_placement_mode
 			if placement_container != null:
-				placement_container.visible = false
+				_match_placement_open = false
 		if not pending_move_uid.is_empty():
 			_pending_move_card = game_manager.get_card_by_uid(pending_move_uid)
 		if not indicated_move_uid.is_empty():
@@ -17156,10 +17444,10 @@ func _clear_raven_storm_priority_selection() -> void:
 	_pending_raven_storm_attacker = null
 	placement_mode = ""
 	if placement_container != null:
-		placement_container.visible = false
+		_match_placement_open = false
 	if stealth_mode_btn != null:
-		stealth_mode_btn.visible = true
-		stealth_mode_btn.disabled = false
+		_match_stealth_visible = true
+		_match_stealth_disabled = false
 
 func _begin_raven_storm_priority_placement(card: Card, triggering_attacker: Card) -> void:
 	if card == null or triggering_attacker == null:
@@ -17169,9 +17457,9 @@ func _begin_raven_storm_priority_placement(card: Card, triggering_attacker: Card
 	_select_hand_card(card)
 	placement_mode = ""
 	if placement_container != null:
-		placement_container.visible = true
+		_match_placement_open = true
 	if stealth_mode_btn != null:
-		stealth_mode_btn.visible = false
+		_match_stealth_visible = false
 	_set_action_label_text("Raven Storm: choose aggressive or defensive stance, then click an empty friendly zone.")
 	update_ui()
 
@@ -18001,9 +18289,9 @@ func _begin_champions_call_placement(god: GodCard, chosen_shelves: Array[Card], 
 	_pending_drop_zone = null
 	placement_mode = chosen_mode
 	if placement_container != null:
-		placement_container.visible = true
+		_match_placement_open = true
 	if stealth_mode_btn != null:
-		stealth_mode_btn.visible = false
+		_match_stealth_visible = false
 	if placement_mode in ["aggressive", "defensive"]:
 		_set_action_label_text("Champion's Call: %s stance selected. Click an empty friendly zone." % placement_mode)
 	else:
@@ -18015,10 +18303,10 @@ func _clear_champions_call_placement() -> void:
 	_pending_champions_call_shelves.clear()
 	placement_mode = ""
 	if placement_container != null:
-		placement_container.visible = false
+		_match_placement_open = false
 	if stealth_mode_btn != null:
-		stealth_mode_btn.visible = true
-		stealth_mode_btn.disabled = false
+		_match_stealth_visible = true
+		_match_stealth_disabled = false
 
 func _cancel_champions_call_flow(feedback: String = "") -> void:
 	_dismiss_zone_overlay()
@@ -18063,7 +18351,7 @@ func _resume_after_deferred_resolution(feedback_text: String = "") -> void:
 	if resolved_feedback != "":
 		_set_action_label_text(resolved_feedback)
 	elif was_paused:
-		_set_action_label_text(_consume_resolution_feedback(action_label.text))
+		_set_action_label_text(_consume_resolution_feedback(_match_action_message))
 	if was_paused or resolved_feedback != "":
 		update_ui()
 
@@ -18300,6 +18588,8 @@ func _on_local_player_card_moved(card: Card, from_zone: Zone, to_zone: Zone) -> 
 		_schedule_local_ui_refresh()
 
 func draw_board() -> void:
+	if _legacy_board_detached:
+		return
 	var display_player := _get_display_player()
 	# Fast path: refresh existing zone UIs in-place if the player hasn't changed
 	if display_player != null and display_player == _last_board_player \
@@ -18390,6 +18680,8 @@ func draw_board() -> void:
 	reserve_row.add_child(_make_match_abyss_slot(display_player.abyss_zone, false))
 
 func draw_enemy_board() -> void:
+	if _legacy_board_detached:
+		return
 	var enemy_player := _get_display_opponent()
 	# Fast path: refresh existing zone UIs in-place if the opponent hasn't changed
 	if enemy_player != null and enemy_player == _last_enemy_player \
@@ -18473,7 +18765,7 @@ func _try_activate_graveyard_hand_proxy(card: Card) -> bool:
 		return true
 	selected_card = null
 	placement_mode = ""
-	placement_container.visible = false
+	_match_placement_open = false
 	game_input.submit_action({type = "fifa_graveyard_buyback", card_uid = card.uid})
 	update_ui()
 	return true
@@ -18486,7 +18778,10 @@ func _select_hand_card(card: Card) -> void:
 		_small_screen_play_view.call_deferred("focus_card", card)
 
 func _uses_small_screen_play_controls() -> bool:
-	return SmallScreenPlayViewScript.uses_tap_controls(get_viewport(), _phone_controls_on_desktop)
+	# The tap-focus view zooms and pans the legacy 2D board layout, so it only
+	# applies while that layout is the board being presented.
+	return not _legacy_board_detached \
+		and SmallScreenPlayViewScript.uses_tap_controls(get_viewport(), _phone_controls_on_desktop)
 
 func _on_hand_card_tapped(card: Card) -> void:
 	_on_hand_card_pressed(card)
@@ -18500,7 +18795,7 @@ func _finalize_prepare_submission(success_text: String, zone: Zone) -> void:
 	selected_card = null
 	placement_mode = ""
 	if placement_container != null:
-		placement_container.visible = false
+		_match_placement_open = false
 	update_ui()
 	if zone != null and zone.is_board_zone():
 		# Face-down frontline prepares can open a priority window without any
@@ -18555,7 +18850,7 @@ func _try_auto_resolve_hand_card_to_zone(
 	_select_hand_card(card)
 	placement_mode = new_placement_mode
 	if placement_container != null:
-		placement_container.visible = false
+		_match_placement_open = false
 	_pending_spell_display_zone = zone if use_display_zone else null
 	_on_empty_zone_pressed(zone)
 	return true
@@ -18566,7 +18861,7 @@ func _begin_manual_spell_prepare_from_menu(card: Card) -> void:
 	_select_hand_card(card)
 	placement_mode = "prepare_spell"
 	if placement_container != null:
-		placement_container.visible = false
+		_match_placement_open = false
 	_set_action_label_text("Selected spell: " + card.card_name + " - preparation mode on. Click or drag to an empty friendly zone to prepare it face-down.")
 	update_ui()
 
@@ -18576,7 +18871,7 @@ func _begin_manual_hex_prepare_from_menu(card: Card) -> void:
 	_select_hand_card(card)
 	placement_mode = ""
 	if placement_container != null:
-		placement_container.visible = false
+		_match_placement_open = false
 	_set_action_label_text("Selected hex: " + card.card_name + " - click an empty friendly zone to prepare it.")
 	update_ui()
 	if _small_screen_play_view != null:
@@ -18588,7 +18883,7 @@ func _begin_manual_charm_prepare_from_menu(card: Card) -> void:
 	_select_hand_card(card)
 	placement_mode = "prepare_charm"
 	if placement_container != null:
-		placement_container.visible = false
+		_match_placement_open = false
 	_set_action_label_text(card.card_name + " selected - click an empty friendly zone to prepare it.")
 	update_ui()
 
@@ -18666,7 +18961,7 @@ func _select_hand_creature_for_placement(card: Card, mode: String) -> void:
 	_pending_move_card = null
 	_select_hand_card(card)
 	placement_mode = mode
-	placement_container.visible = false
+	_match_placement_open = false
 	_set_action_label_text(card.card_name + " selected - click an empty friendly zone to place (" + mode.to_upper() + ")")
 	update_ui()
 
@@ -18784,7 +19079,7 @@ func _on_hand_card_pressed(card: Card) -> void:
 	elif card.card_type == Card.CardType.STRUCTURE:
 		# Structures don't need mode selection, but we set placement_mode for the next step to trigger the placement logic
 		placement_mode = "defensive" 
-		placement_container.visible = false 
+		_match_placement_open = false 
 		_set_action_label_text("Selected Structure: " + card.card_name + " - Click an empty zone to place it")
 	# --- STRUCTURE UI CHANGE END ---
 	else:
@@ -18934,15 +19229,13 @@ func _on_hand_card_right_clicked(card: Card) -> void:
 	var fenrir_card := card as Fenrir
 	if fenrir_card != null:
 		if fenrir_card.can_use_hand_ability(game_manager):
-			for entry in [["Wolf Master in Aggressive Stance", "aggressive"], ["Wolf Master in Defensive Stance", "defensive"], ["Wolf Master in Stealth Mode", "stealth"]]:
-				var wolf_btn := Button.new()
-				wolf_btn.text = entry[0]
-				var wolf_mode: String = entry[1]
-				wolf_btn.pressed.connect(func() -> void:
-					_close_context_menu()
-					_queue_fenrir_wolf_master(card as Fenrir, wolf_mode)
-				)
-				vbox.add_child(wolf_btn)
+			var wolf_btn := Button.new()
+			wolf_btn.text = "Wolf Master"
+			wolf_btn.pressed.connect(func() -> void:
+				_close_context_menu()
+				_queue_fenrir_wolf_master(fenrir_card, "")
+			)
+			vbox.add_child(wolf_btn)
 		else:
 			var wolf_reason := fenrir_card.get_hand_ability_unavailable_reason(game_manager)
 			var wolf_unavailable_btn := Button.new()
@@ -19026,7 +19319,7 @@ func _cancel_hand_card_context_menu(card: Card) -> void:
 	placement_mode = ""
 	_pending_drop_zone = null
 	if placement_container != null:
-		placement_container.visible = false
+		_match_placement_open = false
 	for hand_vc in _hand_visual_cards:
 		var vc := _get_valid_visual_card(hand_vc)
 		if vc != null and is_instance_valid(vc):
@@ -19356,7 +19649,7 @@ func _on_empty_zone_pressed(zone: Zone, snowball_from_hand: bool = false) -> voi
 			
 			selected_card = null
 			placement_mode = ""
-			placement_container.visible = false
+			_match_placement_open = false
 			update_ui()
 		else:
 			_set_action_label_text(_get_play_card_unavailable_text(selected_card, zone))
@@ -19374,7 +19667,7 @@ func _on_empty_zone_pressed(zone: Zone, snowball_from_hand: bool = false) -> voi
 				_set_action_label_text("Played " + equip_name + " to zone.")
 			selected_card = null
 			placement_mode = ""
-			placement_container.visible = false
+			_match_placement_open = false
 			update_ui()
 		else:
 			_set_action_label_text(_get_play_card_unavailable_text(selected_card, zone))
@@ -19449,7 +19742,7 @@ func _on_god_card_pressed(card: Card) -> void:
 			and not awaiting_spell_target:
 		selected_card = null
 		placement_mode = ""
-		placement_container.visible = false
+		_match_placement_open = false
 	if not card.is_god:
 		return
 	if not card.has_method("can_activate"):
@@ -19458,11 +19751,14 @@ func _on_god_card_pressed(card: Card) -> void:
 	if card.is_muted:
 		_set_action_label_text(card.card_name + " is muted for " + str(card.mute_turns_remaining) + " more turn(s).")
 		return
-	if choice_container.visible:
+	if _match_upkeep_open:
 		_set_action_label_text("You must draw or take mana before activating a god ability.")
 		return
 	if not card.can_activate(game_manager):
 		_set_action_label_text(_get_activation_unavailable_text(card, card.card_name + "'s ability cannot be activated right now."))
+		return
+	if card is PaiLongAutumnKing and card.is_god:
+		_activate_pai_long_weather_draw(card)
 		return
 	if card is Odin:
 		_begin_odin_runic_knowledge_activation(card as Odin)
@@ -19510,10 +19806,65 @@ func _on_god_card_pressed(card: Card) -> void:
 			_set_action_label_text(card.card_name + " - click a valid target.")
 		update_ui()
 
+## Native Forest badge input. Resolve against the live state and keep all
+## activation, payment, prompt and priority handling on the existing paths.
+func forest_activate_ability_badge(uid: String, action: String, option: String = "") -> void:
+	if _game_finished or _is_observer_mode or game_manager == null or game_input == null:
+		return
+	var card := game_manager.get_card_by_uid(uid)
+	if card == null or card.current_zone == null or card.current_zone.zone_type not in [Zone.ZoneType.FRONTLINE, Zone.ZoneType.RESERVE, Zone.ZoneType.GOD_SLOT, Zone.ZoneType.POWER_SLOT]:
+		return
+	var controller := card.get_controller()
+	if controller == null or controller != _get_display_player() or not _is_player_local(controller):
+		return
+	if _has_active_modal_prompt():
+		return
+	# Preserve the legacy badge behaviour during target selection: a badge
+	# represents its board card, and does not start another ability.
+	if _has_pending_target_selection():
+		if card.current_zone.zone_type == Zone.ZoneType.GOD_SLOT:
+			_on_god_card_pressed(card)
+		elif card is PowerCard:
+			_on_power_slot_card_pressed(card)
+		else:
+			_on_board_card_pressed(card.equipped_on if card is EquipmentCard and card.equipped_on != null else card)
+		return
+	match action:
+		"champions_call":
+			if card is GodCard:
+				_on_champions_call_badge_pressed(card as GodCard)
+		"god_ability":
+			_on_god_ability_badge_clicked(card)
+		"god_ability_option":
+			if card is HermesPsychopompus:
+				_on_psychopompus_ability_requested(card as HermesPsychopompus, option)
+		"tez_necoc_yaotl":
+			_on_tez_necoc_yaotl_badge_pressed(card)
+		"e2_abzu":
+			_on_e2_abzu_badge_clicked(card, option)
+		"nimue":
+			_on_nimue_badge_clicked(card, option)
+		"power":
+			if card is PowerCard and not card.is_face_down:
+				_on_power_slot_card_pressed(card)
+		"creature_ability_option":
+			_on_creature_ability_option_badge_clicked(card, option)
+		"creature_ability":
+			_on_creature_ability_badge_clicked(card)
+
 func _on_god_ability_badge_clicked(card: Card) -> void:
+	if _game_finished or card == null or game_manager == null:
+		return
 	if _reject_badge_click_while_locked(card, _replay_card_action(_on_god_ability_badge_clicked, card), true):
 		return
 	if card != null and card.card_name == "Fenrir":
+		if _is_turn_choice_pending():
+			_reject_pre_turn_action()
+			return
+		if not card.can_activate(game_manager):
+			_set_action_label_text(_get_activation_unavailable_text(card, card.card_name + " cannot activate right now."))
+			update_ui()
+			return
 		_prompt_fenris_devour(card)
 		return
 	if card != null and card.card_name == "Pai Long":
@@ -19564,7 +19915,7 @@ func _on_champions_call_badge_pressed(god: GodCard) -> void:
 	if _has_pending_target_selection():
 		_handle_invalid_pending_target_click()
 		return
-	if choice_container.visible:
+	if _match_upkeep_open:
 		_set_action_label_text("You must draw or take mana before activating a god ability.")
 		return
 	if not god.can_use_champions_call(game_manager):
@@ -19581,7 +19932,7 @@ func _on_tez_necoc_yaotl_badge_pressed(card: Card) -> void:
 	if _has_pending_target_selection():
 		_handle_invalid_pending_target_click()
 		return
-	if choice_container.visible:
+	if _match_upkeep_open:
 		_set_action_label_text("You must draw or take mana before activating a god ability.")
 		update_ui()
 		return
@@ -19630,6 +19981,9 @@ func _on_e2_abzu_badge_clicked(card: Card, mode: String) -> void:
 		return
 
 	if mode == "void":
+		if _is_card_usable_for_priority(structure):
+			_on_priority_response_chosen(structure)
+			return
 		var top: CardAction = null
 		if not game_manager.action_stack.is_empty():
 			top = game_manager.action_stack.back() as CardAction
@@ -19824,8 +20178,7 @@ func _layout_god_dialogue_bubbles() -> void:
 		return
 	for player_index in _god_dialogue_bubbles:
 		var panel := _god_dialogue_bubbles[player_index] as Control
-		var zone_ui := _get_zone_ui_for_zone(game_manager.players[int(player_index)].god_zone)
-		var slot_rect := zone_ui.get_global_rect() if is_instance_valid(zone_ui) and zone_ui.is_visible_in_tree() else Rect2()
+		var slot_rect := _get_god_zone_rect(game_manager.players[int(player_index)])
 		panel.visible = slot_rect.has_area()
 		if not panel.visible:
 			continue
@@ -19867,7 +20220,10 @@ func _on_god_ability_options_requested(card: Card) -> void:
 		_reject_pre_turn_action()
 		return
 	_close_context_menu()
-	if _is_tezcatlipoca_normal_god(card) and not _is_card_usable_for_priority(card):
+	# The legacy board reaches Necoc Yaotl through a badge on the god slot.
+	# Where that badge does not exist (Forest Duel) this menu offers the action.
+	var tez_god := _is_tezcatlipoca_normal_god(card)
+	if tez_god and not (_legacy_board_detached or _is_card_usable_for_priority(card)):
 		_set_action_label_text("Use Tezcatlipoca's Necoc Yaotl badge to sacrifice or summon.")
 		update_ui()
 		return
@@ -19875,15 +20231,15 @@ func _on_god_ability_options_requested(card: Card) -> void:
 	var can_activate_now = _is_card_usable_for_priority(card) or (
 		card.get_controller() == game_manager.current_player
 		and card.has_method("can_activate")
-		and card.has_method("activate")
+		and (card.has_method("activate") or card.has_method("activate_from_command"))
 		and not card.is_muted
-		and not choice_container.visible
+		and not _match_upkeep_open
 		and card.can_activate(game_manager)
 	)
 	if not can_activate_now:
 		if card.is_muted:
 			_set_action_label_text(card.card_name + " is muted for " + str(card.mute_turns_remaining) + " more turn(s).")
-		elif choice_container.visible:
+		elif _match_upkeep_open:
 			_set_action_label_text("You must draw or take mana before activating a god ability.")
 		elif card.has_method("can_activate"):
 			_set_action_label_text(_get_activation_unavailable_text(card, card.card_name + "'s ability cannot be activated right now."))
@@ -19916,6 +20272,14 @@ func _on_god_ability_options_requested(card: Card) -> void:
 	var psychopompus := card as HermesPsychopompus
 	if psychopompus != null:
 		_add_psychopompus_ability_buttons(vbox, psychopompus)
+	elif tez_god:
+		var necoc_yaotl_btn := Button.new()
+		necoc_yaotl_btn.text = "Necoc Yaotl"
+		necoc_yaotl_btn.pressed.connect(func() -> void:
+			_close_context_menu()
+			_on_tez_necoc_yaotl_badge_pressed(card)
+		)
+		vbox.add_child(necoc_yaotl_btn)
 	else:
 		var activation_label: String = card.get_activation_label() if card.has_method("get_activation_label") else "Activate Ability"
 		var champion_god := card as GodCard
@@ -19975,7 +20339,7 @@ func _on_psychopompus_ability_requested(god: HermesPsychopompus, ability: String
 		HermesPsychopompus.CALL_OF_THE_CROSSING:
 			if god.can_summon_ghost(game_manager):
 				_show_card_selection_overlay(
-					"Choose a Ghost to summon (discard half its Level, min 1, and 2 mana)", god.get_summonable_ghosts(),
+					"Choose a Ghost to summon (discard a creature of the same Lvl and pay 1 mana)", god.get_summonable_ghosts(),
 					_begin_psychopompus_summon_lane_selection.bind(god.uid), Callable(),
 					_get_selection_cursor_mode_for_source(god)
 				)
@@ -20016,21 +20380,21 @@ func _prompt_psychopompus_summon_discards(
 		if on_complete.is_valid():
 			on_complete.call(selected)
 		return
-	var choices := god.get_valid_ghost_discards()
+	var choices := god.get_valid_ghost_discards(ghost)
 	for card in selected:
 		choices.erase(card)
 	if choices.is_empty():
-		_set_action_label_text("Cannot use Call of the Crossing: not enough cards in hand to discard.")
+		_set_action_label_text("Call of the Crossing needs a creature of the same Lvl in hand.")
 		update_ui()
 		if on_cancel.is_valid():
 			on_cancel.call()
 		return
-	var on_choose_discard := func(selected_card: Card) -> void:
+	var on_choose_discard := func(chosen_card: Card) -> void:
 		var next_selected := selected.duplicate()
-		next_selected.append(selected_card)
+		next_selected.append(chosen_card)
 		_prompt_psychopompus_summon_discards(god, ghost, on_complete, on_cancel, next_selected)
 	_show_card_selection_overlay(
-		"Choose discard %d of %d for Call of the Crossing" % [selected.size() + 1, discard_cost],
+		"Choose a Lvl %d creature to discard for Call of the Crossing" % ghost.get_effective_level(),
 		choices, on_choose_discard, on_cancel
 	)
 
@@ -20332,7 +20696,7 @@ func _show_compelled_secret_name_prompt(
 		"Compelled by the Secret Name: Declare a name",
 		"Name any card that could appear in a main deck. If your opponent holds copies of it, they discard all of them.",
 		"Search card names",
-		charm.get_declared_name_options(),
+		CompelledByTheSecretName.get_declared_name_options(),
 		choose_name,
 		cancel
 	)
@@ -20708,6 +21072,9 @@ func _try_handle_sacrifice_opened_lane_click(card: Card) -> bool:
 func _try_play_selected_creature_to_zone(zone: Zone) -> void:
 	if selected_card == null or selected_card.card_type != Card.CardType.CREATURE or placement_mode == "":
 		return
+	if zone != null and zone.zone_type == Zone.ZoneType.FRONTLINE and game_manager.creature_summons_require_reserve():
+		_set_action_label_text("Heavy Snow requires creatures to be summoned on the reserve line.")
+		return
 	if _is_champions_call_hand_proxy(selected_card):
 		_summon_champions_call_hand_proxy(selected_card, zone, placement_mode)
 		return
@@ -20730,7 +21097,7 @@ func _try_play_selected_creature_to_zone(zone: Zone) -> void:
 		if altar != null and altar.has_enough_valid_void_targets(_sacrifice_pending_card, game_manager):
 			selected_card = null
 			placement_mode = ""
-			placement_container.visible = false
+			_match_placement_open = false
 			_awaiting_sacrifice_payment_choice = true
 			_set_action_label_text(_get_sacrifice_payment_prompt(_sacrifice_pending_card))
 			_show_sacrifice_payment_prompt(_sacrifice_pending_card, altar)
@@ -20739,7 +21106,7 @@ func _try_play_selected_creature_to_zone(zone: Zone) -> void:
 		_awaiting_creature_sacrifice = true
 		selected_card = null
 		placement_mode = ""
-		placement_container.visible = false
+		_match_placement_open = false
 		_set_action_label_text(_get_creature_sacrifice_prompt(_sacrifice_pending_card, _sacrifice_remaining))
 		update_ui()
 		return
@@ -20747,7 +21114,7 @@ func _try_play_selected_creature_to_zone(zone: Zone) -> void:
 	_resolve_pending_creature_play(selected_card, zone, placement_mode)
 	selected_card = null
 	placement_mode = ""
-	placement_container.visible = false
+	_match_placement_open = false
 	update_ui()
 
 func _try_offer_wolf_master_on_failed_play(card: Card, mode: String) -> bool:
@@ -20763,7 +21130,7 @@ func _try_offer_wolf_master_on_failed_play(card: Card, mode: String) -> bool:
 	_queue_fenrir_wolf_master(fenrir, wolf_mode)
 	return true
 
-func _queue_fenrir_wolf_master(card: Fenrir, mode: String) -> void:
+func _queue_fenrir_wolf_master(card: Fenrir, _mode: String) -> void:
 	if card == null or game_manager == null:
 		return
 	if not card.can_use_hand_ability(game_manager):
@@ -20772,15 +21139,22 @@ func _queue_fenrir_wolf_master(card: Fenrir, mode: String) -> void:
 		return
 	selected_card = null
 	placement_mode = ""
-	placement_container.visible = false
-	var network_lupines := card.get_valid_wolf_master_summons_after_shuffle(game_manager)
+	_match_placement_open = false
+	var network_lupines := card.get_valid_wolf_master_lupines(game_manager)
 	if network_lupines.is_empty():
-		_set_action_label_text("Wolf Master: no payable Lupines in deck.")
+		_set_action_label_text("Wolf Master: no Lupines in deck.")
 		update_ui()
 		return
 	_pending_wolf_master_source = card
 	var on_choose_network_lupine := func(network_lupine: Card) -> void:
-		_begin_wolf_master_summon(network_lupine, mode)
+		if game_input != null and _pending_wolf_master_source != null:
+			game_input.submit_action({
+				type = "wolf_master_summon",
+				fenrir_uid = _pending_wolf_master_source.uid,
+				lupine_uid = network_lupine.uid
+			})
+		_clear_wolf_master_summon()
+		update_ui()
 	var on_cancel_network_lupine := func() -> void:
 		_pending_wolf_master_source = null
 		_set_action_label_text("Wolf Master cancelled.")
@@ -20797,7 +21171,7 @@ func _begin_wolf_master_summon(card: Card, mode: String) -> void:
 	_pending_wolf_master_mode = mode
 	selected_card = null
 	placement_mode = ""
-	placement_container.visible = false
+	_match_placement_open = false
 	_set_action_label_text("Wolf Master: choose an empty friendly zone to summon " + card.card_name + " (" + mode.to_upper() + ").")
 	update_ui()
 
@@ -20807,6 +21181,9 @@ func _resolve_wolf_master_summon(zone: Zone) -> void:
 	if card == null or game_manager == null:
 		_clear_wolf_master_summon()
 		update_ui()
+		return
+	if zone != null and zone.zone_type == Zone.ZoneType.FRONTLINE and game_manager.creature_summons_require_reserve():
+		_set_action_label_text("Heavy Snow requires creatures to be summoned on the reserve line.")
 		return
 	if zone == null or zone.zone_owner != game_manager.current_player or zone.zone_type not in [Zone.ZoneType.FRONTLINE, Zone.ZoneType.RESERVE] or not zone.cards.is_empty():
 		_set_action_label_text("Wolf Master: choose an empty friendly zone.")
@@ -21622,19 +21999,25 @@ func _show_reclaimed_by_nature_prompt(data: Dictionary) -> void:
 			_show_reclaimed_by_nature_prompt(data)
 	var choose_first := func(first: Card) -> void:
 		var partners := CernunnosActive.get_acquire_partners(cards, first, budget)
+		if partners.is_empty():
+			submit.call([first.uid])
+			return
 		var choose_second := func(second: Card) -> void:
 			submit.call([first.uid, second.uid])
+		var finish := func() -> void:
+			submit.call([first.uid])
 		_show_card_selection_overlay(
 			"Choose a second card with %d levels left" % (budget - first.get_effective_level()),
-			partners, choose_second, _show_reclaimed_by_nature_prompt.bind(data),
-			"", "Choose again", true, false
+			partners, choose_second, finish,
+			"", "Acquire first card only", true, false
 		)
 	var skip := func() -> void:
 		submit.call([])
-	if cards.size() < 2:
+	if cards.is_empty():
+		skip.call()
 		return
 	_show_card_selection_overlay(
-		"Reclaimed by Nature: Choose two cards with up to %d combined levels" % budget,
+		"Reclaimed by Nature: Choose up to two cards with up to %d combined levels" % budget,
 		cards, choose_first, skip, "", "Skip", true, false
 	)
 
@@ -22617,6 +23000,102 @@ func _submit_gala_tura_choice(chosen_cards: Array, data: Dictionary) -> void:
 		_queue_gala_tura_destroyed_prompt(data)
 	update_ui()
 
+func _queue_nidhoggr_ravening_prompt(data: Dictionary) -> void:
+	if game_manager == null:
+		return
+	var card := game_manager.get_card_by_uid(str(data.get("source_uid", ""))) as Nidhoggr
+	if card == null:
+		return
+	var offered_uids: Array = data.get("target_uids", [])
+	var targets: Array[Card] = []
+	if not offered_uids.is_empty():
+		targets = _resolve_prompt_targets(card.get_valid_ravening_targets(game_manager), offered_uids)
+	_show_card_selection_overlay(
+		card.card_name + ": Ravening",
+		targets,
+		Callable(),
+		_submit_nidhoggr_ravening_choice.bind([], data),
+		"",
+		"Decline",
+		false,
+		true,
+		false,
+		"",
+		true,
+		Nidhoggr.RAVENING_MAX_CREATURES,
+		"Submit",
+		_submit_nidhoggr_ravening_choice.bind(data)
+	)
+	_nidhoggr_ravening_prompt_panel = _zone_overlay
+	if targets.is_empty():
+		_set_action_label_text(card.card_name + " has no graveyard creatures to consume. Choose Decline to continue.")
+	else:
+		_set_action_label_text("%s: click up to %d graveyard creatures to void, then Submit or Decline." % [card.card_name, Nidhoggr.RAVENING_MAX_CREATURES])
+	update_ui()
+
+func _submit_nidhoggr_ravening_choice(chosen_cards: Array, data: Dictionary) -> void:
+	var chosen_uids: Array[String] = []
+	for chosen_card: Card in chosen_cards:
+		chosen_uids.append(chosen_card.uid)
+	_hide_nidhoggr_ravening_prompt()
+	var submitted := game_input != null and game_input.submit_action({
+		"type": "nidhoggr_ravening_choice",
+		"source_uid": data.get("source_uid", ""),
+		"chosen_uids": chosen_uids,
+	})
+	if not submitted and _is_networked_client:
+		_queue_nidhoggr_ravening_prompt(data)
+	update_ui()
+
+func _begin_nidhoggr_consume_selection(card: Nidhoggr) -> void:
+	if card == null or game_manager == null:
+		return
+	var targets: Array[Card] = card.get_valid_consume_targets(game_manager)
+	if targets.is_empty():
+		_set_action_label_text(card.card_name + " has no other friendly creatures to consume.")
+		update_ui()
+		return
+	_show_card_selection_overlay(
+		card.card_name + ": Consume",
+		targets,
+		Callable(),
+		func() -> void:
+			_set_action_label_text("Cancelled " + card.card_name + " Consume.")
+			update_ui(),
+		"",
+		"Cancel",
+		false,
+		true,
+		false,
+		"",
+		true,
+		Nidhoggr.CONSUME_MAX_CREATURES,
+		"Consume",
+		func(chosen_cards: Array) -> void:
+			_submit_nidhoggr_consume_choice(card, chosen_cards)
+	)
+	_set_action_label_text("%s: click up to %d other friendly creatures to consume, then Consume or Cancel." % [card.card_name, Nidhoggr.CONSUME_MAX_CREATURES])
+	update_ui()
+
+func _submit_nidhoggr_consume_choice(card: Nidhoggr, chosen_cards: Array) -> void:
+	if card == null:
+		return
+	var chosen_uids: Array[String] = []
+	for chosen_card: Card in chosen_cards:
+		if chosen_card != null:
+			chosen_uids.append(chosen_card.uid)
+	if chosen_uids.is_empty():
+		_set_action_label_text("Select at least 1 creature for %s, or Cancel." % card.card_name)
+		call_deferred("_begin_nidhoggr_consume_selection", card)
+		return
+	if game_input == null:
+		return
+	game_input.submit_action({
+		"type": "activate_card_ability",
+		"source_uid": card.uid,
+		"option": {"target_uids": chosen_uids}
+	})
+
 func _queue_kur_jara_tree_of_life_destroy_prompt(card: KurJara) -> void:
 	if card == null or game_manager == null:
 		return
@@ -22694,7 +23173,7 @@ func _show_kur_jara_tree_of_life_prompt() -> void:
 
 	var target_name := card.get_tree_of_life_target_name(game_manager.get_feedback_viewer())
 	var info := Label.new()
-	info.text = "Choose %d friendly creature(s) to destroy. %s was resurrected for Tree of Life. Kur-Jara and that resurrected creature can both be chosen." % [
+	info.text = "Choose %d friendly creature(s) to sacrifice. %s was resurrected for Tree of Life. Kur-Jara and that resurrected creature can both be chosen." % [
 		choose_count,
 		target_name
 	]
@@ -22736,7 +23215,7 @@ func _show_kur_jara_tree_of_life_prompt() -> void:
 		for target in remaining_targets:
 			var captured_target := target
 			var choose_btn := Button.new()
-			choose_btn.text = "Destroy " + captured_target.card_name
+			choose_btn.text = "Sacrifice " + captured_target.card_name
 			choose_btn.pressed.connect(func() -> void:
 				if captured_target in _pending_kur_jara_selected:
 					return
@@ -22762,7 +23241,7 @@ func _show_kur_jara_tree_of_life_prompt() -> void:
 	)
 	vbox.add_child(resolve_btn)
 
-	_set_action_label_text(card.card_name + ": choose which friendly creatures Tree of Life destroys.")
+	_set_action_label_text(card.card_name + ": choose which friendly creatures Tree of Life sacrifices.")
 	update_ui()
 
 func _resolve_kur_jara_tree_of_life_prompt() -> void:
@@ -22798,6 +23277,11 @@ func _hide_gala_tura_prompt() -> void:
 	if _zone_overlay != null and _zone_overlay == _gala_tura_prompt_panel:
 		_dismiss_zone_overlay()
 	_gala_tura_prompt_panel = null
+
+func _hide_nidhoggr_ravening_prompt() -> void:
+	if _zone_overlay != null and _zone_overlay == _nidhoggr_ravening_prompt_panel:
+		_dismiss_zone_overlay()
+	_nidhoggr_ravening_prompt_panel = null
 
 func _resolve_foolish_optimism_prompt(
 	card: FoolishOptimism,
@@ -23290,9 +23774,6 @@ func _try_resolve_stupefy_target(card: Card) -> bool:
 		if game_manager.is_guardian_protected(card, source_stupefy):
 			_set_action_label_text(card.card_name + " is protected by Guardian!")
 			return true
-		if game_manager.is_immune_to_source(card, source_stupefy):
-			_set_action_label_text(card.card_name + " is immune to " + source_stupefy.card_name + "'s creature abilities this turn.")
-			return true
 		_queue_targeted_ability_action(source_stupefy, card)
 		awaiting_stupefy_target = false
 		stupefy_source = null
@@ -23387,9 +23868,6 @@ func _on_creature_ability_badge_clicked(card: Card) -> void:
 		update_ui()
 		return
 
-	if card is EnHeduAnnaScript:
-		_show_en_hedu_anna_prompt(card as EnHeduAnnaScript)
-		return
 	if card is HariiShamanScript:
 		_begin_harii_shaman_activation(card as HariiShamanScript)
 		return
@@ -23416,6 +23894,9 @@ func _on_creature_ability_badge_clicked(card: Card) -> void:
 	if card is ClayEatersScript:
 		_begin_clay_eaters_geophagia_selection(card as ClayEatersScript)
 		return
+	if card is Nidhoggr and not card.is_god:
+		_begin_nidhoggr_consume_selection(card as Nidhoggr)
+		return
 	if card.has_method("get_valid_targets"):
 		var targets: Array = card.get_valid_targets(game_manager)
 		if targets.is_empty():
@@ -23435,8 +23916,6 @@ func _on_creature_ability_badge_clicked(card: Card) -> void:
 func _on_creature_ability_option_badge_clicked(card: Card, ability: String) -> void:
 	if _game_finished or card == null or game_manager == null:
 		return
-	if _is_visual_linger_active():
-		return
 	var permits_priority_response := card is TheWhiteSerpent and ability == "medicine"
 	if permits_priority_response and _is_card_usable_for_priority(card):
 		_on_priority_response_chosen(card)
@@ -23444,7 +23923,7 @@ func _on_creature_ability_option_badge_clicked(card: Card, ability: String) -> v
 	if _has_pending_target_selection():
 		_show_target_cancel_prompt()
 		return
-	if _reject_non_priority_action_if_blocked(_replay_card_action(_on_creature_ability_option_badge_clicked, card, [ability]), "use " + card.card_name):
+	if _reject_badge_click_while_locked(card, _replay_card_action(_on_creature_ability_option_badge_clicked, card, [ability]), permits_priority_response):
 		return
 	if _has_active_modal_prompt():
 		_reject_modal_prompt_action()
@@ -23508,9 +23987,6 @@ func _on_context_creature_ability_pressed(card_uid: String) -> void:
 		_set_action_label_text(_get_activation_unavailable_text(card, card.card_name + " cannot activate right now."))
 		update_ui()
 		return
-	if card is EnHeduAnnaScript:
-		_show_en_hedu_anna_prompt(card as EnHeduAnnaScript)
-		return
 	if card is HariiShamanScript:
 		_begin_harii_shaman_activation(card as HariiShamanScript)
 		return
@@ -23531,6 +24007,16 @@ func _on_context_creature_ability_pressed(card_uid: String) -> void:
 		return
 	if card is ClayEatersScript:
 		_begin_clay_eaters_geophagia_selection(card as ClayEatersScript)
+		return
+	if card is Nidhoggr and not card.is_god:
+		_begin_nidhoggr_consume_selection(card as Nidhoggr)
+		return
+	# The Tezcatlipoca shift prompt is reached through a god-slot badge on the
+	# legacy board. Where that badge does not exist, this menu is the route.
+	if card.card_name == "Tezcatlipoca, Active God" \
+			and card.has_method("can_return_to_normal_god_form_after_shift") \
+			and bool(card.call("can_return_to_normal_god_form_after_shift")):
+		_show_tezcatlipoca_shift_prompt(card)
 		return
 	if card.has_method("get_valid_targets"):
 		var targets: Array = card.get_valid_targets(game_manager)
@@ -23708,7 +24194,7 @@ func _on_board_card_pressed(card: Card) -> void:
 			and not awaiting_spell_target:
 		selected_card = null
 		placement_mode = ""
-		placement_container.visible = false
+		_match_placement_open = false
 
 	if selected_card != null and selected_card.card_type == Card.CardType.SPELL \
 			and not awaiting_spell_target:
@@ -23816,11 +24302,6 @@ func _on_board_card_pressed(card: Card) -> void:
 	if card.card_type != Card.CardType.CREATURE:
 		_indicated_move_card = null
 		_set_action_label_text("That card cannot perform an action.")
-		return
-
-	if card is EnHeduAnnaScript and game_manager.get_creature_ability_activation_block_reason(card).is_empty() \
-			and card.can_activate(game_manager):
-		_show_en_hedu_anna_prompt(card as EnHeduAnnaScript)
 		return
 
 	game_input.submit_action({
@@ -24131,9 +24612,6 @@ func _on_all_attack_followers_pressed() -> void:
 	if game_manager.turn_number <= 1:
 		_set_action_label_text("Cannot attack on the first turn!")
 		return
-	if game_manager.attack_restrictions.has(game_manager.current_player):
-		_set_action_label_text(match_manager.get_player_attack_restriction_reason(game_manager.current_player))
-		return
 
 	var attackers: Array[Card] = []
 	for zone in game_manager.current_player.frontline_zones:
@@ -24144,7 +24622,10 @@ func _on_all_attack_followers_pressed() -> void:
 			attackers.append(card)
 
 	if attackers.is_empty():
-		_set_action_label_text("No eligible frontline creatures available to attack")
+		if game_manager.attack_restrictions.has(game_manager.current_player):
+			_set_action_label_text(match_manager.get_player_attack_restriction_reason(game_manager.current_player))
+		else:
+			_set_action_label_text("No eligible frontline creatures available to attack")
 		return
 
 	_queued_attackers = attackers
@@ -24200,6 +24681,9 @@ func _play_incorporeal_fade_from_rejection(reason: String) -> void:
 
 func _submit_attack_request(attacker: Card, target) -> bool:
 	if attacker == null:
+		return false
+	if not attacker.can_attack_from_current_position(target):
+		_set_action_label_text(attacker.card_name + " can only attack creatures and structures from the Reserve line.")
 		return false
 	_incorporeal_rejection_handled = false
 	var target_id := ""
@@ -24779,10 +25263,10 @@ func _input(event: InputEvent) -> void:
 		elif event is InputEventKey:
 			get_viewport().set_input_as_handled()
 		return
-	if _try_handle_card_priority_toggle_input(event):
+	if not _legacy_board_detached and _try_handle_card_priority_toggle_input(event):
 		get_viewport().set_input_as_handled()
 		return
-	if _try_handle_hermes_priority_toggle_input(event):
+	if not _legacy_board_detached and _try_handle_hermes_priority_toggle_input(event):
 		get_viewport().set_input_as_handled()
 		return
 	if _handle_priority_full_control_shortcut(event):
@@ -24813,6 +25297,11 @@ func _input(event: InputEvent) -> void:
 	_note_priority_prompt_input_activity(event)
 	if _try_handle_escape_key(event):
 		return
+	if _uses_forest_presentation():
+		var forest_live = _forest_backdrop.get("_live")
+		if is_instance_valid(forest_live) and forest_live.call("handle_hand_drag_stance_input", event):
+			get_viewport().set_input_as_handled()
+			return
 	if _try_handle_hand_creature_drag_preview_modifier(event):
 		return
 	if _try_handle_reinforcement_card_drag_input(event):
@@ -24912,8 +25401,7 @@ func _maybe_show_devour_cancel_prompt_after_invalid_click() -> void:
 	_show_devour_cancel_prompt()
 
 func _is_priority_prompt_visible() -> bool:
-	var panel = _get_priority_seal()
-	return panel != null and panel.visible and panel.is_visible_in_tree()
+	return _match_priority_open and is_visible_in_tree()
 
 func _is_intercept_prompt_visible() -> bool:
 	var panel = get_node_or_null("InterceptPromptPanel")
@@ -24957,7 +25445,7 @@ func _recover_stalled_priority_state() -> bool:
 	_priority_recovery_in_progress = true
 	if _stack_resolution_paused:
 		if _can_auto_resume_paused_stack_resolution():
-			_resume_after_deferred_resolution(_consume_resolution_feedback(action_label.text))
+			_resume_after_deferred_resolution(_consume_resolution_feedback(_match_action_message))
 			_priority_recovery_in_progress = false
 			return true
 		_priority_recovery_in_progress = false
@@ -25456,6 +25944,8 @@ func _get_board_drag_attack_after_reveal_cancel_reason(attacker: Card, attack_ta
 		return "Attack cancelled: " + reason if reason.strip_edges() != "" else "Attack cancelled: the attacker can no longer attack."
 	if attack_target == null:
 		return "Attack cancelled: the target is no longer available."
+	if not attacker.can_attack_from_current_position(attack_target):
+		return "Attack cancelled: the attacker cannot attack that target from its current row."
 	var attacker_controller := attacker.get_controller()
 	if attack_target is Card:
 		var target_card := attack_target as Card
@@ -25541,6 +26031,8 @@ func _can_auto_switch_drag_attacker(card: Card) -> bool:
 func _try_auto_switch_drag_attack(card: Card, attack_target) -> bool:
 	if not _can_auto_switch_drag_attacker(card):
 		return false
+	if not card.can_attack_from_current_position(attack_target):
+		return false
 	if attack_target is Card:
 		var target_card := attack_target as Card
 		if not game_manager.can_cards_engage_each_other(card, target_card):
@@ -25608,7 +26100,7 @@ func _get_attack_block_reason(attacker: Card) -> String:
 		return "Cannot attack on the first turn!"
 	if not attacker.can_take_major_creature_action():
 		return _get_card_name_safe(attacker, "That creature") + " has already acted this turn."
-	if game_manager.attack_restrictions.has(attacker.get_controller()):
+	if game_manager.attack_restrictions.has(attacker.get_controller()) and not attacker.cannot_be_prevented_from_attacking():
 		return "Cannot attack! Restricted for " + str(game_manager.attack_restrictions[attacker.get_controller()].turns) + " more turns."
 	return ""
 
@@ -26021,8 +26513,7 @@ func _get_declared_attack_partner(attacker: Card) -> Card:
 func _can_continue_declared_attack(attacker: Card) -> bool:
 	return attacker != null \
 		and attacker.card_type == Card.CardType.CREATURE \
-		and attacker.current_zone != null \
-		and attacker.current_zone.zone_type == Zone.ZoneType.FRONTLINE \
+		and attacker.can_attack_from_current_position() \
 		and attacker.is_in_attacking_stance()
 func _is_real_network_host() -> bool:
 	return headless_match_host != null \
@@ -26099,16 +26590,31 @@ func _broadcast_intercept_offered(possible_interceptors: Array[Card]) -> void:
 		network_manager.broadcast_event_to_peer(peer_id, "intercept_offered", event_data)
 
 func show_no_intercept_button() -> void:
-	_remove_no_intercept_button()
-	_no_intercept_btn = Button.new()
-	_no_intercept_btn.text = "No Intercept - Allow Attack"
-	_no_intercept_btn.pressed.connect(_on_no_intercept_pressed)
-	enemy_board_container.add_child(_no_intercept_btn)
+	_set_match_no_intercept_choice("No Intercept - Allow Attack", false)
 
 func _remove_no_intercept_button() -> void:
-	if _no_intercept_btn and is_instance_valid(_no_intercept_btn):
+	_set_match_no_intercept_choice("", false)
+
+## The offer is match state. Forest presents it as a choice and the legacy
+## board mirrors it as a button on the enemy board.
+func _set_match_no_intercept_choice(label: String, equipment: bool) -> void:
+	_match_no_intercept_label = label
+	_match_no_intercept_equipment = equipment
+	if _no_intercept_btn != null and is_instance_valid(_no_intercept_btn):
 		_no_intercept_btn.queue_free()
 	_no_intercept_btn = null
+	if label.is_empty() or _legacy_board_detached:
+		return
+	_no_intercept_btn = Button.new()
+	_no_intercept_btn.text = label
+	_no_intercept_btn.pressed.connect(_on_no_intercept_choice_pressed)
+	enemy_board_container.add_child(_no_intercept_btn)
+
+func _on_no_intercept_choice_pressed() -> void:
+	if _match_no_intercept_equipment:
+		resolve_pending_equip_action(null)
+	else:
+		_on_no_intercept_pressed()
 
 func _on_no_intercept_pressed() -> void:
 	selected_interceptor = null
@@ -26142,11 +26648,7 @@ func check_for_possible_intercepts_for_equip_action() -> void:
 		resolve_pending_equip_action(null)
 
 func _show_no_intercept_equip_button() -> void:
-	_remove_no_intercept_button()
-	_no_intercept_btn = Button.new()
-	_no_intercept_btn.text = "No Intercept â€” Allow " + _pending_equip_action.capitalize()
-	_no_intercept_btn.pressed.connect(func(): resolve_pending_equip_action(null))
-	enemy_board_container.add_child(_no_intercept_btn)
+	_set_match_no_intercept_choice("No Intercept - Allow " + _pending_equip_action.capitalize(), true)
 
 func resolve_pending_equip_action(interceptor: Card) -> void:
 	_remove_no_intercept_button()
@@ -26597,6 +27099,14 @@ func _layout_priority_seal() -> void:
 
 func _show_priority_seal(priority_text: String, action_message: String, has_responses: bool) -> void:
 	_visible_priority_prompt_has_responses = has_responses
+	_match_priority_open = true
+	_match_priority_title = priority_text
+	_match_priority_action = action_message
+	if _legacy_board_detached:
+		_sync_network_turn_controls()
+		_sync_visual_linger_input_blocker()
+		_arm_priority_prompt_timeout()
+		return
 	var seal = _get_priority_seal()
 	if seal == null:
 		seal = PrioritySealButtonScript.new()
@@ -26604,6 +27114,7 @@ func _show_priority_seal(priority_text: String, action_message: String, has_resp
 		seal.pressed.connect(_on_priority_pass_pressed)
 		seal.z_as_relative = false
 		seal.z_index = PRIORITY_SEAL_Z_INDEX
+		seal.mouse_filter = Control.MOUSE_FILTER_STOP
 		add_child(seal)
 		seal.size = seal.get_combined_minimum_size()
 	seal.has_responses = has_responses
@@ -26643,6 +27154,7 @@ func _get_priority_phase_name() -> String:
 	return ""
 
 func _hide_priority_prompt() -> void:
+	_match_priority_open = false
 	_pending_local_priority_prompt_signature.clear()
 	_visible_priority_prompt_signature.clear()
 	_visible_priority_prompt_has_responses = false
@@ -26951,8 +27463,7 @@ func _get_retreat_opponent(ask_card: Askelladen, attacker: Card, defender: Card)
 func _is_askelladen_retreat_candidate(ask_card: Askelladen, other_card: Card) -> bool:
 	return ask_card != null \
 		and other_card != null \
-		and not ask_card.is_face_down \
-		and not ask_card.abilities_suppressed() \
+		and not ask_card.abilities_suppressed_by_effects() \
 		and not game_manager.is_immune_to_source(other_card, ask_card, false) \
 		and other_card.get_effective_speed() <= ask_card.get_effective_speed()
 
@@ -27111,12 +27622,19 @@ func _get_retreat_prompt_anchor_global() -> Vector2:
 	if game_manager != null and not _pending_retreat_opposing_uid.is_empty():
 		opposing_card = game_manager.get_card_by_uid(_pending_retreat_opposing_uid)
 	if opposing_card != null:
-		var zone_ui := _get_zone_ui_for_zone(opposing_card.current_zone)
-		if zone_ui != null and is_instance_valid(zone_ui) and zone_ui.is_visible_in_tree():
-			var zone_rect := zone_ui.get_card_visual_global_rect()
-			if zone_rect.size.x > 0.0 and zone_rect.size.y > 0.0:
-				return Vector2(zone_rect.get_center().x, zone_rect.end.y + RETREAT_PROMPT_CARD_GAP)
-	if board_separator != null and is_instance_valid(board_separator):
+		if _legacy_board_detached:
+			# Forest presents the card; anchor beneath its slot when measured.
+			# The legacy separator is parked off-tree and cannot place it.
+			var forest_rect := _get_forest_zone_rect(opposing_card.current_zone)
+			if forest_rect.size.x > 0.0 and forest_rect.size.y > 0.0:
+				return Vector2(forest_rect.get_center().x, forest_rect.end.y + RETREAT_PROMPT_CARD_GAP)
+		else:
+			var zone_ui := _get_zone_ui_for_zone(opposing_card.current_zone)
+			if zone_ui != null and is_instance_valid(zone_ui) and zone_ui.is_visible_in_tree():
+				var zone_rect := zone_ui.get_card_visual_global_rect()
+				if zone_rect.size.x > 0.0 and zone_rect.size.y > 0.0:
+					return Vector2(zone_rect.get_center().x, zone_rect.end.y + RETREAT_PROMPT_CARD_GAP)
+	if board_separator != null and is_instance_valid(board_separator) and not _legacy_board_detached:
 		return board_separator.get_global_rect().get_center()
 	return get_viewport_rect().get_center()
 
@@ -27210,16 +27728,22 @@ func _draw_retreat_preview() -> void:
 	var opposing_card := game_manager.get_card_by_uid(_pending_retreat_opposing_uid)
 	if asker == null or opposing_card == null:
 		return
-	var ask_zone := _get_zone_ui_for_zone(asker.current_zone)
-	var opposing_zone := _get_zone_ui_for_zone(opposing_card.current_zone)
-	if ask_zone == null or opposing_zone == null:
-		return
-	if not ask_zone.is_visible_in_tree() or not opposing_zone.is_visible_in_tree():
-		return
-
 	var to_preview := _retreat_preview_layer.get_global_transform().affine_inverse()
-	var first_rect := to_preview * ask_zone.get_card_visual_global_rect()
-	var second_rect := to_preview * opposing_zone.get_card_visual_global_rect()
+	var first_rect: Rect2
+	var second_rect: Rect2
+	if _legacy_board_detached:
+		# Forest presents both cards; outline their measured slots.
+		first_rect = to_preview * _get_forest_zone_rect(asker.current_zone)
+		second_rect = to_preview * _get_forest_zone_rect(opposing_card.current_zone)
+	else:
+		var ask_zone := _get_zone_ui_for_zone(asker.current_zone)
+		var opposing_zone := _get_zone_ui_for_zone(opposing_card.current_zone)
+		if ask_zone == null or opposing_zone == null:
+			return
+		if not ask_zone.is_visible_in_tree() or not opposing_zone.is_visible_in_tree():
+			return
+		first_rect = to_preview * ask_zone.get_card_visual_global_rect()
+		second_rect = to_preview * opposing_zone.get_card_visual_global_rect()
 	if not first_rect.has_area() or not second_rect.has_area():
 		return
 
@@ -27256,18 +27780,28 @@ func _get_retreat_arrow_edge(card_rect: Rect2, target: Vector2) -> Vector2:
 	return center + offset / edge_ratio if edge_ratio > 0.0 else center
 
 func _get_retreat_deck_for_card(card: Card) -> DrawDeckButtonScript:
-	if card == null:
-		return null
-	var deck_owner := card.card_owner
-	var owner_index := int(_pending_retreat_deck_owner_indices.get(str(card.uid), -1))
-	if owner_index >= 0 and owner_index < game_manager.players.size():
-		deck_owner = game_manager.players[owner_index]
+	var deck_owner := _get_retreat_deck_owner_for_card(card)
 	if deck_owner == null:
 		return null
 	var deck: DrawDeckButtonScript = draw_button if deck_owner == _get_display_player() else _opponent_draw_deck
 	if deck == null or not deck.is_visible_in_tree():
 		return null
 	return deck
+
+func _get_retreat_deck_owner_for_card(card: Card) -> Player:
+	if card == null:
+		return null
+	var deck_owner := card.card_owner
+	var owner_index := int(_pending_retreat_deck_owner_indices.get(str(card.uid), -1))
+	if owner_index >= 0 and owner_index < game_manager.players.size():
+		deck_owner = game_manager.players[owner_index]
+	return deck_owner
+
+## The deck a retreat would return the card to. Forest presents decks as 3D
+## stacks rather than deck buttons, so its preview aims at the zone instead.
+func _get_retreat_deck_zone_for_card(card: Card) -> Zone:
+	var deck_owner := _get_retreat_deck_owner_for_card(card)
+	return deck_owner.deck_zone if deck_owner != null else null
 
 func _sync_retreat_deck_highlights() -> void:
 	var first_deck: DrawDeckButtonScript = null
@@ -27280,10 +27814,17 @@ func _sync_retreat_deck_highlights() -> void:
 			deck_button.slot_highlighted = deck_button == first_deck or deck_button == second_deck
 
 func _draw_retreat_deck_arrow(card: Card, card_rect: Rect2, to_preview: Transform2D, bend_side: float) -> void:
-	var deck := _get_retreat_deck_for_card(card)
-	if deck == null:
-		return
-	var end := to_preview * (deck.get_global_transform() * deck.get_bottom_card_long_side_center())
+	var end: Vector2
+	if _legacy_board_detached:
+		var deck_rect := to_preview * _get_forest_zone_rect(_get_retreat_deck_zone_for_card(card))
+		if not deck_rect.has_area():
+			return
+		end = deck_rect.get_center()
+	else:
+		var deck := _get_retreat_deck_for_card(card)
+		if deck == null:
+			return
+		end = to_preview * (deck.get_global_transform() * deck.get_bottom_card_long_side_center())
 	if card_rect.has_point(end):
 		return
 	var start := _get_retreat_arrow_edge(card_rect, end)
@@ -27922,6 +28463,81 @@ func _resolve_byggvir_reveal_option(option: Dictionary) -> void:
 	_set_action_label_text("Could not submit the match decision. Please try again.")
 	update_ui()
 	return
+
+func _show_radiate_reveal_prompt(data: Dictionary) -> void:
+	_hide_radiate_reveal_prompt()
+	_radiate_reveal_prompt_data = data.duplicate(true)
+	var panel := PanelContainer.new()
+	panel.name = "RadiateRevealPrompt"
+	_radiate_reveal_prompt_panel = panel
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.15, 0.10, 0.06, 0.97)
+	style.border_color = Color(0.89, 0.72, 0.42)
+	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+		style.set_border_width(side as Side, 2)
+	panel.add_theme_stylebox_override("panel", style)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 8)
+	panel.add_child(content)
+	var heading := Label.new()
+	heading.text = "Radiate - choose which Reveal abilities resolve"
+	content.add_child(heading)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(460, 220)
+	content.add_child(scroll)
+	var choices := VBoxContainer.new()
+	scroll.add_child(choices)
+	var checks: Array[CheckBox] = []
+	for target_uid in data.get("target_uids", []):
+		var target := game_manager.get_card_by_uid(str(target_uid))
+		var check := CheckBox.new()
+		check.text = target.card_name if target != null else str(target_uid)
+		if target != null and target.current_zone != null:
+			check.text += " (" + str(Zone.ZoneType.keys()[target.current_zone.zone_type]).capitalize() + ")"
+			check.tooltip_text = target.get_inline_ability_summary()
+			if target.current_zone.zone_type == Zone.ZoneType.DECK:
+				check.text += " #%d" % (target.current_zone.cards.find(target) + 1)
+		check.set_meta("target_uid", str(target_uid))
+		choices.add_child(check)
+		checks.append(check)
+	var submit := Button.new()
+	submit.text = "Resolve selected (decline the rest)"
+	submit.pressed.connect(func():
+		var selected: Array[String] = []
+		for check in checks:
+			if check.button_pressed:
+				selected.append(str(check.get_meta("target_uid")))
+		_submit_radiate_reveal_choices(selected)
+	)
+	content.add_child(submit)
+	add_child(panel)
+	_promote_transient_ui(panel)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	panel.offset_left = -260
+	panel.offset_right = 260
+	panel.offset_top = -170
+	panel.offset_bottom = 170
+
+func _hide_radiate_reveal_prompt() -> void:
+	if is_instance_valid(_radiate_reveal_prompt_panel):
+		_radiate_reveal_prompt_panel.hide()
+		_radiate_reveal_prompt_panel.queue_free()
+	_radiate_reveal_prompt_panel = null
+	_radiate_reveal_prompt_data.clear()
+
+func _submit_radiate_reveal_choices(selected: Array) -> void:
+	if _radiate_reveal_prompt_data.is_empty():
+		return
+	var command := {
+		"type": "dellingr_radiate_reveal_choice",
+		"source_uid": str(_radiate_reveal_prompt_data.get("source_uid", "")),
+		"target_uids": selected,
+	}
+	if _radiate_reveal_prompt_data.has("_prompt_id"):
+		command["_prompt_id"] = _radiate_reveal_prompt_data["_prompt_id"]
+	_hide_radiate_reveal_prompt()
+	_submit_prompt_choice_command(command)
+	update_ui()
 
 func _show_celestial_mischief_choice_prompt(spell: CelestialMischief, options: Array) -> void:
 	_hide_celestial_mischief_choice_prompt()
@@ -29265,90 +29881,6 @@ func _resolve_erlqueens_nightingale_shift(return_to_hand_after_shift: bool) -> v
 		option = {return_to_hand = return_to_hand_after_shift}
 	})
 
-func _show_en_hedu_anna_prompt(card: EnHeduAnnaScript) -> void:
-	_hide_en_hedu_anna_prompt()
-	if game_manager == null or card == null:
-		return
-	if not card.can_activate(game_manager):
-		_set_action_label_text(_get_activation_unavailable_text(card, card.card_name + " cannot use Exaltation right now."))
-		update_ui()
-		return
-
-	_pending_en_hedu_anna = card
-	var options: Array[Dictionary] = card.get_exaltation_options()
-
-	var panel := PanelContainer.new()
-	panel.name = "EnHeduAnnaPromptPanel"
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.15, 0.11, 0.07, 0.97)
-	style.border_color = Color(0.92, 0.80, 0.56, 0.95)
-	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-		style.set_border_width(side as Side, 2)
-	panel.add_theme_stylebox_override("panel", style)
-	panel.custom_minimum_size = Vector2(470, 0)
-
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 8)
-	panel.add_child(vbox)
-
-	var title := Label.new()
-	title.text = card.card_name
-	title.add_theme_font_size_override("font_size", 14)
-	vbox.add_child(title)
-
-	var info := Label.new()
-	info.text = "Choose an Exaltation bonus. %s cannot attack, be destroyed, or be targeted until the end of the next turn." % card.card_name
-	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	vbox.add_child(info)
-
-	for option in options:
-		var btn := Button.new()
-		btn.text = card.get_exaltation_option_label(option)
-		btn.pressed.connect(_resolve_en_hedu_anna_exaltation.bind(option))
-		vbox.add_child(btn)
-
-	var decline_btn := Button.new()
-	decline_btn.text = "Decline"
-	decline_btn.pressed.connect(_decline_en_hedu_anna_exaltation)
-	vbox.add_child(decline_btn)
-
-	add_child(panel)
-	_promote_transient_ui(panel)
-	panel.anchor_left = 0.5
-	panel.anchor_right = 0.5
-	panel.anchor_top = 0.5
-	panel.anchor_bottom = 0.5
-	panel.offset_left = -235
-	panel.offset_right = 235
-	panel.offset_top = -110
-	panel.offset_bottom = 120
-
-func _hide_en_hedu_anna_prompt() -> void:
-	var panel := get_node_or_null("EnHeduAnnaPromptPanel")
-	if panel:
-		panel.visible = false
-		panel.queue_free()
-	_pending_en_hedu_anna = null
-
-func _resolve_en_hedu_anna_exaltation(option: Dictionary) -> void:
-	var card := _pending_en_hedu_anna
-	_hide_en_hedu_anna_prompt()
-	if card == null:
-		update_ui()
-		return
-	if _submit_prompt_choice_command({type = "en_hedu_anna_exaltation", source_uid = card.uid, option = option}):
-		update_ui()
-		return
-	_set_action_label_text("Could not submit the match decision. Please try again.")
-	update_ui()
-	return
-
-func _decline_en_hedu_anna_exaltation() -> void:
-	var card := _pending_en_hedu_anna
-	_hide_en_hedu_anna_prompt()
-	_set_action_label_text((card.card_name if card != null else "En-hedu-anna") + " cancelled Exaltation.")
-	update_ui()
-
 func _hide_blessed_knights_prompt() -> void:
 	var panel := get_node_or_null("BlessedKnightsPromptPanel")
 	if panel:
@@ -30272,6 +30804,7 @@ func _dismiss_transient_prompts(clear_required_prompts: bool = true) -> void:
 	_clear_pending_retreat_state()
 	_hide_hati_prompt()
 	_hide_gala_tura_prompt()
+	_hide_nidhoggr_ravening_prompt()
 	_hide_kur_jara_tree_of_life_prompt()
 	_hide_compelled_attack_prompt()
 	_hide_tezcatlipoca_shift_prompt()
@@ -30291,10 +30824,10 @@ func _dismiss_transient_prompts(clear_required_prompts: bool = true) -> void:
 	_hide_sharur_escape_prompt()
 	_hide_wheel_of_fire_turn_start_prompt()
 	_hide_byggvir_reveal_prompt()
+	_hide_radiate_reveal_prompt()
 	_hide_celestial_mischief_choice_prompt()
 	_hide_gawain_healing_hands_prompt()
 	_hide_harii_shaman_prompt()
-	_hide_en_hedu_anna_prompt()
 	_hide_erlqueens_nightingale_prompt()
 	_clear_hunting_tactics_prompt_state()
 	_hide_breidablik_prompt()
@@ -30550,6 +31083,9 @@ func _play_field_effect(effect_name: String, source_uid: String) -> void:
 	if effect_name == "ragnarok":
 		_play_ragnarok_effect(source_uid)
 		return
+	if effect_name == "the_deluge":
+		_play_deluge_effect(source_uid)
+		return
 	if effect_name != "occult_singularity" or _game_finished or _series_between_games_active:
 		return
 	var board := _get_singularity_board_geometry()
@@ -30590,6 +31126,43 @@ func _play_ragnarok_effect(source_uid: String) -> void:
 	_queue_board_effect(effect, source_uid)
 	_sync_visual_linger_input_blocker()
 
+func _play_deluge_effect(source_uid: String) -> void:
+	if _game_finished or _series_between_games_active or game_manager == null:
+		return
+	if _uses_forest_presentation():
+		var forest_live = _forest_backdrop.get("_live")
+		if is_instance_valid(forest_live) and bool(forest_live.call("play_the_deluge_wave", source_uid)):
+			return
+	var board := _get_singularity_board_geometry()
+	if board.is_empty():
+		return
+	for active_effect in _active_board_effects:
+		if is_instance_valid(active_effect) and active_effect.get_script() == DelugeWaveEffectScript:
+			return
+	var effect := DelugeWaveEffectScript.new()
+	effect.name = "DelugeWaveEffect"
+	add_child(effect)
+	effect.z_as_relative = false
+	effect.z_index = HAND_OVERLAY_Z_INDEX + 16
+	effect.tree_exited.connect(_on_board_effect_finished.bind(effect), CONNECT_ONE_SHOT)
+	effect.departure_requested.connect(_on_deluge_departure_requested.bind(effect))
+	effect.play(source_uid, _get_singularity_board_geometry)
+	_queue_board_effect(effect, source_uid)
+	_sync_visual_linger_input_blocker()
+
+func _on_deluge_departure_requested(card_uid: String, tumble_turns: float, effect: Control) -> void:
+	var animation := _card_grave_animations.get(card_uid) as Control
+	if not is_instance_valid(animation) or not _pending_grave_flights.has(card_uid):
+		return
+	if not animation.has_meta("grave_sequence_controller"):
+		return
+	if animation.get_meta("grave_sequence_controller") != effect:
+		return
+	_pending_grave_flights.erase(card_uid)
+	animation.remove_meta("grave_sequence_controller")
+	animation.set_tumble(tumble_turns)
+	animation.release(true)
+
 func _get_singularity_board_geometry() -> Dictionary:
 	if game_manager == null:
 		return {}
@@ -30626,6 +31199,99 @@ func _sync_singularity_resolution() -> void:
 				still_resolving = true
 		if not still_resolving:
 			effect.finish_resolution()
+
+func _on_poison_effect_requested(target: Card, source: Card) -> void:
+	if _is_networked_client or target == null or target.current_zone == null:
+		return
+	var zone := target.current_zone
+	if zone.zone_type == Zone.ZoneType.HAND and zone.zone_owner != _get_display_player():
+		return
+	var source_zone := {}
+	var source_uid := ""
+	if source != null and source.current_zone != null:
+		var origin := source.current_zone
+		var viewer := _get_display_player()
+		var visible_source := origin.zone_owner == viewer or not source.is_hidden_from_viewer(viewer)
+		if origin.zone_type == Zone.ZoneType.HAND and origin.zone_owner != viewer:
+			visible_source = source.is_revealed_in_hand() or source.is_revealed_to_all()
+		if visible_source:
+			source_zone = CardAction._zone_to_dict(origin, game_manager)
+			if origin.zone_type == Zone.ZoneType.HAND:
+				source_uid = source.uid
+	var known_target := zone.zone_owner == _get_display_player() or not target.is_hidden_from_viewer(_get_display_player())
+	_play_poison_effect(CardAction._zone_to_dict(zone, game_manager), target.uid, source_zone, source_uid, GameEventBroadcaster.poison_visual_snapshot(target, known_target))
+
+
+func _get_poison_effect_geometry(zone: Zone, card_uid: String) -> Dictionary:
+	if zone == null:
+		return {}
+	if zone.zone_type != Zone.ZoneType.HAND:
+		return _get_zone_effect_geometry(zone)
+	var card := game_manager.get_card_by_uid(card_uid)
+	if card == null:
+		return {}
+	if _uses_forest_presentation():
+		var forest_live = _forest_backdrop.get("_live")
+		if is_instance_valid(forest_live):
+			var rect: Rect2 = forest_live.call("hand_card_screen_rect", card)
+			if rect.has_area():
+				return {"center": get_global_transform().affine_inverse() * rect.get_center(), "size": rect.size}
+		return {}
+	return _get_grave_card_source(card, zone)
+
+
+func _get_poison_follow_center(card_uid: String) -> Vector2:
+	if game_manager == null:
+		return Vector2.INF
+	var card := game_manager.get_card_by_uid(card_uid)
+	if card == null or card.current_zone == null:
+		return Vector2.INF
+	if not card.current_zone.is_board_zone() and card.current_zone.zone_type != Zone.ZoneType.HAND:
+		return Vector2.INF
+	var geometry := _get_poison_effect_geometry(card.current_zone, card_uid)
+	return geometry.get("center", Vector2.INF)
+
+
+func _play_poison_effect(zone_data: Dictionary, target_uid: String = "", source_zone_data: Dictionary = {}, source_uid: String = "", target_snapshot: Dictionary = {}) -> void:
+	if _game_finished or _series_between_games_active or game_manager == null:
+		return
+	var zone := CardAction._dict_to_zone(zone_data, game_manager)
+	if zone == null:
+		return
+	var origin := CardAction._dict_to_zone(source_zone_data, game_manager)
+	var key := str(source_zone_data) + ":" + source_uid + ":" + str(zone_data) + ":" + target_uid
+	var now := Time.get_ticks_msec()
+	if now - int(_poison_effect_times.get(key, -10000)) < 300:
+		return
+	var forest_live: Node = null
+	var visual_uid := target_uid
+	if _uses_forest_presentation():
+		forest_live = _forest_backdrop.get("_live")
+		if is_instance_valid(forest_live):
+			visual_uid = forest_live.call("hold_poison_target", zone, target_snapshot)
+			if forest_live.call("play_directed_poison", origin, zone, visual_uid):
+				_poison_effect_times[key] = now
+				return
+	var geometry := _get_poison_effect_geometry(zone, target_uid)
+	if geometry.is_empty():
+		if is_instance_valid(forest_live) and not visual_uid.is_empty():
+			forest_live.call("poison_impact_landed", visual_uid)
+		return
+	var source_geometry := _get_poison_effect_geometry(origin, source_uid)
+	if source_geometry.is_empty() and origin != null and origin.zone_type == Zone.ZoneType.HAND:
+		var hand_rect := _get_hand_overlay_rect() if origin.zone_owner == _get_display_player() else _get_enemy_hand_overlay_rect()
+		if hand_rect.has_area():
+			source_geometry = {"center": hand_rect.get_center(), "size": hand_rect.size}
+	_poison_effect_times[key] = now
+	var effect := PoisonSplashEffectScript.new()
+	effect.name = "PoisonSplashEffect"
+	add_child(effect)
+	effect.z_as_relative = false
+	effect.z_index = HAND_OVERLAY_Z_INDEX + 20
+	if is_instance_valid(forest_live) and not visual_uid.is_empty():
+		effect.impact_landed.connect(Callable(forest_live, "poison_impact_landed").bind(visual_uid), CONNECT_ONE_SHOT)
+	effect.play(geometry, source_geometry, Callable(self, "_get_poison_follow_center").bind(target_uid) if not target_uid.is_empty() else Callable())
+
 
 func _on_card_effect_requested(effect_name: String, target_zone: Zone, source_zone: Zone, source_uid: String) -> void:
 	if not _is_networked_client and game_manager != null:
@@ -30694,6 +31360,10 @@ func _play_snowball_throw(source_zone: Dictionary, target_zone: Dictionary, sour
 	_sync_visual_linger_input_blocker()
 
 func _on_snowball_impact_landed(card_uid: String, placed_turn: int) -> void:
+	if _uses_forest_presentation():
+		var forest_live = _forest_backdrop.get("_live")
+		if is_instance_valid(forest_live):
+			forest_live.call("sync_after_projectile_impact")
 	if game_manager == null:
 		return
 	var card := game_manager.get_card_by_uid(card_uid)
@@ -30701,7 +31371,7 @@ func _on_snowball_impact_landed(card_uid: String, placed_turn: int) -> void:
 		var zone_ui := _get_zone_ui_for_zone(card.current_zone)
 		if is_instance_valid(zone_ui):
 			zone_ui._on_visual_state_card_changed()
-			_show_snowball_strength_popup(card.current_zone)
+		_show_snowball_strength_popup(card.current_zone)
 	var pile := _ensure_snowball_pile(card_uid, placed_turn)
 	if pile != null:
 		pile.hit_count += 1
@@ -30827,7 +31497,17 @@ func _get_card_effect_geometry(target_zone: Dictionary) -> Dictionary:
 		return {}
 	return _get_zone_effect_geometry(CardAction._dict_to_zone(target_zone, game_manager))
 
+func _get_forest_zone_rect(zone: Zone) -> Rect2:
+	if _uses_forest_presentation():
+		return _forest_backdrop.call("zone_screen_rect", zone)
+	return Rect2()
+
 func _get_zone_effect_geometry(zone: Zone) -> Dictionary:
+	if _uses_forest_presentation():
+		var rect := _get_forest_zone_rect(zone)
+		if rect.has_area():
+			return {"center": get_global_transform().affine_inverse() * rect.get_center(), "size": rect.size, "z_index": TRANSIENT_UI_Z_INDEX - 2}
+		return {}
 	var zone_ui := _get_zone_ui_for_zone(zone)
 	if not is_instance_valid(zone_ui) or not zone_ui.is_visible_in_tree():
 		return {}
@@ -30845,6 +31525,12 @@ func _get_meteor_storm_geometry(target_player_index: int) -> Array[Rect2]:
 		return rectangles
 	var target_player := game_manager.players[target_player_index]
 	var inverse_transform := get_global_transform().affine_inverse()
+	if _uses_forest_presentation():
+		for zone in target_player.frontline_zones + target_player.reserve_zones:
+			var rect := _get_forest_zone_rect(zone)
+			if rect.has_area():
+				rectangles.append(inverse_transform * rect)
+		return rectangles
 	for raw_zone_ui in _board_zone_uis + _enemy_zone_uis:
 		var zone_ui := raw_zone_ui as BoardZoneUI
 		if not is_instance_valid(zone_ui) or zone_ui.zone == null or not zone_ui.is_visible_in_tree():
@@ -30902,7 +31588,7 @@ func _clear_resolution_effects() -> void:
 	_board_scorch_marks.clear()
 	_snowball_piles.clear()
 	for child in get_children():
-		if child.is_in_group(&"snowball_impact_feedback") or child.is_in_group(&"combat_damage_number_feedback") or child.get_script() in [MeteorStormEffectScript, DivineLightningEffectScript, SnowballThrowEffectScript, SnowballPileEffectScript, OccultSingularityEffectScript, RagnarokSerpentEffectScript, BoardScorchMarksScript]:
+		if child.is_in_group(&"snowball_impact_feedback") or child.is_in_group(&"combat_damage_number_feedback") or child.get_script() in [MeteorStormEffectScript, DivineLightningEffectScript, SnowballThrowEffectScript, SnowballPileEffectScript, OccultSingularityEffectScript, RagnarokSerpentEffectScript, DelugeWaveEffectScript, BoardScorchMarksScript]:
 			child.queue_free()
 
 func _on_match_action_resolved(action: CardAction) -> void:
@@ -30910,29 +31596,6 @@ func _on_match_action_resolved(action: CardAction) -> void:
 	if not _is_networked_client and game_event_broadcaster == null and action != null \
 			and bool(action.event_data.get("played_from_hand", false)):
 		_show_opponent_action_presentation(match_manager.get_resolved_action_presentation(action, game_manager.get_feedback_viewer()))
-	if action != null and action.card is ShroudOfTheAncients:
-		# Only offer reposition to the local player if their side has multiple
-		# creatures in Stealth after the Shroud resolves.
-		var local_player := _get_display_player() if has_method("_get_display_player") else null
-		if local_player == null:
-			local_player = game_manager.current_player if game_manager != null else null
-		var stealth_count := 0
-		if local_player != null:
-			for zone in local_player.frontline_zones + local_player.reserve_zones:
-				for c in zone.cards:
-					if c is Card and (c as Card).card_type == Card.CardType.CREATURE and (c as Card).is_stealth:
-						stealth_count += 1
-		if stealth_count > 1:
-			_pending_shroud_reposition = true
-			_pending_shroud_reposition_power = null
-			_pending_shroud_reposition_selected_zone = null
-			_pending_shroud_reposition_plan.clear()
-			_pending_shroud_reposition_virtual_slots.clear()
-			var pwr := _get_shroud_reposition_power()
-			if pwr != null:
-				for zone in pwr.get_reposition_zones():
-					_pending_shroud_reposition_virtual_slots[zone] = zone.cards.duplicate()
-			call_deferred("_show_shroud_reposition_prompt")
 	var resolution_text: String = match_manager.last_resolution_text if match_manager != null else ""
 	if _stack_resolution_paused \
 			and action != null \
@@ -30950,12 +31613,16 @@ func _on_match_action_resolved(action: CardAction) -> void:
 	_schedule_priority_recovery_check()
 
 func _ring_opponent_turn_bell(player_index: int) -> void:
-	if _game_finished or not is_instance_valid(_turn_clocktower) or game_manager == null:
+	if _game_finished or game_manager == null:
 		return
 	if player_index < 0 or player_index >= game_manager.players.size():
 		return
 	if _is_observer_mode or game_manager.players[player_index] != _get_display_player():
-		_turn_clocktower.ring_bell()
+		if _legacy_board_detached:
+			# The ring is feedback for the match, not for the clocktower art.
+			TurnClocktowerScript.play_bell_sound(self)
+		elif is_instance_valid(_turn_clocktower):
+			_turn_clocktower.ring_bell()
 
 func _on_match_move_validated(move: Dictionary) -> void:
 	var move_type := str(move.get("type", ""))
@@ -31065,7 +31732,7 @@ func _on_match_move_validated(move: Dictionary) -> void:
 				_set_action_label_text(_get_queued_stack_activation_label(queued_charm, _get_target_card_from_command(move)))
 			if not _is_networked_client:
 				_schedule_priority_recovery_check()
-		"activate_card_ability", "en_hedu_anna_exaltation":
+		"activate_card_ability":
 			var queued_ability_card := game_manager.get_card_by_uid(str(move.get("source_uid", "")))
 			var queued_ability_target := _get_target_card_from_command(move)
 			if queued_ability_target == null:
@@ -31116,7 +31783,7 @@ func _on_match_move_validated(move: Dictionary) -> void:
 		"foolish_optimism_choice":
 			_apply_prompt_choice_feedback(str(move.get("public_log_message", "")))
 			return
-		"durinn_secondborn_choice", "first_sage_adapa_choice", "third_sage_enmedugga_choice", "fourth_sage_enmegalamma_choice", "sixth_sage_an_enlilda_choice", "seventh_sage_utuabzu_choice", "lailoken_reveal_choice", "masmassu_priest_reveal_choice", "rally_the_troops_choice", "terror_impact_choice", "fenrir_devour_choice", "gawain_healing_hands_choice", "tatzelwurm_dragon_heart_choice", "byggvir_reveal_choice", "harii_jarl_impact_choice", "gala_tura_destroyed_choice", "kur_jara_tree_of_life_choice", "hunting_tactics_choice", "blessed_knights_choice", "compelled_attack_choice", "tezcatlipoca_active_titlacauan_choice", "freyja_active_open_sessrumnir_choice", "tiamat_active_summon_choice", "mummu_entropy_choice", "nusku_active_core_flame_choice", "nusku_well_of_fire_choice", "apollyons_demiurge_choice", "celestial_mischief_choice", "habrok_breakout_choice":
+		"durinn_secondborn_choice", "first_sage_adapa_choice", "third_sage_enmedugga_choice", "fourth_sage_enmegalamma_choice", "sixth_sage_an_enlilda_choice", "seventh_sage_utuabzu_choice", "lailoken_reveal_choice", "masmassu_priest_reveal_choice", "rally_the_troops_choice", "terror_impact_choice", "fenrir_devour_choice", "gawain_healing_hands_choice", "tatzelwurm_dragon_heart_choice", "byggvir_reveal_choice", "harii_jarl_impact_choice", "gala_tura_destroyed_choice", "nidhoggr_ravening_choice", "kur_jara_tree_of_life_choice", "hunting_tactics_choice", "blessed_knights_choice", "compelled_attack_choice", "tezcatlipoca_active_titlacauan_choice", "freyja_active_open_sessrumnir_choice", "tiamat_active_summon_choice", "mummu_entropy_choice", "nusku_active_core_flame_choice", "nusku_well_of_fire_choice", "apollyons_demiurge_choice", "celestial_mischief_choice", "dellingr_radiate_reveal_choice", "habrok_breakout_choice":
 			_clear_reveal_auto_submit_for_command(move)
 			_apply_prompt_choice_feedback()
 			return
@@ -31133,7 +31800,7 @@ func _submit_prompt_choice_command(command: Dictionary) -> bool:
 		# further actions until the next full_state broadcast repaints it.
 		# _resume_after_deferred_resolution is a no-op when not paused.
 		if _stack_resolution_paused:
-			_resume_after_deferred_resolution(_consume_resolution_feedback(action_label.text))
+			_resume_after_deferred_resolution(_consume_resolution_feedback(_match_action_message))
 	return submitted
 
 func _submit_network_command(command: Dictionary) -> bool:
@@ -31205,10 +31872,10 @@ func _on_match_ui_interaction(player_index: int, type: String, data: Dictionary)
 			_apply_retreat_prompt(data)
 		"draw_offer":
 			_apply_draw_offer_prompt(data)
-		"resurrection":
+		"resurrection", "fifa_buyback":
 			var card := game_manager.get_card_by_uid(data.get("card_uid", ""))
 			if card != null:
-				_show_resurrection_prompt(card)
+				_show_resurrection_prompt(card, int(data.get("mana_cost", AgainWalker.RESURRECTION_COST)))
 		"habrok_breakout":
 			var card := game_manager.get_card_by_uid(data.get("source_uid", "")) as HabrokParagonOfHawks
 			if card != null:
@@ -31253,6 +31920,8 @@ func _on_match_ui_interaction(player_index: int, type: String, data: Dictionary)
 					if chosen_card != null:
 						choices.append(chosen_card)
 				_show_apollyons_demiurge_choice_prompt(spell, choices, int(data.get("mill_count", 0)))
+		"dellingr_radiate_reveal":
+			_show_radiate_reveal_prompt(data)
 		"celestial_mischief":
 			var spell := game_manager.get_card_by_uid(data.get("source_uid", "")) as CelestialMischief
 			if spell != null:
@@ -31308,6 +31977,8 @@ func _on_match_ui_interaction(player_index: int, type: String, data: Dictionary)
 			_queue_nergal_lion_impact_prompt_from_data(data)
 		"gala_tura_destroyed":
 			_queue_gala_tura_destroyed_prompt(data)
+		"nidhoggr_ravening", "nidhoggr_ravening_impact":
+			_queue_nidhoggr_ravening_prompt(data)
 		"durinn_secondborn_impact":
 			var card := game_manager.get_card_by_uid(data.get("source_uid", "")) as DurinnSecondborn
 			if card != null:
@@ -31532,10 +32203,6 @@ func _on_match_ui_interaction(player_index: int, type: String, data: Dictionary)
 			var card := game_manager.get_card_by_uid(data.get("source_uid", "")) as Breidablik
 			if card != null:
 				_show_breidablik_prompt(card)
-		"en_hedu_anna_exaltation":
-			var card := game_manager.get_card_by_uid(data.get("source_uid", "")) as EnHeduAnna
-			if card != null:
-				_show_en_hedu_anna_prompt(card)
 		"return_to_hand_choice":
 			var card := data.get("card") as Card
 			if card == null:
@@ -31568,7 +32235,7 @@ func _find_nearest_empty_friendly_zone(drop_pos: Vector2) -> Zone:
 func _is_attacker_on_board(attacker: Card, owning_player: Player) -> bool:
 	if attacker == null or owning_player == null:
 		return false
-	return attacker.current_zone != null and attacker.current_zone.zone_type == Zone.ZoneType.FRONTLINE
+	return attacker.can_attack_from_current_position()
 
 func _on_local_deck_pressed() -> void:
 	if _can_choose_turn_start_option():
@@ -31774,8 +32441,8 @@ func _on_end_turn_button_pressed() -> void:
 			call_deferred("_on_end_turn_button_pressed")
 		return
 	if _is_networked_client:
-		end_turn_button.visible = false
-		end_turn_button.disabled = true
+		_match_end_turn_visible = false
+		_match_end_turn_disabled = true
 	if _is_blot_selection_active():
 		_hide_blot_sacrifice_prompt()
 	_dismiss_transient_prompts(false)
@@ -31789,7 +32456,7 @@ func _on_end_turn_button_pressed() -> void:
 	pending_attack_target = null
 	_clear_raven_storm_priority_selection()
 	placement_mode = ""
-	placement_container.visible = false
+	_match_placement_open = false
 	awaiting_stupefy_target = false
 	stupefy_source = null
 	_awaiting_creature_sacrifice = false
@@ -31966,9 +32633,8 @@ func _hide_corner_action_button() -> void:
 	forfeit_button.visible = false
 	forfeit_button.disabled = true
 	_reset_forfeit_match_confirmation()
-	if forfeit_match_button != null:
-		forfeit_match_button.visible = false
-		forfeit_match_button.disabled = true
+	_match_forfeit_match_available = false
+	_match_forfeit_match_submitting = false
 	if _observer_perspective_button != null:
 		_observer_perspective_button.visible = false
 		_observer_perspective_button.disabled = true
@@ -31984,21 +32650,25 @@ func _show_post_game_return_button() -> void:
 	forfeit_button.disabled = false
 	forfeit_button.visible = true
 	_reset_forfeit_match_confirmation()
-	if forfeit_match_button != null:
-		forfeit_match_button.visible = false
-		forfeit_match_button.disabled = true
+	_match_forfeit_match_available = false
+	_match_forfeit_match_submitting = false
 	if _observer_perspective_button != null:
 		_observer_perspective_button.visible = false
 		_observer_perspective_button.disabled = true
 
 func _refresh_forfeit_match_button_visibility() -> void:
-	if forfeit_match_button == null:
-		return
 	_reset_forfeit_match_confirmation()
-	var should_show := not _is_observer_mode and _is_bo3_series_match() and not _game_finished
-	forfeit_match_button.visible = should_show
-	forfeit_match_button.disabled = not should_show
-	forfeit_match_button.tooltip_text = "Concede the whole Bo3 match."
+	_match_forfeit_match_available = not _is_observer_mode and _is_bo3_series_match() and not _game_finished
+	_match_forfeit_match_submitting = false
+	if is_instance_valid(forfeit_match_button):
+		forfeit_match_button.tooltip_text = "Concede the whole Bo3 match."
+
+func _mirror_forfeit_match_button() -> void:
+	if not is_instance_valid(forfeit_match_button):
+		return
+	forfeit_match_button.visible = _match_forfeit_match_available
+	forfeit_match_button.disabled = not _match_forfeit_match_available or _match_forfeit_match_submitting
+	forfeit_match_button.text = "Confirm Forfeit Match" if _forfeit_match_confirm_pending else "Forfeit Match"
 
 func _refresh_observer_perspective_button() -> void:
 	if _observer_perspective_button == null or not is_instance_valid(_observer_perspective_button):
@@ -32069,8 +32739,7 @@ func _sync_spectator_pacing_perspective() -> void:
 
 func _reset_forfeit_match_confirmation() -> void:
 	_forfeit_match_confirm_pending = false
-	if forfeit_match_button != null:
-		forfeit_match_button.text = "Forfeit Match"
+	_mirror_forfeit_match_button()
 
 func _is_bo3_series_match() -> bool:
 	if headless_match_host != null and headless_match_host.match_session != null:
@@ -32438,9 +33107,9 @@ func _show_reinforcement_phase(data: Dictionary) -> void:
 	var result_message := str(data.get("result_message", "")).strip_edges()
 	if not result_message.is_empty():
 		_set_action_label_text(result_message)
-	choice_container.visible = false
-	end_turn_button.visible = false
-	placement_container.visible = false
+	_match_upkeep_open = false
+	_match_end_turn_visible = false
+	_match_placement_open = false
 
 	var layer := CanvasLayer.new()
 	layer.name = "ReinforcementModalLayer"
@@ -32990,8 +33659,9 @@ func _ensure_reinforcement_drag_ghost(mouse_global_position: Vector2) -> void:
 	art.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	if not str(card.art_path).strip_edges().is_empty():
-		art.texture = UITextureCacheScript.get_texture(str(card.art_path))
+	var drag_art_path := card.get_display_art_path().strip_edges()
+	if not drag_art_path.is_empty():
+		art.texture = UITextureCacheScript.get_texture(drag_art_path)
 	box.add_child(art)
 	_get_reinforcement_modal_parent().add_child(ghost)
 	_reinforcement_drag_ghost = ghost
@@ -33219,13 +33889,13 @@ func _complete_game_result_ui(result_message: String, winner = null, loser = nul
 	_hide_priority_prompt()
 	_hide_intercept_prompt()
 	_update_waiting_status(false)
-	choice_container.visible = false
+	_match_upkeep_open = false
 	_update_match_side_panel_layout()
-	end_turn_button.visible = false
-	placement_container.visible = false
-	draw_button.disabled = true
-	mana_button.disabled = true
-	end_turn_button.disabled = true
+	_match_end_turn_visible = false
+	_match_placement_open = false
+	_match_draw_disabled = true
+	_match_mana_disabled = true
+	_match_end_turn_disabled = true
 	_hide_corner_action_button()
 	selected_card = null
 	selected_attacker = null
@@ -33387,6 +34057,14 @@ func _should_ignore_post_game_network_event(event_type: String, data: Dictionary
 		return false
 	return bool(data.get("is_terminal_game_event", false))
 
+# One poll can deliver several snapshots that arrived together. Only the
+# newest is applied; each older one still delivers its own feedback. Set to
+# false to apply every snapshot as it arrives.
+var _coalesce_full_state_bursts: bool = true
+var _pending_full_state_events: Array[Dictionary] = []
+var _pending_full_state_replays: Array = []
+var _full_state_flush_queued := false
+
 func _apply_network_event(event_type: String, data: Dictionary) -> void:
 	if _should_ignore_post_game_network_event(event_type, data):
 		return
@@ -33409,11 +34087,17 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 		return
 	if _should_ignore_local_host_network_event(event_type):
 		return
+	if event_type != "full_state" and not _pending_full_state_events.is_empty():
+		# Anything else a burst carries must observe the snapshots before it.
+		_flush_pending_full_state_events()
 	match event_type:
 		"god_dialogue":
 			_show_god_dialogue(int(data.get("player_index", -1)), str(data.get("phrase_id", "")))
 		"full_state":
-			_apply_full_state(data)
+			if _coalesce_full_state_bursts and _is_networked_client:
+				_queue_full_state_event(data)
+			else:
+				_apply_full_state(data)
 		"action_log_history":
 			_apply_action_log_history(data)
 		"ui_interaction":
@@ -33558,6 +34242,8 @@ func _apply_network_event(event_type: String, data: Dictionary) -> void:
 			_ring_opponent_turn_bell(int(data.get("player_index", -1)))
 		"board_effect":
 			_play_board_effect(str(data.get("effect_name", "")), int(data.get("target_player_index", -1)))
+		"poison_effect":
+			_play_poison_effect(data.get("target_zone", {}), str(data.get("target_uid", "")), data.get("source_zone", {}), str(data.get("source_uid", "")), data.get("target_snapshot", {}))
 		"card_effect":
 			_play_card_effect(
 				str(data.get("effect_name", "")), data.get("target_zone", {}),
@@ -33713,6 +34399,47 @@ func _should_ignore_local_host_network_event(event_type: String) -> bool:
 		"game_ended",
 	]
 
+## Snapshots are held until the poll that delivered them has finished, then
+## applied once from the frame's first deferred flush. That flush still runs
+## before _process, timers and the draw, so nothing on screen moves a frame.
+func _queue_full_state_event(data: Dictionary) -> void:
+	_pending_full_state_events.append(data)
+	if _full_state_flush_queued:
+		return
+	_full_state_flush_queued = true
+	call_deferred("_flush_pending_full_state_events")
+
+## The newest snapshot already contains everything the older ones established.
+## Each older event still delivers what only it carries, in arrival order: its
+## log line, sound cues and action label, its opponent-action highlight and
+## its resolved attack. A response anywhere in the burst still cancels a
+## queued turn action, so that flag is carried forward.
+func _flush_pending_full_state_events() -> void:
+	_full_state_flush_queued = false
+	if _pending_full_state_events.is_empty():
+		return
+	var burst := _pending_full_state_events
+	_pending_full_state_events = []
+	var latest: Dictionary = burst.pop_back()
+	if not burst.is_empty():
+		var grave_sources: Dictionary = (latest.get("ragnarok_grave_sources", {}) as Dictionary).duplicate()
+		var priority_response := bool(latest.get("priority_response", false))
+		for event in burst:
+			_debug_log_full_state("receive", event, event.get("state", {}))
+			_apply_full_state_feedback(event)
+			priority_response = priority_response or bool(event.get("priority_response", false))
+			var sources = event.get("ragnarok_grave_sources", {})
+			if sources is Dictionary:
+				grave_sources.merge(sources, false)
+			if event.has("opponent_action_presentation"):
+				_show_opponent_action_presentation(event["opponent_action_presentation"])
+			if event.has("resolved_attack"):
+				_pending_full_state_replays.append([event["resolved_attack"], str(event.get("action_message", ""))])
+		latest["ragnarok_grave_sources"] = grave_sources
+		latest["priority_response"] = priority_response
+	_apply_full_state(latest)
+	_pending_full_state_replays.clear()
+
 func _apply_ui_interaction(event_data: Dictionary) -> void:
 	var type: String = event_data.get("type", "")
 	var payload: Dictionary = event_data.get("data", {})
@@ -33756,11 +34483,11 @@ func _apply_ui_interaction(event_data: Dictionary) -> void:
 				payload.get("combat_death", false), 
 				payload.get("destruction", false)
 			)
-		"resurrection":
+		"resurrection", "fifa_buyback":
 			var card_uid: String = payload.get("card_uid", "")
 			var card := game_manager.get_card_by_uid(card_uid)
 			if card != null:
-				_show_resurrection_prompt(card)
+				_show_resurrection_prompt(card, int(payload.get("mana_cost", AgainWalker.RESURRECTION_COST)))
 		"habrok_breakout":
 			var card := game_manager.get_card_by_uid(payload.get("source_uid", "")) as HabrokParagonOfHawks
 			if card != null:
@@ -33805,6 +34532,8 @@ func _apply_ui_interaction(event_data: Dictionary) -> void:
 					if chosen_card != null:
 						choices.append(chosen_card)
 				_show_apollyons_demiurge_choice_prompt(spell, choices, int(payload.get("mill_count", 0)))
+		"dellingr_radiate_reveal":
+			_show_radiate_reveal_prompt(payload)
 		"celestial_mischief":
 			var spell := game_manager.get_card_by_uid(payload.get("source_uid", "")) as CelestialMischief
 			if spell != null:
@@ -33861,6 +34590,8 @@ func _apply_ui_interaction(event_data: Dictionary) -> void:
 			_queue_nergal_lion_impact_prompt_from_data(payload)
 		"gala_tura_destroyed":
 			_queue_gala_tura_destroyed_prompt(payload)
+		"nidhoggr_ravening", "nidhoggr_ravening_impact":
+			_queue_nidhoggr_ravening_prompt(payload)
 		"durinn_secondborn_impact":
 			var card := game_manager.get_card_by_uid(payload.get("source_uid", "")) as DurinnSecondborn
 			if card != null:
@@ -34094,10 +34825,6 @@ func _apply_ui_interaction(event_data: Dictionary) -> void:
 			var card := game_manager.get_card_by_uid(payload.get("source_uid", "")) as Breidablik
 			if card != null:
 				_show_breidablik_prompt(card)
-		"en_hedu_anna_exaltation":
-			var card := game_manager.get_card_by_uid(payload.get("source_uid", "")) as EnHeduAnna
-			if card != null:
-				_show_en_hedu_anna_prompt(card)
 		"return_to_hand_choice":
 			var card := game_manager.get_card_by_uid(payload.get("card_uid", ""))
 			if card != null:
@@ -34173,6 +34900,8 @@ func _clear_opponent_action_presentation() -> void:
 	_opponent_action_preview = null
 
 func _show_opponent_action_presentation(data: Dictionary) -> void:
+	if _legacy_board_detached:
+		return
 	if data.is_empty() or _game_finished or _is_match_replay_open():
 		return
 	if _is_observer_mode:
@@ -34212,6 +34941,12 @@ func _show_opponent_action_presentation(data: Dictionary) -> void:
 	fade.tween_interval(duration - fade_seconds)
 	fade.tween_property(preview, "modulate:a", 0.0, fade_seconds)
 	fade.tween_callback(preview.queue_free)
+
+# A full_state rebuild leaves unchanged cards in place, so a spectator's or
+# client's Card objects keep their identity between snapshots. Set to false to
+# rebuild every card on every snapshot, which is the pre-pool behaviour.
+const REUSE_UNCHANGED_GHOST_CARDS := true
+var _ghost_card_pool: Dictionary = {}
 
 func _apply_full_state(data: Dictionary) -> void:
 	if bool(data.get("priority_response", false)):
@@ -34255,7 +34990,7 @@ func _apply_full_state(data: Dictionary) -> void:
 				if card != null:
 					previous_hand_uids[card.uid] = true
 		_clear_network_selection_state()
-		GameState.apply_to_manager(state, game_manager)
+		GameState.apply_to_manager(state, game_manager, _ghost_card_pool if REUSE_UNCHANGED_GHOST_CARDS else null)
 		for uid in grave_sources:
 			var grave_card := game_manager.get_card_by_uid(str(uid))
 			_start_card_grave_animation(grave_card, grave_sources[uid])
@@ -34292,9 +35027,9 @@ func _apply_full_state(data: Dictionary) -> void:
 		for source in shelve_sources:
 			var shelved_card := game_manager.get_card_by_uid(str(source["card_uid"]))
 			if shelved_card != null and shelved_card.card_owner != null:
-				var owner := shelved_card.card_owner
-				var deck_was_empty := game_manager.players.find(owner) in previously_empty_decks \
-					and not owner.deck_zone.cards.is_empty() and owner.deck_zone.cards[0] == shelved_card
+				var shelve_owner: Player = shelved_card.card_owner
+				var deck_was_empty := game_manager.players.find(shelve_owner) in previously_empty_decks \
+					and not shelve_owner.deck_zone.cards.is_empty() and shelve_owner.deck_zone.cards[0] == shelved_card
 				_start_card_shelve_animation(shelved_card, source, deck_was_empty)
 		for uid in _selection_card_move_sources.keys():
 			var moved_card := game_manager.get_card_by_uid(str(uid))
@@ -34333,6 +35068,12 @@ func _apply_full_state(data: Dictionary) -> void:
 				str(match_manager.has_unresolved_stack_action_window() if match_manager != null else false),
 				_debug_live_stack_summary(),
 			])
+		# Attacks resolved earlier in the same burst replay first, against the
+		# state that burst ended on.
+		for replay in _pending_full_state_replays:
+			_forward_resolved_attack_replay(replay[0], replay[1])
+		if data.has("resolved_attack"):
+			_forward_resolved_attack_replay(data["resolved_attack"], str(data.get("action_message", "")))
 	if data.has("pending_intercept_prompt"):
 		# The server owns the intercept prompt: show exactly the one it still holds
 		# for this seat (with its live interceptor list) and drop any other.
@@ -34356,26 +35097,7 @@ func _apply_full_state(data: Dictionary) -> void:
 	# Host has the live authoritative game_manager â€” no zone rebuild needed.
 	# Show server's action message if any
 	var msg: String = data.get("action_message", "")
-	var has_network_action_log_event_id := _is_networked_client and data.has("action_log_event_id")
-	var log_action := bool(data.get("log_action", false))
-	var is_new_network_action_log_event := false
-	if has_network_action_log_event_id and (log_action or not _uses_authoritative_action_log):
-		var action_log_event_id := int(data.get("action_log_event_id", -1))
-		is_new_network_action_log_event = action_log_event_id != _last_network_action_log_event_id
-		_last_network_action_log_event_id = action_log_event_id
-	if _is_networked_client and (not has_network_action_log_event_id or is_new_network_action_log_event):
-		_play_network_ui_sound_cues(data.get("ui_sound_cues", []))
-	if msg != "":
-		if log_action and is_new_network_action_log_event:
-			_append_action_log_message(msg.strip_edges())
-		var force_log_from_state := true
-		if _is_real_network_host():
-			force_log_from_state = false
-		elif _is_networked_client and bool(state.get("is_game_over", false)):
-			force_log_from_state = false
-		elif has_network_action_log_event_id:
-			force_log_from_state = is_new_network_action_log_event
-		_set_action_label_text(msg, force_log_from_state)
+	_apply_full_state_feedback(data)
 	if _is_networked_client:
 		_present_game_result_from_state(state, msg)
 		if _post_game_board_refresh_locked:
@@ -34415,6 +35137,41 @@ func _apply_full_state(data: Dictionary) -> void:
 	_update_waiting_overlay()
 	_sync_deferred_turn_action_after_opponent_priority()
 	_show_opponent_action_presentation(data.get("opponent_action_presentation", {}))
+
+## The log line, sound cues and action label one full_state carries. Split out
+## so a snapshot superseded within a burst still delivers its own.
+func _apply_full_state_feedback(data: Dictionary) -> void:
+	var state: Dictionary = data.get("state", {})
+	var msg: String = data.get("action_message", "")
+	var has_network_action_log_event_id := _is_networked_client and data.has("action_log_event_id")
+	var log_action := bool(data.get("log_action", false))
+	var is_new_network_action_log_event := false
+	if has_network_action_log_event_id and (log_action or not _uses_authoritative_action_log):
+		var action_log_event_id := int(data.get("action_log_event_id", -1))
+		is_new_network_action_log_event = action_log_event_id != _last_network_action_log_event_id
+		_last_network_action_log_event_id = action_log_event_id
+	if _is_networked_client and (not has_network_action_log_event_id or is_new_network_action_log_event):
+		_play_network_ui_sound_cues(data.get("ui_sound_cues", []))
+	if msg != "":
+		if log_action and is_new_network_action_log_event:
+			_append_action_log_message(msg.strip_edges())
+		var force_log_from_state := true
+		if _is_real_network_host():
+			force_log_from_state = false
+		elif _is_networked_client and bool(state.get("is_game_over", false)):
+			force_log_from_state = false
+		elif has_network_action_log_event_id:
+			force_log_from_state = is_new_network_action_log_event
+		_set_action_label_text(msg, force_log_from_state)
+
+## Hands a resolved attack to the Forest board, which replays it against the
+## cards the latest snapshot holds.
+func _forward_resolved_attack_replay(attack: Dictionary, log_text: String) -> void:
+	if not _uses_forest_presentation():
+		return
+	var forest_live = _forest_backdrop.get("_live")
+	if is_instance_valid(forest_live):
+		forest_live.call("_on_network_attack_resolved", attack, log_text)
 
 func _play_network_ui_sound_cues(raw_cues: Variant) -> void:
 	if not is_visible_in_tree() or not (raw_cues is Array):
@@ -34528,10 +35285,10 @@ func _sync_network_turn_entry_ui_from_state() -> void:
 		_pending_ranked_timeout_turn_pass = false
 		_pending_ranked_timeout_upkeep_skip_turn = -1
 		_pending_ranked_timeout_priority_pass_turn = -1
-		choice_container.visible = false
+		_match_upkeep_open = false
 		_update_match_side_panel_layout()
-		end_turn_button.visible = false
-		end_turn_button.disabled = true
+		_match_end_turn_visible = false
+		_match_end_turn_disabled = true
 		_close_turn_start_windows()
 		return
 	var local_idx := _get_authoritative_turn_local_player_index()
@@ -34540,10 +35297,10 @@ func _sync_network_turn_entry_ui_from_state() -> void:
 		_pending_ranked_timeout_turn_pass = false
 		_pending_ranked_timeout_upkeep_skip_turn = -1
 		_pending_ranked_timeout_priority_pass_turn = -1
-		choice_container.visible = false
+		_match_upkeep_open = false
 		_update_match_side_panel_layout()
-		end_turn_button.visible = false
-		end_turn_button.disabled = true
+		_match_end_turn_visible = false
+		_match_end_turn_disabled = true
 		_close_turn_start_windows()
 		return
 	if game_manager.has_resolved_turn_upkeep():
@@ -34562,18 +35319,18 @@ func _sync_network_turn_controls() -> void:
 	if end_turn_button == null or choice_container == null:
 		return
 	if _game_finished:
-		end_turn_button.visible = false
-		end_turn_button.disabled = true
+		_match_end_turn_visible = false
+		_match_end_turn_disabled = true
 		return
 	if _is_observer_mode:
-		choice_container.visible = false
-		end_turn_button.visible = false
-		end_turn_button.disabled = true
+		_match_upkeep_open = false
+		_match_end_turn_visible = false
+		_match_end_turn_disabled = true
 		return
 	if game_manager == null or not _has_authoritative_local_player_view():
-		choice_container.visible = false
-		end_turn_button.visible = false
-		end_turn_button.disabled = true
+		_match_upkeep_open = false
+		_match_end_turn_visible = false
+		_match_end_turn_disabled = true
 		_close_turn_start_windows()
 		return
 	var local_idx := _get_authoritative_turn_local_player_index()
@@ -34596,8 +35353,8 @@ func _sync_network_turn_controls() -> void:
 	var can_queue_end_turn := _is_priority_prompt_visible() \
 		and _can_attempt_turn_action_to_decline_priority() \
 		and game_manager.has_resolved_turn_upkeep()
-	end_turn_button.visible = is_local_turn and not choice_container.visible and (not stack_locked or can_queue_end_turn)
-	end_turn_button.disabled = not end_turn_button.visible
+	_match_end_turn_visible = is_local_turn and not _match_upkeep_open and (not stack_locked or can_queue_end_turn)
+	_match_end_turn_disabled = not _match_end_turn_visible
 	var has_pending_attack_choice := selected_attacker != null and pending_attack_target != null
 	if not is_local_turn and not has_pending_attack_choice:
 		selected_attacker = null
@@ -34949,8 +35706,9 @@ func _make_intercept_prompt_art(card: Card) -> Control:
 		style.set_border_width(side as Side, 1)
 	frame.add_theme_stylebox_override("panel", style)
 
-	if card != null and card.art_path != "":
-		var tex := UITextureCacheScript.get_texture(card.art_path)
+	var intercept_art_path := card.get_display_art_path() if card != null else ""
+	if intercept_art_path != "":
+		var tex := UITextureCacheScript.get_texture(intercept_art_path)
 		if tex != null:
 			var art := TextureRect.new()
 			art.texture = tex
@@ -35064,7 +35822,7 @@ func _clear_network_selection_state() -> void:
 	_clear_raven_storm_priority_selection()
 	placement_mode = ""
 	if placement_container != null:
-		placement_container.visible = false
+		_match_placement_open = false
 
 # ---------------------------------------------------------------------------
 
@@ -35084,8 +35842,7 @@ func _on_forfeit_match_button_pressed() -> void:
 		return
 	if not _forfeit_match_confirm_pending:
 		_forfeit_match_confirm_pending = true
-		if forfeit_match_button != null:
-			forfeit_match_button.text = "Confirm Forfeit Match"
+		_mirror_forfeit_match_button()
 		_set_action_label_text("Click Confirm Forfeit Match to concede the whole Bo3 match.")
 		update_ui()
 		return
@@ -35121,7 +35878,7 @@ func _submit_forfeit_command(command_type: String, request_message: String) -> v
 	pending_attack_target = null
 	_clear_raven_storm_priority_selection()
 	placement_mode = ""
-	placement_container.visible = false
+	_match_placement_open = false
 	_clear_wolf_master_summon()
 	var forfeiting_index := _get_local_forfeit_player_index()
 	if forfeiting_index < 0 or game_input == null:
@@ -35130,14 +35887,12 @@ func _submit_forfeit_command(command_type: String, request_message: String) -> v
 		return
 	_pending_forfeit_return_to_menu = false
 	forfeit_button.disabled = true
-	if forfeit_match_button != null:
-		forfeit_match_button.disabled = true
+	_match_forfeit_match_submitting = true
 	_set_action_label_text(request_message)
 	if not game_input.submit_action({type = command_type, player_index = forfeiting_index}):
 		_pending_forfeit_return_to_menu = false
 		forfeit_button.disabled = false
-		if forfeit_match_button != null and forfeit_match_button.visible:
-			forfeit_match_button.disabled = false
+		_match_forfeit_match_submitting = false
 		_reset_forfeit_match_confirmation()
 		_set_action_label_text("Could not send the forfeit request.")
 	update_ui()
@@ -35177,7 +35932,7 @@ func _open_upkeep_choice_window() -> void:
 	var current_idx: int = game_manager.players.find(game_manager.current_player)
 	if local_idx < 0 or current_idx != local_idx or not game_manager.is_player_in_upkeep_window(game_manager.current_player):
 		return
-	if _network_upkeep_prompt_turn == game_manager.turn_number and _network_upkeep_prompt_player_index == local_idx and choice_container.visible:
+	if _network_upkeep_prompt_turn == game_manager.turn_number and _network_upkeep_prompt_player_index == local_idx and _match_upkeep_open:
 		return
 	_network_upkeep_prompt_turn = game_manager.turn_number
 	_network_upkeep_prompt_player_index = local_idx
@@ -35271,7 +36026,7 @@ func _retry_pending_nusku_well_of_fire_prompt() -> void:
 var _resurrection_panel: Control = null
 var _pending_resurrection_card: Card = null
 
-func _show_resurrection_prompt(card: Card) -> void:
+func _show_resurrection_prompt(card: Card, mana_cost: int = AgainWalker.RESURRECTION_COST) -> void:
 	_pending_resurrection_card = card
 	# Build modal panel
 	if _resurrection_panel and is_instance_valid(_resurrection_panel):
@@ -35295,13 +36050,13 @@ func _show_resurrection_prompt(card: Card) -> void:
 	panel.add_child(vbox)
 
 	var title := Label.new()
-	title.text = card.card_name + " was destroyed!"
+	title.text = card.card_name + (" - Archer combat resolved" if card is FifaTheMagicalArrow else " was Slain!")
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 15)
 	vbox.add_child(title)
 
 	var body := Label.new()
-	body.text = "%s: pay %d mana to resurrect in your reserve line?" % [card.card_owner.player_name, AgainWalker.RESURRECTION_COST]
+	body.text = card.get_buyback_prompt_text() if card is FifaTheMagicalArrow else "%s, pay %d mana now to resurrect Again-Walker in your reserve line at End of Turn?" % [card.card_owner.player_name, mana_cost]
 	body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(body)
@@ -35318,7 +36073,7 @@ func _show_resurrection_prompt(card: Card) -> void:
 	vbox.add_child(hbox)
 
 	var yes_btn := Button.new()
-	yes_btn.text = "Resurrect (1 mana)"
+	yes_btn.text = "Acquire (4 mana)" if card is FifaTheMagicalArrow else "Pay %d mana" % mana_cost
 	yes_btn.pressed.connect(_submit_resurrection_choice.bind(card, true))
 	hbox.add_child(yes_btn)
 
@@ -35328,7 +36083,7 @@ func _show_resurrection_prompt(card: Card) -> void:
 	hbox.add_child(no_btn)
 
 func _submit_resurrection_choice(card: Card, confirm: bool) -> void:
-	if _submit_prompt_choice_command({"type": "resurrection_choice", "card_uid": card.uid, "confirm": confirm}) \
+	if _submit_prompt_choice_command({"type": "fifa_graveyard_buyback" if card is FifaTheMagicalArrow else "resurrection_choice", "card_uid": card.uid, "confirm": confirm}) \
 			and _pending_resurrection_card == card:
 		if is_instance_valid(_resurrection_panel):
 			_resurrection_panel.queue_free()
@@ -36305,7 +37060,7 @@ func _on_card_dropped_to_zone(card: Card, zone: Zone, is_rotated: bool = false, 
 				placement_mode = "prepare_charm"
 			elif card.card_type == Card.CardType.SPELL:
 				placement_mode = "prepare_spell"
-			if action_label.text.strip_edges() == "":
+			if _match_action_message.strip_edges() == "":
 				_set_action_label_text(_get_prepare_card_unavailable_text(card, zone))
 			update_ui()
 			return
@@ -36458,31 +37213,34 @@ func _hide_ascension_prompt() -> void:
 		_ascension_panel.queue_free()
 	_ascension_panel = null
 func _activate_pai_long_weather_draw(card: Card) -> void:
-	if game_manager == null or card.card_owner == null:
+	if game_manager == null or not (card is PaiLongAutumnKing) or game_input == null:
 		return
-	var weather_spells: Array[Card] = []
-	for card_in_hand in card.card_owner.hand_zone.cards:
-		if card_in_hand != null and card_in_hand.has_type("Weather"):
-			weather_spells.append(card_in_hand)
-	if weather_spells.is_empty():
-		_set_action_label_text("Pai Long needs a Weather spell in hand.")
+	var pai_long := card as PaiLongAutumnKing
+	if _is_turn_choice_pending():
+		_reject_pre_turn_action()
+		return
+	if _has_pending_target_selection():
+		_show_target_cancel_prompt()
+		return
+	if not pai_long.can_activate(game_manager):
+		_set_action_label_text(pai_long.get_activation_failure_reason(game_manager))
 		update_ui()
 		return
-	var deck_cards: Array[Card] = card.card_owner.deck_zone.cards.duplicate()
-	if deck_cards.is_empty():
-		_set_action_label_text("Pai Long cannot draw; deck is empty.")
-		update_ui()
-		return
+	var weather_spells := pai_long.get_weather_draw_discards()
+	var deck_cards: Array[Card] = pai_long.get_controller().deck_zone.cards.duplicate()
+	var god_uid: String = str(card.uid)
 
 	var begin_draw := func(weather_to_discard: Card) -> void:
 		if weather_to_discard == null:
 			return
 		var on_choose_drawn := func(drawn_card: Card) -> void:
 			if drawn_card != null:
-				card.card_owner.move_card(weather_to_discard, card.card_owner.graveyard_zone)
-				card.card_owner.move_card(drawn_card, card.card_owner.hand_zone)
-				_set_action_label_text("Pai Long discarded " + weather_to_discard.card_name + " to add " + drawn_card.card_name + " to hand.")
-				game_manager.notify_god_power_activated(card.card_owner, card)
+				game_input.submit_action({
+					type = "god_ability",
+					god_uid = god_uid,
+					discard_uid = weather_to_discard.uid,
+					draw_uid = drawn_card.uid,
+				})
 			update_ui()
 		_set_action_label_text("Pai Long: choose a card from your deck to add to hand.")
 		_show_card_selection_overlay(

@@ -12,6 +12,11 @@ uniform float roughness : hint_range(0.0, 0.75) = 0.5;
 uniform float metallic : hint_range(0.0, 1.0) = 0.45;
 uniform float dissolve : hint_range(0.0, 1.0) = 0.0;
 uniform bool cutout_hidden = false;
+uniform bool use_keyhole = false;
+uniform float keyhole_glow_amount = 0.0;
+uniform bool sun_motif = false;
+uniform sampler2D keyhole_back : source_color, filter_linear_mipmap;
+uniform sampler2D keyhole_glow : source_color, filter_linear_mipmap;
 
 float sd_round_rect(vec2 p, vec2 half_size, float radius) {
 	vec2 q = abs(p) - (half_size - vec2(radius));
@@ -81,8 +86,11 @@ void fragment() {
 	// Crescent eclipse at the centre.
 	float moon = fill_cover(d - 46.0);
 	float shade = fill_cover(length(p - vec2(19.0, -9.0)) - 39.0);
-	gold = max(gold, moon * (1.0 - shade));
+	gold = max(gold, sun_motif ? moon : moon * (1.0 - shade));
 	gold = max(gold, line_cover(d - 60.0, 1.6) * 0.7);
+	if (sun_motif) {
+		gold = max(gold, step(60.0, d) * step(d, 90.0) * (1.0 - smoothstep(0.06, 0.16, abs(sin(a * 8.0)))));
+	}
 
 	// Vertical stems with studs, above and below the medallion.
 	float stem = line_cover(p.x, 2.4) * step(198.0, ap.y) * step(ap.y, 360.0);
@@ -113,5 +121,14 @@ void fragment() {
 
 	if (dissolve > 0.0 && breakup < dissolve) {
 		discard;
+	}
+	if (use_keyhole) {
+		vec4 painted = texture(keyhole_back, UV);
+		vec4 glow = texture(keyhole_glow, UV);
+		float pulse = keyhole_glow_amount * (0.82 + 0.18 * sin(TIME * 1.8)) * glow.a;
+		ALBEDO = mix(painted.rgb, glow.rgb, pulse);
+		EMISSION = glow.rgb * pulse * 0.85;
+		METALLIC = 0.05;
+		ROUGHNESS = 0.65;
 	}
 }

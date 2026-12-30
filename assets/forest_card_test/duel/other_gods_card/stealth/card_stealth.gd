@@ -269,7 +269,7 @@ func _leave_wake() -> void:
 		_trail.resize(TRAIL_COUNT)
 
 
-func _publish_brush(scale: Vector2) -> void:
+func _publish_brush(screen_scale: Vector2) -> void:
 	var has_wake := not _trail.is_empty()
 	var brush_visible := _brush_strength > 0.0 or has_wake
 	if not brush_visible and not _brush_published:
@@ -281,7 +281,7 @@ func _publish_brush(scale: Vector2) -> void:
 		_wake_strengths[index] = sample.strength * (1.0 - smoothstep(0.0, TRAIL_LIFETIME, sample.age))
 	var live := Vector4(_brush_start.x, _brush_start.y, _brush_position.x, _brush_position.y)
 	for material in _brush_materials:
-		material.set_shader_parameter("brush_screen_scale", scale)
+		material.set_shader_parameter("brush_screen_scale", screen_scale)
 		material.set_shader_parameter("brush_segment", live)
 		material.set_shader_parameter("brush_strength", _brush_strength)
 		material.set_shader_parameter("brush_wake_count", _trail.size())

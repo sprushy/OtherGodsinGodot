@@ -78,7 +78,11 @@ func _start_story() -> void:
 	RenderingServer.frame_pre_draw.connect(_reveal_story_board, CONNECT_ONE_SHOT)
 
 func _get_board_zone_extent_target() -> float:
-	return BoardZoneUI.get_base_zone_extent() * STORY_ZONE_SCALE
+	var preferred := BoardZoneUI.get_base_zone_extent() * STORY_ZONE_SCALE
+	if center_panel == null or center_panel.size.x <= 0.0:
+		return preferred
+	var grave_width := ZONE_INFO_ICON_SIZE * GravesiteVisualScript.VISUAL_SCALE
+	return maxf(112.0, minf(preferred, floor((center_panel.size.x - grave_width * 2.0 - 20.0) / Player.BOARD_LANE_COUNT)))
 
 func _reveal_story_board() -> void:
 	if not is_inside_tree():
@@ -159,7 +163,7 @@ func show_turn_choice() -> void:
 func _reveal_story_turn_choice() -> void:
 	if not _story_board_ready:
 		return
-	if not is_inside_tree() or choice_container == null or not choice_container.visible:
+	if not is_inside_tree() or choice_container == null or not _match_upkeep_open:
 		return
 	_layout_turn_start_props()
 	choice_container.modulate.a = 1.0
@@ -191,7 +195,7 @@ func _process(delta: float) -> void:
 	if board_separator == null:
 		return
 	var midpoint_y: float = board_separator.get_global_rect().get_center().y
-	if end_turn_button != null and end_turn_button.visible:
+	if end_turn_button != null and _match_end_turn_visible:
 		_center_story_control(end_turn_button, right_panel, midpoint_y)
 	# Keep the turn text and timer above the centered button.
 	if right_top_spacer != null and _story_turn_clock != null:
@@ -208,7 +212,7 @@ func _center_story_control(control: Control, panel: Control, midpoint_y: float) 
 func _sync_network_turn_controls() -> void:
 	# Clear stale choice visibility once the player or bot has resolved upkeep.
 	if game_manager != null and game_manager.has_resolved_turn_upkeep() \
-			and choice_container.visible and not _game_finished:
+			and _match_upkeep_open and not _game_finished:
 		hide_turn_choice()
 	super._sync_network_turn_controls()
 	_sync_story_draw_deck()
@@ -341,7 +345,7 @@ func _draw_story_row(container: VBoxContainer, player: Player, is_opponent: bool
 	row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	container.add_child(row)
-	# Balance the grave's footprint so the five frontline lanes stay centered.
+	# Balance the grave's footprint so the frontline lanes stay centered.
 	var grave_padding := ceili(ZONE_INFO_ICON_SIZE * (GravesiteVisualScript.VISUAL_SCALE - 1.0) * 0.5)
 	var grave_spacer := Control.new()
 	grave_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE

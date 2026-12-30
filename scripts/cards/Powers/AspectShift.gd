@@ -13,8 +13,8 @@ func _init() -> void:
 	card_name = "Aspect Shift"
 	culture = "Olympic"
 	mana_cost = SHIFT_COST
-	card_types = ["Power", "Aspect"]
-	ability_text = "[b]Unlock[/b] (%d mana): Shift your God to their Hades aspect.\n[b]Return to Form[/b] ([b]Activate[/b], %d mana): Shift your God back to their normal aspect and [b]Relock[/b] this.\nAphrodite Areia shifts into Aphrodite Skotia. Hermes shifts into Hermes Psychopompos." % [SHIFT_COST, SHIFT_COST]
+	card_types = ["Aspect"]
+	ability_text = "[b]Unlock[/b] %d mana: Shift your God to their Chthonic aspect.\n[b]Return to Form[/b] %d mana: Shift your God to their original aspect and [b]Relock[/b] this." % [SHIFT_COST, SHIFT_COST]
 	art_path = ART_PATH
 
 func can_unlock(game_manager: GameManager) -> bool:

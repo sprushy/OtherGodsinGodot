@@ -241,10 +241,10 @@ func _check_lobby_round_trip() -> void:
 	# Five ladder bots, one per league step, in both rated formats.
 	var stars_by_index: Array = [2, 12, 27, 42, 80]
 	var list_ids: Array[String] = []
-	var seed := 1000
-	while list_ids.size() < stars_by_index.size() and seed < 1400:
-		var deck: Dictionary = factory.build_random_deck(seed, god_name, true)
-		seed += 1
+	var deck_seed := 1000
+	while list_ids.size() < stars_by_index.size() and deck_seed < 1400:
+		var deck: Dictionary = factory.build_random_deck(deck_seed, god_name, true)
+		deck_seed += 1
 		if deck.is_empty() or (deck.get("cards", {}) as Dictionary).is_empty():
 			continue
 		var list_id: String = server._ranked_bot_deck_pool.register_league_list(god_name, deck)
@@ -253,10 +253,10 @@ func _check_lobby_round_trip() -> void:
 		server._ranked_bot_deck_pool_bo3.register_league_list(god_name, deck, list_id)
 		list_ids.append(list_id)
 	_check(list_ids.size() == stars_by_index.size(), "Ladder bots registered for the test")
-	seed = 5000
-	while _human_deck.is_empty() and seed < 5100:
-		var built: Dictionary = factory.build_random_deck(seed, god_name, true)
-		seed += 1
+	deck_seed = 5000
+	while _human_deck.is_empty() and deck_seed < 5100:
+		var built: Dictionary = factory.build_random_deck(deck_seed, god_name, true)
+		deck_seed += 1
 		if built.is_empty() or (built.get("cards", {}) as Dictionary).is_empty():
 			continue
 		_human_deck = {

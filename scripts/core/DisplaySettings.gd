@@ -71,6 +71,7 @@ static func apply(window: Window, preferences: Dictionary) -> void:
 static func _set_windowed_geometry(window: Window, target: Vector2i, usable_rect: Rect2i) -> void:
 	if window.mode == Window.MODE_WINDOWED and window.size != target:
 		window.size = target
+		@warning_ignore("integer_division")
 		window.position = usable_rect.position + (usable_rect.size - target) / 2
 
 static func _apply_render_resolution(window: Window, resolution: Vector2i) -> void:

@@ -131,8 +131,8 @@ Each player has these zones:
 
 - God Slot: your God.
 - Power Slots: up to three face-down Powers.
-- Frontline: five front lanes. Your Frontline is where attacks start.
-- Reserve: five back lanes. Reserve Creatures are safer but usually cannot attack.
+- Frontline: seven front lanes. Your Frontline is where attacks start.
+- Reserve: seven back lanes. Reserve Creatures are safer but usually cannot attack.
 - Hand: cards you can play.
 - Deck: your draw pile.
 - Graveyard: destroyed and spent cards usually go here.
@@ -180,7 +180,7 @@ At the start of upkeep, you normally gain 1 automatic mana immediately, before c
 
 The very first turn of the game has no automatic mana. God Death also removes the automatic mana. Neither changes the resource options: you still choose 4 mana or 1 card.
 
-God Death applies only after you have had a God in play during the match and no longer control a face-up, awake God on the field. Starting without a God, as in some story encounters, does not trigger God Death.
+God Death applies when you no longer control a face-up God on the field after having had a God in play during the match. You gain 1 less automatic mana and lose 7 Followers at upkeep. A sleeping face-up God still counts, and your Powers remain usable. Starting without a God, as in some story encounters, does not trigger God Death.
 
 **Fatigue** sets in from turn 98. At each upkeep from that point on, the turn player loses 7 followers. Every 7 turns the loss grows by another 7: turns 98–104 cost 7 followers, turns 105–111 cost 14, turns 112–118 cost 21, and so on. Long games become increasingly dangerous, so plan to finish before Fatigue grinds you down.
 
@@ -208,7 +208,7 @@ When you summon a Creature, choose a stance:
 - Defensive: face-up and better at blocking.
 - Stealth: face-down Defensive mode.
 
-You may only perform one normal Creature summon per turn unless a card grants an extra normal summon. That normal summon spends one Minor Action from the summoned Creature. A Stealth summon also spends a Major Action.
+You may only perform one normal Creature summon per turn unless a card grants an extra normal summon. That normal summon spends one Minor Action from the summoned Creature. A Stealth summon also spends a Major Action. While Heavy Snow is face-up and its effects are active, creatures must be summoned on the Reserve line, including effect summons.
 
 Creatures do not have summoning sickness. If a Creature is otherwise eligible, it can act on the turn it enters the board. However, no Creature can attack on turn 1, and a Creature summoned after your first attack of the turn resolves cannot attack that turn.
 
@@ -235,7 +235,7 @@ Some cards grant extra actions or use special action rules. The card text wins w
 
 ## 13. Learn The Three Creature Stances
 
-Aggressive is the attacking stance. A Frontline Creature must be face-up and Aggressive to declare an attack. Aggressive Frontline Creatures can also intercept attacks aimed at Followers.
+Aggressive is the attacking stance. A Creature must be face-up and Aggressive to declare an attack. It normally attacks from the Frontline. Creatures with Ranged may also attack opposing Creatures and Structures from the Reserve line. Aggressive Frontline Creatures can also intercept attacks aimed at Followers.
 
 Defensive is the blocking stance. Defensive Creatures use RES when attacked, and a face-up Defensive Creature can intercept regardless of Speed.
 
@@ -287,7 +287,7 @@ To attack:
 4. The opponent may respond or intercept if able.
 5. The attack resolves if it is not stopped.
 
-An attacker must be a face-up Creature you control, in your Frontline, in Aggressive stance, able to spend a Major Action, not Sleeping, not blocked by a cannot-attack status, and not summoned after your first resolved attack of the turn. A Stealthed Creature must switch to Aggressive before attacking. Dragging it onto a target changes its stance first, then declares the attack if it is still legal. The game also blocks all attacks on turn 1.
+An attacker must be a face-up Creature you control, in your Frontline, in Aggressive stance, able to spend a Major Action, not Sleeping, not blocked by a cannot-attack status, and not summoned after your first resolved attack of the turn. A Stealthed Creature must switch to Aggressive before attacking. Dragging it onto a target changes its stance first, then declares the attack if it is still legal. The game also blocks all attacks on turn 1. Some cards, such as Red Cap, cannot be prevented from attacking: they ignore cannot-attack statuses and attack restrictions, but still must meet all other attack requirements.
 
 Legal targets usually include:
 
@@ -453,11 +453,9 @@ Cards explain their own rules text, and keyword hints appear in card detail view
 - Immortal: cannot be destroyed.
 - Sleep: the Creature cannot take actions or intercept.
 - Paralyze: the Creature cannot move, switch stance, attack, or intercept.
-- Mute: suppresses abilities; muted Powers cannot be unlocked or activated.
-- Quell: all of that creature's abilities and effects are negated/suppressed (for example, Gleipnir, Tablet of Life, Minotaur Footsoldier's Stun, Book of Life, or Conjure Eidolon). Distinct from Mute, which is a temporary or permanent mute state.
+- Mute: suppresses all abilities while applied. Muted Powers cannot be unlocked or activated. Mute can also cancel an activation on the stack, as with Spell Demolition and Banishment. Some effects specify a narrower scope, such as Storm muting only non-passive Creature abilities.
 - Passive: always active while the card remains in play.
 - Impact: triggers when the card enters the field from your hand.
-- Universal Impact: also triggers when entering from other zones.
 - Activate: use an activated ability.
 - Unlock: pay to turn on a Power.
 - Relock: turn an unlocked Power face-down again.
@@ -466,10 +464,12 @@ Cards explain their own rules text, and keyword hints appear in card detail view
 - Shelve: put a card on the bottom of its owner's deck.
 - Mill: put cards from the top of a deck into the Graveyard.
 - Search: look through your deck for a card, then shuffle.
+- Acquire: add a card to your hand.
 - Dodge: cannot be attacked by lower-speed Creatures.
 - **Reach** lets a Creature intercept regardless of position.
+- **Ranged** lets a Creature attack opposing Creatures and Structures from the Reserve line while Aggressive. All Archers have Ranged. Direct attacks on Followers still require the Frontline.
 - Incorporeal: can only engage or be engaged by Spirits or Mages, and is immune to Sleep and Poison.
-- Slay and Fatality are combat-destruction triggers.
+- Slay triggers when a card destroys another creature in combat. A Slain trigger occurs when the card itself is destroyed in combat and sent to the Graveyard.
 - Slain means a card was destroyed in combat and sent to the Graveyard. Combat destruction also includes cards sent to the Abyss by effects such as Asag's Class Rend.
 - Stone Skin prevents a creature from being Slain. Asag's Class Rend can still Void it in combat.
 - Destroyed triggers require destruction; sacrificing a card is not destruction.

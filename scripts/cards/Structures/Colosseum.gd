@@ -8,12 +8,12 @@ func _init() -> void:
 	card_name = "Colosseum"
 	card_types = ["Arena"]
 	level = 3
-	mana_cost = 2
+	mana_cost = 1
 	sacrifice_cost = 0
 	resilience = 30
 	strength = 0
 	speed = 1
-	ability_text = "All creatures must be summoned in face-up aggressive stance."
+	ability_text = "All creatures must be summoned in aggressive stance."
 	flavor_text = ""
 	culture = "Olympic"
 	artist = "User provided art"

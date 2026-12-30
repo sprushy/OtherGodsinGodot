@@ -1,7 +1,7 @@
 extends PowerCard
 class_name SummonedSap
 
-const UNLOCK_COST := 6
+const UNLOCK_COST := 5
 const PASSIVE_SOURCE := "Summoned Sap"
 const SPEED_DEBUFF_EFFECT_TYPE := "summoned_sap_speed"
 const ART_PATH := "res://images/card_art/powers/SummonedSapArt.jpg"
@@ -12,8 +12,8 @@ func _init() -> void:
 	culture = "Triskelion"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power", "Aura"]
-	ability_text = "[b]Aura[/b]: While you have a [b]Plant[/b], [b]Animal[/b], or [b]Hybrid[/b] on the field, other creatures get -1 SPD and spend their Major Action if they switch stance."
+	card_types = ["Sap Creatures"]
+	ability_text = "While you have a [b]Plant[/b], [b]Animal[/b], or [b]Hybrid[/b] on the field, other creatures lose 1 Spd and lose their minor actions."
 	artist = "Mike Capprotti"
 	art_path = ART_PATH
 
@@ -21,6 +21,9 @@ func on_unlock(game_manager: GameManager) -> void:
 	_refresh_aura(game_manager)
 
 func on_any_card_moved(game_manager: GameManager, _moved_card: Card, _from_zone: Zone, _to_zone: Zone) -> void:
+	_refresh_aura(game_manager)
+
+func on_creature_shapeshifted(game_manager: GameManager, _creature: Card, _source_card: Card) -> void:
 	_refresh_aura(game_manager)
 
 func on_global_turn_start(game_manager: GameManager, _starting_player: Player) -> void:
@@ -38,23 +41,6 @@ func on_muted(game_manager: GameManager) -> void:
 func on_unmuted(game_manager: GameManager) -> void:
 	_refresh_aura(game_manager)
 
-func on_any_creature_mode_changed(game_manager: GameManager, creature: Card, old_mode: Card.CreatureMode) -> void:
-	if game_manager == null or creature == null:
-		return
-	if old_mode == creature.creature_mode:
-		return
-	if not _is_aura_live():
-		return
-	if not _is_affected_creature(creature):
-		return
-	creature.spend_major_creature_action()
-	game_manager.note_player_feedback(
-		"%s forces %s to spend its Major Action after switching stance." % [
-			card_name,
-			creature.get_target_log_display_name(game_manager.get_feedback_viewer())
-		]
-	)
-
 func _refresh_aura(game_manager: GameManager) -> void:
 	if game_manager == null:
 		return
@@ -63,7 +49,7 @@ func _refresh_aura(game_manager: GameManager) -> void:
 		return
 	for card in game_manager.get_field_cards():
 		if _is_affected_creature(card, game_manager):
-			card.add_buff(PASSIVE_SOURCE, 0, 0, -1, self, card_owner, SPEED_DEBUFF_EFFECT_TYPE)
+			card.add_buff(PASSIVE_SOURCE, 0, 0, -1, self, card_owner, SPEED_DEBUFF_EFFECT_TYPE, {"suppresses_minor_actions": true})
 
 func _clear_aura(game_manager: GameManager) -> void:
 	if game_manager == null:

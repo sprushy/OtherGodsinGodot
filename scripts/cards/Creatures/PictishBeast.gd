@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 11
 	strength = 10
-	ability_text = "Mana Boon ([b]Reveal[/b]): Gain 2 mana for each face-up Pictish Beast on your field and each Pictish Beast in your Graveyard."
+	ability_text = "[b]Mana Boon[/b] ([b]Reveal[/b]): Gain 2 mana for each face-up Pictish Beast on your field and each Pictish Beast in your Graveyard."
 	flavor_text = ""
 	culture = "Triskelion"
 	artist = "Ricardo Zoppello"

@@ -18,19 +18,23 @@ func _init() -> void:
 	culture = "Norse"
 	artist = "Lorinda Tomko"
 	art_path = ART_PATH
-	ability_text = "[b]Breakout[/b]: At the end of your opponent's turn, if Habrok is your only creature, you may return it to your hand. If you do, destroy your opponent's creature with the lowest STR. If tied, choose one."
+	ability_text = "[b]Breakout[/b] ([b]Upkeep[/b]): If Habrok is your only creature, you may return it to your hand and destroy your opponent's lowest Str creature."
 
-func on_global_turn_end(game_manager: GameManager, ending_player: Player) -> void:
-	if game_manager != null and _breakout_choice_consumed_turn == game_manager.turn_number:
-		_breakout_choice_consumed_turn = -1
+func on_turn_upkeep(game_manager: GameManager) -> void:
+	var controller := get_controller()
+	if not can_trigger_breakout(game_manager, controller):
 		return
-	if not can_trigger_breakout(game_manager, ending_player):
-		return
-	# Breakout is optional. If the controller was not prompted before turn end,
-	# the trigger simply goes unused instead of resolving automatically.
+	var target_uids: Array[String] = []
+	for target in get_breakout_targets(game_manager):
+		target_uids.append(str(target.uid))
+	game_manager.decision_requested.emit(controller, "habrok_breakout", {
+		"source_uid": uid,
+		"target_uids": target_uids,
+		"prompt_text": get_breakout_prompt_text(game_manager, controller),
+	})
 
-func can_trigger_breakout(game_manager: GameManager, ending_player: Player) -> bool:
-	if game_manager == null or ending_player == null:
+func can_trigger_breakout(game_manager: GameManager, upkeep_player: Player) -> bool:
+	if game_manager == null or upkeep_player == null:
 		return false
 	if _breakout_choice_consumed_turn == game_manager.turn_number:
 		return false
@@ -42,7 +46,7 @@ func can_trigger_breakout(game_manager: GameManager, ending_player: Player) -> b
 		return false
 
 	var controller: Player = get_controller()
-	if controller == null or ending_player == controller:
+	if controller == null or upkeep_player != controller:
 		return false
 
 	return _is_only_friendly_board_creature(controller)

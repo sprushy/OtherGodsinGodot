@@ -11,7 +11,7 @@ func _init() -> void:
 	mana_cost = 1
 	speed = 4
 	culture = "Ancient"
-	card_types = ["Hex"]
+	card_types = []
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	ability_text = "When a Spirit, Monster, Undead, or Demon is summoned, [b]Shelve[/b] it."

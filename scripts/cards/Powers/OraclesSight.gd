@@ -13,11 +13,11 @@ func _init() -> void:
 	culture = "Neutral"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power", "Foresight"]
+	card_types = ["Foresight"]
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	targets = true
-	ability_text = "[b]Unlock[/b] (%d): [b]Activate[/b] - Pay %d mana: [b]Foresight[/b] - Look at the next %d cards in your deck; choose one to [b]Prime[/b] and [b]Shelve[/b] the rest." % [UNLOCK_COST, ACTIVATION_COST, LOOK_COUNT]
+	ability_text = "[b]Unlock[/b] %d: Pay %d mana: [b]Scout[/b] the next %d cards in your deck; choose one to [b]Prime[/b] and [b]Shelve[/b] the rest." % [UNLOCK_COST, ACTIVATION_COST, LOOK_COUNT]
 	artist = "Eliot Chan"
 	art_path = ART_PATH
 

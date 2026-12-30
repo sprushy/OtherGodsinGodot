@@ -7,7 +7,7 @@ func _init() -> void:
 	super._init()
 	card_name = "Immortal Techniques"
 	culture = "Ancient"
-	card_types = ["Power"]
+	card_types = []
 	mana_cost = 0
 	discard_cost = 1
 	ability_text = "Gain 1 mana when you play a spell or Ancient hex while a friendly Mage is on the field."

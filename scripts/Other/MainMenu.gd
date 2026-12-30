@@ -701,6 +701,15 @@ func _configure_debug_menu_entries() -> void:
 		card_test_btn.hide()
 		return
 	card_test_btn.pressed.connect(_on_card_test_pressed)
+	var art_compare_btn := Button.new()
+	art_compare_btn.name = "CardArtComparisonButton"
+	art_compare_btn.text = "Card Art Comparison"
+	art_compare_btn.pressed.connect(func() -> void:
+		var browser := preload("res://scripts/ui/CardArtComparison.gd").new()
+		add_child(browser)
+	)
+	menu_container.add_child(art_compare_btn)
+	menu_container.move_child(art_compare_btn, card_test_btn.get_index() + 1)
 	var environment_test_btn := Button.new()
 	environment_test_btn.name = "EnvironmentTestButton"
 	environment_test_btn.text = "Environment Test"
@@ -5009,14 +5018,14 @@ func _render_players_online(players: Array) -> void:
 		if not bool(entry.get("is_connected", true)):
 			offline_count += 1
 			continue
-		var name := str(entry.get("username", "")).strip_edges()
-		if name.is_empty():
-			name = str(entry.get("player_name", "")).strip_edges()
-		if name.is_empty():
+		var player_name := str(entry.get("username", "")).strip_edges()
+		if player_name.is_empty():
+			player_name = str(entry.get("player_name", "")).strip_edges()
+		if player_name.is_empty():
 			continue
 		if bool(entry.get("is_local", false)):
-			name += " (local)"
-		names.append(name)
+			player_name += " (local)"
+		names.append(player_name)
 	names.sort()
 	if names.is_empty():
 		_players_online_label.text = "Players online: none"
@@ -11111,8 +11120,8 @@ func _rebuild_cached_bot_seek_rows() -> void:
 			if raw_bot is Dictionary and int((raw_bot as Dictionary).get("best_of", 1)) == best_of:
 				candidates.append(raw_bot)
 		if candidates.size() > 1 and not _last_cached_bot_list_id.is_empty():
-			var fresh: Array = candidates.filter(func(bot: Dictionary) -> bool:
-				return str(bot.get("bot_list_id", "")) != _last_cached_bot_list_id
+			var fresh: Array = candidates.filter(func(candidate_bot: Dictionary) -> bool:
+				return str(candidate_bot.get("bot_list_id", "")) != _last_cached_bot_list_id
 			)
 			if not fresh.is_empty():
 				candidates = fresh

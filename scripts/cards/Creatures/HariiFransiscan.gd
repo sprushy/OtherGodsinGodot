@@ -17,9 +17,10 @@ func _init() -> void:
 	art_path = "res://images/card_art/creatures/HariiFransiscanEdit.png"
 
 func get_max_minor_creature_actions_per_turn() -> int:
-	if abilities_suppressed():
-		return super.get_max_minor_creature_actions_per_turn()
-	return super.get_max_minor_creature_actions_per_turn() + 1
+	var base_minor_actions := super.get_max_minor_creature_actions_per_turn()
+	if abilities_suppressed() or base_minor_actions == 0:
+		return base_minor_actions
+	return base_minor_actions + 1
 
 func get_max_minor_creature_actions_before_major() -> int:
 	if abilities_suppressed():

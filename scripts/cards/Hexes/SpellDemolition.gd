@@ -13,7 +13,7 @@ func _init() -> void:
 	card_types = ["Destruction", "Magical"]
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
-	ability_text = "Silence and destroy a spell."
+	ability_text = "[b]Mute[/b] and destroy an activating Spell."
 	flavor_text = ""
 	artist = "Ricardo Zoppello"
 	art_path = ART_PATH
@@ -55,11 +55,11 @@ func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 		game_manager.request_send_to_graveyard(target_spell, func() -> void:
 			if game_manager.reached_public_destroyed_destination(target_spell):
 				var destroyed_name := game_manager.get_resolved_destruction_log_name(target_spell, viewer, target_name)
-				game_manager.note_player_feedback("%s silenced and destroyed %s." % [card_name, destroyed_name])
+				game_manager.note_player_feedback("%s muted and destroyed %s." % [card_name, destroyed_name])
 			else:
-				game_manager.note_player_feedback("%s silenced %s, but it was not destroyed." % [card_name, target_name])
+				game_manager.note_player_feedback("%s muted %s, but it was not destroyed." % [card_name, target_name])
 		, false, true)
 	else:
 		var destroyed_name := game_manager.get_resolved_destruction_log_name(target_spell, viewer, target_name)
-		game_manager.note_player_feedback("%s silenced and destroyed %s." % [card_name, destroyed_name])
+		game_manager.note_player_feedback("%s muted and destroyed %s." % [card_name, destroyed_name])
 	card_owner.move_card(self, card_owner.graveyard_zone)

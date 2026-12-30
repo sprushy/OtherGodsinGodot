@@ -20,7 +20,7 @@ func _init() -> void:
 	flavor_text = ""
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH
-	ability_text = "Resurrect one of your Ancient creatures; it is [b]Quelled[/b] and gains [b]Undead[/b]. If it is level 3 or higher, destroy it at turn's end."
+	ability_text = "[b]Resurrect[/b] one of your Ancient creatures; it is [b]Muted[/b] and gains [b]Undead[/b]. Level 3 or higher, destroy it at End of Turn."
 
 func get_valid_targets(_game_manager: GameManager) -> Array[Card]:
 	var valid_targets: Array[Card] = []
@@ -73,7 +73,7 @@ func resolve(game_manager: GameManager, target = null) -> void:
 		return
 
 	_apply_tablet_of_life(creature, game_manager)
-	var feedback := "%s resurrects %s. It is Quelled and gains Undead." % [
+	var feedback := "%s resurrects %s. It is Muted and gains Undead." % [
 		card_name,
 		creature.get_target_log_display_name(game_manager.get_feedback_viewer())
 	]
@@ -133,7 +133,7 @@ func _apply_tablet_of_life(creature: Card, game_manager: GameManager) -> void:
 func _has_open_summon_zone() -> bool:
 	if card_owner == null:
 		return false
-	return _find_first_open_zone(card_owner.frontline_zones) != null or _find_first_open_zone(card_owner.reserve_zones) != null
+	return _find_first_open_zone(card_owner.get_creature_summon_frontline_zones()) != null or _find_first_open_zone(card_owner.reserve_zones) != null
 
 func _get_best_summon_zone(creature: Card) -> Zone:
 	if creature == null or card_owner == null:
@@ -144,9 +144,9 @@ func _get_best_summon_zone(creature: Card) -> Zone:
 	var secondary: Array[Zone] = []
 	if last_type == Zone.ZoneType.RESERVE:
 		primary.assign(card_owner.reserve_zones)
-		secondary.assign(card_owner.frontline_zones)
+		secondary.assign(card_owner.get_creature_summon_frontline_zones())
 	else:
-		primary.assign(card_owner.frontline_zones)
+		primary.assign(card_owner.get_creature_summon_frontline_zones())
 		secondary.assign(card_owner.reserve_zones)
 
 	for zone in _zones_by_distance(primary, center):

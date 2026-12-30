@@ -16,7 +16,7 @@ func _init() -> void:
 	level = 0
 	mana_cost = UNLOCK_COST
 	card_types = ["Constructs", "Summon Creature", "Factory"]
-	ability_text = "[b]Unlock[/b] (%d): [b]Activate[/b] - Pay %d mana to summon an unsacrificable [b]Combat Mech[/b] token with LV2, SPD 1, RES 18, and STR 18. Activate only twice per turn." % [UNLOCK_COST, ACTIVATION_COST]
+	ability_text = "[b]Unlock[/b] %d: Pay %d mana to summon an unsacrificable [b]Combat Mech[/b] token with LV2, Spd 1, Res 18, and Str 18. Only twice per turn." % [UNLOCK_COST, ACTIVATION_COST]
 	artist = "Stanley Vay"
 	art_path = ART_PATH
 
@@ -79,7 +79,7 @@ func on_turn_upkeep(_game_manager: GameManager) -> void:
 func _find_open_summon_zone() -> Zone:
 	if card_owner == null:
 		return null
-	for zone in card_owner.frontline_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones():
 		if zone.cards.is_empty():
 			return zone
 	for zone in card_owner.reserve_zones:

@@ -12,7 +12,7 @@ func _init() -> void:
 	mana_cost = UNLOCK_COST
 	card_types = ["Searching", "Spells"]
 	culture = "Norse"
-	ability_text = "[b]Unlock[/b] (5)\n[b]Activate[/b]: Lose 12 Followers. [b]Prime[/b] a Spell."
+	ability_text = "[b]Unlock[/b] 5\nLose 12 Followers. [b]Prime[/b] a Spell."
 	art_path = ART_PATH
 
 func can_activate(game_manager: GameManager) -> bool:

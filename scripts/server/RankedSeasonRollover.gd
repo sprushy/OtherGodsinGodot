@@ -2,7 +2,6 @@ extends RefCounted
 
 const Progression = preload("res://scripts/server/RankedProgression.gd")
 const BotPool = preload("res://scripts/server/RankedBotDeckPool.gd")
-const JsonStore = preload("res://scripts/server/JsonStore.gd")
 const STORE_FILE := "ranked_season_2.json"
 const LEGACY_ROSTER_DIRECTORY := "ranked_season_2_rosters"
 const ROSTER_DIRECTORY := "ranked_season_2_rosters_v2"

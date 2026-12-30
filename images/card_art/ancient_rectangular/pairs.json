@@ -1,0 +1,290 @@
+[
+  {
+    "name": "MummuActive",
+    "original": "images/card_art/gods/Mummu.png"
+  },
+  {
+    "name": "NuskuActive",
+    "original": "images/card_art/gods/NuskuEdit2.png"
+  },
+  {
+    "name": "TiamatActive",
+    "original": "images/card_art/gods/TiamatEdit.png"
+  },
+  {
+    "name": "CompelledByTheSecretName",
+    "original": "images/card_art/charms/CompelledByTheSecretName.png"
+  },
+  {
+    "name": "Exorcism",
+    "original": "images/card_art/charms/Exorcism.jpg"
+  },
+  {
+    "name": "NamburbiApotropaeon",
+    "original": "images/card_art/charms/NamburbiArt.jpg"
+  },
+  {
+    "name": "Alu",
+    "original": "images/card_art/creatures/alu.jpg"
+  },
+  {
+    "name": "Anzu",
+    "original": "images/card_art/creatures/anzu ai.png"
+  },
+  {
+    "name": "AsagTheDestroyer",
+    "original": "images/card_art/creatures/asag.jpg"
+  },
+  {
+    "name": "Asakku",
+    "original": "images/card_art/creatures/asakku.jpg"
+  },
+  {
+    "name": "Asaruludu",
+    "original": "images/card_art/creatures/AsaruluduAI5.png"
+  },
+  {
+    "name": "Capricorn",
+    "original": "images/card_art/creatures/CapricornAIEdit.png"
+  },
+  {
+    "name": "ClayEaters",
+    "original": "images/card_art/creatures/Clay-eaters(web).jpg"
+  },
+  {
+    "name": "Edimmu",
+    "original": "images/card_art/creatures/edimmu_web_1.jpg"
+  },
+  {
+    "name": "EnHeduAnna",
+    "original": "images/card_art/creatures/EnHeduAnnaAIEdit.png"
+  },
+  {
+    "name": "Enkidu",
+    "original": "images/card_art/creatures/Enkidu(print).jpg"
+  },
+  {
+    "name": "EnkiLordOfEridu",
+    "original": "images/card_art/creatures/enki_lord_of_eridu - Copy.jpg"
+  },
+  {
+    "name": "FirstSageAdapa",
+    "original": "images/card_art/creatures/FirstSageAdapaAIedit.png"
+  },
+  {
+    "name": "FourthSageEnmegalamma",
+    "original": "images/card_art/creatures/FourthSageAiEdit2.png"
+  },
+  {
+    "name": "GalaTura",
+    "original": "images/card_art/creatures/gala_tura_print.jpg"
+  },
+  {
+    "name": "Gallu",
+    "original": "images/card_art/creatures/gallu.jpg"
+  },
+  {
+    "name": "GidimEnsi",
+    "original": "images/card_art/creatures/gidim_ensi.png"
+  },
+  {
+    "name": "Gilgamesh",
+    "original": "images/card_art/creatures/gilgamesh - Copy.png"
+  },
+  {
+    "name": "GududPriest",
+    "original": "images/card_art/creatures/gudu_priest.jpg"
+  },
+  {
+    "name": "GugalannaBullOfHeaven",
+    "original": "images/card_art/creatures/gugalanna_bull_of_heaven.png"
+  },
+  {
+    "name": "HumbabaTheTerrible",
+    "original": "images/card_art/creatures/Humbaba(print)Art.jpg"
+  },
+  {
+    "name": "HyenaPack",
+    "original": "images/card_art/creatures/Hyena Pack(print).jpg"
+  },
+  {
+    "name": "Isimud",
+    "original": "images/card_art/creatures/Isimud(web).jpg"
+  },
+  {
+    "name": "KurJara",
+    "original": "images/card_art/creatures/Kur-jara(print).jpg"
+  },
+  {
+    "name": "Lamashatu",
+    "original": "images/card_art/creatures/LamashatuEdit.png"
+  },
+  {
+    "name": "LesserMushussu",
+    "original": "images/card_art/creatures/Lesser Mushussu(print).jpg"
+  },
+  {
+    "name": "Lugalbanda",
+    "original": "images/card_art/creatures/LugalbandaEdit.png"
+  },
+  {
+    "name": "MasmassuPriest",
+    "original": "images/card_art/creatures/MasmassuPriest.png"
+  },
+  {
+    "name": "NergalLion",
+    "original": "images/card_art/creatures/NergalLionEdit.png"
+  },
+  {
+    "name": "Pazuzu",
+    "original": "images/card_art/creatures/PazuzuEdit.png"
+  },
+  {
+    "name": "Rabisu",
+    "original": "images/card_art/creatures/RabisuEdit.png"
+  },
+  {
+    "name": "ScorpionManArcher",
+    "original": "images/card_art/creatures/scorpion_man_archer.jpg"
+  },
+  {
+    "name": "ScorpionManWarrior",
+    "original": "images/card_art/creatures/scorpion_man_warrior.jpg"
+  },
+  {
+    "name": "SevenHeadedSerpent",
+    "original": "images/card_art/creatures/seven_headed_serpent.jpg"
+  },
+  {
+    "name": "SeventhSageUtuabzu",
+    "original": "images/card_art/creatures/seventh_sage_utuabzu.png"
+  },
+  {
+    "name": "SixthSageAnEnlilda",
+    "original": "images/card_art/creatures/SixthSageEdit.png"
+  },
+  {
+    "name": "SulakTheUnclean",
+    "original": "images/card_art/creatures/Sulak the Unclean(web).jpg"
+  },
+  {
+    "name": "ThirdSageEnmedugga",
+    "original": "images/card_art/creatures/ThirdSageEnmeduggaArt.jpg"
+  },
+  {
+    "name": "WarriorDragon",
+    "original": "images/card_art/creatures/WarriorDragonEdit.png"
+  },
+  {
+    "name": "WingedLion",
+    "original": "images/card_art/creatures/WingedLionEdit.png"
+  },
+  {
+    "name": "ReedBow",
+    "original": "images/card_art/equipment/ReedBowEdit.png"
+  },
+  {
+    "name": "SharurTheFlyingMace",
+    "original": "images/card_art/equipment/SharurEdit.png"
+  },
+  {
+    "name": "Mummu",
+    "original": "images/card_art/gods/Mummu.png"
+  },
+  {
+    "name": "NuskuFirebearer",
+    "original": "images/card_art/gods/NuskuEdit2.png"
+  },
+  {
+    "name": "TiamatThePrimordial",
+    "original": "images/card_art/gods/TiamatEdit.png"
+  },
+  {
+    "name": "Banishment",
+    "original": "images/card_art/hexes/BanishmentAIEdit.png"
+  },
+  {
+    "name": "SapStrength",
+    "original": "images/card_art/hexes/SapStrengthEdit2.png"
+  },
+  {
+    "name": "SepLemutti",
+    "original": "images/card_art/hexes/sep_lemutti.png"
+  },
+  {
+    "name": "ShroudOfTheAncients",
+    "original": "images/card_art/hexes/ShroudoftheAncientsArt.jpg"
+  },
+  {
+    "name": "VoidShield",
+    "original": "images/card_art/hexes/VoidShield.jpg"
+  },
+  {
+    "name": "ACostToWalkTheWorlds",
+    "original": "images/card_art/powers/ACosttoWalktheWorldsAI1.png"
+  },
+  {
+    "name": "AltarOfDreams",
+    "original": "images/card_art/powers/altar_of_dreams.jpg"
+  },
+  {
+    "name": "AncientWisdom",
+    "original": "images/card_art/powers/book_glow_reduced.png"
+  },
+  {
+    "name": "ImmortalTechniques",
+    "original": "images/card_art/powers/ImmortalTechniqueEdit.png"
+  },
+  {
+    "name": "Kurnugia",
+    "original": "images/card_art/powers/KurnugiaArt.jpg"
+  },
+  {
+    "name": "LawsOfCivilization",
+    "original": "images/card_art/powers/LawsArtEdit.jpg"
+  },
+  {
+    "name": "Terror",
+    "original": "images/card_art/powers/TerrorWeb.jpg"
+  },
+  {
+    "name": "WalkOfTheSage",
+    "original": "images/card_art/powers/Walk of the Sage(web).jpg"
+  },
+  {
+    "name": "BitMeseri",
+    "original": "images/card_art/spells/BitMeseriFireflyAI.png"
+  },
+  {
+    "name": "FiresOfJudgment",
+    "original": "images/card_art/spells/InfernoAIEdit.png"
+  },
+  {
+    "name": "KeyOfSolomon",
+    "original": "images/card_art/spells/SolomonKeyEdit.png"
+  },
+  {
+    "name": "TabletOfLife",
+    "original": "images/card_art/spells/TabletofLifeEdit.jpg"
+  },
+  {
+    "name": "AncientPyre",
+    "original": "images/card_art/structures/ancient_pyre.jpg"
+  },
+  {
+    "name": "DoorwayToTheVoid",
+    "original": "images/card_art/structures/Doorway to the Void(web).jpg"
+  },
+  {
+    "name": "E2Abzu",
+    "original": "images/card_art/structures/E2-abzu(web).jpg"
+  },
+  {
+    "name": "EriduCityOfSages",
+    "original": "images/card_art/structures/City of Sages(print).jpg"
+  },
+  {
+    "name": "SleepOfTheDuat",
+    "original": "images/card_art/structures/sleep_of_the_duat.png"
+  }
+]

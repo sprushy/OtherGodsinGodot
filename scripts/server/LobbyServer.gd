@@ -262,12 +262,12 @@ func _bot_pool(best_of: int) -> RankedBotDeckPoolScript:
 	return _ranked_bot_deck_pool_bo3 if int(best_of) == 3 else _ranked_bot_deck_pool
 
 func _bot_pool_state_path(best_of: int) -> String:
-	var name := "bot_pool_state_bo3" if best_of == 3 else "bot_pool_state"
+	var pool_state_name := "bot_pool_state_bo3" if best_of == 3 else "bot_pool_state"
 	if _ranked_season_cutover_unix <= 0.0:
-		return name + ".json"
+		return pool_state_name + ".json"
 	if _ranked_season_roster_version >= RankedSeasonRolloverScript.ROSTER_VERSION:
-		return name + "_season_2_roster_v%d.json" % _ranked_season_roster_version
-	return name + "_season_2_open_roster.json"
+		return pool_state_name + "_season_2_roster_v%d.json" % _ranked_season_roster_version
+	return pool_state_name + "_season_2_open_roster.json"
 
 func _configure_ranked_season() -> void:
 	var path := ServerPathsScript.get_server_data_file_path(RankedSeasonRolloverScript.STORE_FILE)
@@ -1630,30 +1630,30 @@ func _handle_request_bot_work(peer_id: int, payload: Dictionary = {}) -> void:
 		if not candidate_a.is_empty() and not candidate_b.is_empty() \
 				and not busy.has(str(candidate_a.get("list_id", ""))) \
 				and not busy.has(str(candidate_b.get("list_id", ""))):
-			var deck_a := candidate_a
-			var deck_b := candidate_b
-			for deck in [deck_a, deck_b]:
+			var league_deck_a := candidate_a
+			var league_deck_b := candidate_b
+			for deck in [league_deck_a, league_deck_b]:
 				deck["bot_god_name"] = deck["god_name"]
 				deck["bot_list_id"] = deck["list_id"]
 				deck["bot_stars"] = deck["stars"]
 				deck["bot_win_streak"] = int(deck.get("win_streak", 0))
-			var job_id := _generate_id(32)
-			var host_session_id := str(session.get("session_id", ""))
-			var job := {
+			var league_job_id := _generate_id(32)
+			var league_host_session_id := str(session.get("session_id", ""))
+			var league_job := {
 				"account_id": str(session["account_id"]),
-				"session_id": host_session_id,
-				"deck_a": deck_a,
-				"deck_b": deck_b,
+				"session_id": league_host_session_id,
+				"deck_a": league_deck_a,
+				"deck_b": league_deck_b,
 				"expires_unix": int(Time.get_unix_time_from_system()) + 600,
 				"status": "assigned",
 				"league_match": true,
 				"best_of": best_of,
 			}
-			job.merge(_build_bot_work_spectate_fields(job_id, host_session_id, deck_a, deck_b))
-			_client_bot_jobs[job_id] = job
+			league_job.merge(_build_bot_work_spectate_fields(league_job_id, league_host_session_id, league_deck_a, league_deck_b))
+			_client_bot_jobs[league_job_id] = league_job
 			_send_to_peer(peer_id, LobbyProtocolScript.BOT_WORK_ASSIGNMENT, {
-				"job_id": job_id,
-				"decks": [deck_a, deck_b],
+				"job_id": league_job_id,
+				"decks": [league_deck_a, league_deck_b],
 			})
 			return
 	# Pairing failed validation (deck changed or retired); try next pairing on
@@ -1962,7 +1962,7 @@ func _collect_bot_deck_results_from_files(best_of: int = 0) -> Array[Dictionary]
 		print("[Bot League Debug] no legacy match_history.json at %s" % history_path)
 	return results
 
-func _handle_dump_bot_deck_results(peer_id: int, payload: Dictionary = {}) -> void:
+func _handle_dump_bot_deck_results(peer_id: int, _payload: Dictionary = {}) -> void:
 	var session := _get_session_for_peer(peer_id)
 	if session.is_empty() or str(session.get("account_id", "")).is_empty():
 		_send_error_to_peer(peer_id, "Sign in before dumping bot deck results.")
@@ -3868,6 +3868,7 @@ func _select_new_rubric_bot_pair(busy: Dictionary, best_of: int) -> Array[Dictio
 		return int(first_record.get("games", 0)) < int(second_record.get("games", 0))
 	)
 	# Prefer the least-played half of the batch, then pick randomly inside it.
+	@warning_ignore("integer_division")
 	var candidate_count := maxi(2, mini(eligible.size(), maxi(2, eligible.size() / 2)))
 	var first_index := _bot_deck_rng.randi_range(0, candidate_count - 1)
 	var first_id := eligible[first_index]
@@ -7312,6 +7313,7 @@ func _poll_maintenance_state() -> void:
 		elif is_listening and not _maintenance_stuck_warned \
 				and Time.get_ticks_msec() - _maintenance_active_since_msec >= MAINTENANCE_STUCK_WARN_MSEC:
 			_maintenance_stuck_warned = true
+			@warning_ignore("integer_division")
 			push_warning("LobbyServer: maintenance has stayed active for %d minutes while listening; the update may not have cleared its maintenance notice. Seeks and bot self-play stay paused until it clears." % int(MAINTENANCE_STUCK_WARN_MSEC / 60000))
 		return
 	_maintenance_active = now_active
@@ -7654,9 +7656,9 @@ func _get_admin_usernames() -> Array:
 	var env_value := OS.get_environment(ADMIN_USERNAMES_ENV).strip_edges()
 	if not env_value.is_empty():
 		for part in env_value.split(","):
-			var name := part.strip_edges().to_lower()
-			if not name.is_empty():
-				result.append(name)
+			var admin_name := part.strip_edges().to_lower()
+			if not admin_name.is_empty():
+				result.append(admin_name)
 	if result.is_empty():
 		result.append("sprush")
 	return result

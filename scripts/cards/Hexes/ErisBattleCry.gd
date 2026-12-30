@@ -11,7 +11,7 @@ func _init() -> void:
 	speed = 3
 	culture = "Olympic"
 	card_types = ["Compulsion", "Attack"]
-	ability_text = "Switch all of your opponent's face-up creatures to Aggressive stance. They each attack, one at a time starting with the fastest (ties: front line slot 1 first). For each attack, that creature's controller chooses a legal target."
+	ability_text = "Switch your opponent's creatures to Aggressive stance; they must attack immediately."
 	flavor_text = ""
 	artist = ""
 	art_path = ART_PATH
@@ -206,9 +206,10 @@ func _can_compelled_attack_now(game_manager: GameManager, creature: Card) -> boo
 		return false
 	if creature.is_face_down or creature.is_stealth or creature.is_prepared:
 		return false
+	var ignores_attack_prevention := creature.cannot_be_prevented_from_attacking()
 	if creature.is_sleeping or creature.is_paralyzed():
 		return false
-	if not creature.get_status_effect("cannot_attack").is_empty():
+	if not ignores_attack_prevention and not creature.get_status_effect("cannot_attack").is_empty():
 		return false
 	if creature.summoned_after_first_attack_this_turn:
 		return false
@@ -219,7 +220,7 @@ func _can_compelled_attack_now(game_manager: GameManager, creature: Card) -> boo
 	if game_manager.is_first_turn_attack_blocked_by_weather(creature):
 		return false
 	var controller := creature.get_controller()
-	if controller == null or game_manager.attack_restrictions.has(controller):
+	if controller == null or (not ignores_attack_prevention and game_manager.attack_restrictions.has(controller)):
 		return false
 	if not game_manager.can_pay_creature_action_mana_cost(creature, "attack"):
 		return false

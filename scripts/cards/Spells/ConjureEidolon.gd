@@ -11,7 +11,7 @@ func _init() -> void:
 	targets = true
 	artist = "User provided"
 	art_path = "res://images/card_art/spells/conjure_eidolon.png"
-	ability_text = "Summon a token copy of a creature. [b]Quell[/b] it and add [b]Spirit[/b] to its types. Destroy it after it participates in combat."
+	ability_text = "Summon a token copy of a creature. [b]Mute[/b] it and add [b]Spirit[/b] to its types. Destroy it after it participates in combat."
 
 func get_valid_targets(game_manager: GameManager) -> Array[Card]:
 	var valid_targets: Array[Card] = []
@@ -98,7 +98,7 @@ func create_eidolon(creature: Card) -> CreatureCard:
 
 func get_open_summon_zone() -> Zone:
 	if card_owner != null:
-		for zone in card_owner.frontline_zones + card_owner.reserve_zones:
+		for zone in card_owner.get_creature_summon_frontline_zones() + card_owner.reserve_zones:
 			if zone.cards.is_empty():
 				return zone
 	return null

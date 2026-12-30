@@ -7,12 +7,12 @@ const THOR_ACTIVE_SCRIPT := preload("res://scripts/cards/ActiveGods/ThorActive.g
 func _init() -> void:
 	super._init()
 	card_name = "Thor"
-	card_types = ["God", "Divine Manifestation", "Human", "Warrior"]
+	card_types = ["Divine Manifestation", "Human", "Warrior"]
 	mana_cost = 0
 	culture = "Norse"
 	# flavor_text = "Thunder echoes across Midgard wherever he walks."
 	flavor_text = ""
-	ability_text = "Patron of Midguard ([b]Passive[/b]): Friendly Human Warriors on the field gain +3 STR and +3 RES.\n[b]Champion's Call[/b] ([b]Activate[/b]): Summon Thor, Active God. %s You may [b]Shelve[/b] cards from your hand to pay %d mana each of its summon cost. Halve the Follower damage dealt by the Active God summoned this way." % [CHAMPIONS_CALL_TURN_SUMMON_TEXT, CHAMPIONS_CALL_SHELVE_MANA_VALUE]
+	ability_text = "[b]Patron of Midguard[/b] ([b]Passive[/b]): Friendly Human Warriors on the field gain +3 Str and +3 Res.\n[b]Champion's Call[/b]."
 	art_path = "res://images/card_art/gods/ThorAIedit.png"
 	name_at_bottom = true
 	artist = "Ricarrdo Zoppello"

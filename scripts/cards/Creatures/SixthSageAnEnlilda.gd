@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 14
 	strength = 8
-	ability_text = "[b]Conjure Home[/b] ([b]Impact[/b]): You may [b]Void[/b] Sixth Sage An-Enlilda. If you do, [b]Acquire[/b] an Ancient Dwelling."
+	ability_text = "[b]Conjure Home[/b] ([b]Impact[/b]): You may [b]Void[/b] Sixth Sage An-Enlilda. If you do, [b]Acquire[/b] an Ancient Dwelling from your deck."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"

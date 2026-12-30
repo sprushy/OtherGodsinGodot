@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 10
 	strength = 10
-	ability_text = "Spirit Crew ([b]Passive[/b]): Caleuche gains +10 STR and +1 SPD for each Allied Spirit on the field."
+	ability_text = "[b]Spirit Crew[/b] ([b]Passive[/b]): Caleuche gains +10 Str and +1 Spd for each Allied Spirit on the field."
 	flavor_text = ""
 	culture = "Nahuatl"
 	art_path = "res://images/card_art/creatures/caleuche_art_fixed.png"

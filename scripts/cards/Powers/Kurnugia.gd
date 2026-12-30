@@ -8,6 +8,8 @@ var _sheltered_release_turns: Dictionary = {}
 # Maps card uid -> "graveyard" or "abyss"
 var _sheltered_destinations: Dictionary = {}
 var sheltered_cards: Array[Card] = []
+# Number of the controller’s end turns processed for each Harbored creature.
+var _harbor_end_counts: Dictionary = {}
 
 func _init() -> void:
 	super._init()
@@ -15,8 +17,8 @@ func _init() -> void:
 	culture = "Ancient"
 	level = 0
 	mana_cost = 5
-	card_types = ["Power"]
-	ability_text = "[b]Alternate State[/b]: When a friendly Ancient Human or Mer is destroyed or voided from the field, you may place it under Kurnugia until the end of your next turn instead. While under Kurnugia, it counts as on the field for effects and requirements, keeps its passive abilities, and may use abilities that affect the field."
+	card_types = ["Harbor"]
+	ability_text = "[b]Harbor[/b]: When a friendly Ancient Human or Mer moves from the field to the Graveyard or Abyss, Harbor it. At your End of Turn, pay 0 mana to keep it Harbored the first time, then 1 more each turn. Harbored creatures count as on the field for effects and requirements and retain their abilities."
 	art_path = ART_PATH
 
 func get_hover_detail_lines(viewer: Player = null) -> Array[String]:
@@ -47,6 +49,7 @@ func get_serialized_state() -> Dictionary:
 			"card": GameState.serialize_embedded_card(card),
 			"release_turn": int(_sheltered_release_turns.get(card.uid, -1)),
 			"destination": str(_sheltered_destinations.get(card.uid, "graveyard")),
+			"end_count": int(_harbor_end_counts.get(card.uid, 0)),
 		})
 	state["sheltered_cards"] = sheltered_entries
 	return state
@@ -56,6 +59,7 @@ func apply_serialized_state(state: Dictionary) -> void:
 	sheltered_cards.clear()
 	_sheltered_release_turns.clear()
 	_sheltered_destinations.clear()
+	_harbor_end_counts.clear()
 	for entry_value in state.get("sheltered_cards", []):
 		if not (entry_value is Dictionary):
 			continue
@@ -67,19 +71,16 @@ func apply_serialized_state(state: Dictionary) -> void:
 		if sheltered_card == null:
 			continue
 		sheltered_card.card_owner = card_owner
-		sheltered_card.current_zone = null
+		Zone.create_harbor(sheltered_card, card_owner)
 		sheltered_cards.append(sheltered_card)
 		_sheltered_release_turns[sheltered_card.uid] = int(entry.get("release_turn", -1))
 		_sheltered_destinations[sheltered_card.uid] = str(entry.get("destination", "graveyard"))
+		_harbor_end_counts[sheltered_card.uid] = int(entry.get("end_count", 0))
 
 func get_sheltered_cards_for_passive_effects() -> Array[Card]:
-	if not is_effectively_active():
-		return []
 	return _get_sheltered_cards()
 
 func get_sheltered_cards_for_field_effects() -> Array[Card]:
-	if not is_effectively_active():
-		return []
 	return _get_sheltered_cards()
 
 func on_any_card_moved(game_manager: GameManager, moved_card: Card, from_zone: Zone, to_zone: Zone) -> void:
@@ -98,7 +99,7 @@ func on_any_card_moved(game_manager: GameManager, moved_card: Card, from_zone: Z
 	if moved_card.card_owner != card_owner or not _is_qualifying_card(moved_card):
 		return
 
-	var came_from_field := from_zone != null and from_zone.is_board_zone()
+	var came_from_field := from_zone != null and from_zone.is_board_zone() and from_zone.zone_type != Zone.ZoneType.HARBOR
 	if not came_from_field:
 		return
 
@@ -112,17 +113,18 @@ func on_any_card_moved(game_manager: GameManager, moved_card: Card, from_zone: Z
 func _shelter_card(game_manager: GameManager, card: Card, holding_zone: Zone, was_voided: bool) -> void:
 	# Remove from holding zone and track in limbo
 	holding_zone.cards.erase(card)
-	card.current_zone = null
+	Zone.create_harbor(card, card_owner)
 
 	sheltered_cards.append(card)
 	_sheltered_destinations[card.uid] = "abyss" if was_voided else "graveyard"
 	_sheltered_release_turns[card.uid] = game_manager.turn_number
+	_harbor_end_counts[card.uid] = 0
 	_emit_visual_state_changed()
 
 	var origin := "the Abyss" if was_voided else "the graveyard"
 	game_manager.note_player_feedback(
-		"%s shelters %s from %s under Kurnugia's Alternate State until end of %s's next turn." % [
-			card_name, card.card_name, origin, card_owner.player_name
+		"%s Harbors %s from %s under Kurnugia." % [
+			card_name, card.card_name, origin
 		]
 	)
 
@@ -132,6 +134,7 @@ func _forget_sheltered_card(card: Card) -> void:
 	sheltered_cards.erase(card)
 	_sheltered_release_turns.erase(card.uid)
 	_sheltered_destinations.erase(card.uid)
+	_harbor_end_counts.erase(card.uid)
 	_emit_visual_state_changed()
 
 func on_global_turn_start(game_manager: GameManager, starting_player: Player) -> void:
@@ -145,7 +148,7 @@ func on_global_turn_end(game_manager: GameManager, ending_player: Player) -> voi
 		if card != null and card.has_method("on_global_turn_end") and not card.abilities_suppressed():
 			card.on_global_turn_end(game_manager, ending_player)
 
-	# Release cards when the owner's NEXT turn ends
+	# Pay each creature's Harbor cost at the owner's end turn
 	if ending_player != card_owner:
 		return
 	_release_expired_cards(game_manager)
@@ -163,35 +166,19 @@ func on_creature_after_combat(game_manager: GameManager, attacker: Card, defende
 func _release_expired_cards(game_manager: GameManager) -> void:
 	if game_manager == null or card_owner == null:
 		return
-
-	var to_release: Array[Card] = []
 	for card in _get_sheltered_cards():
-		if card == null:
-			to_release.append(card)
+		# The first own end turn after Harbor costs zero, then 1, 2, ...
+		if game_manager.turn_number <= int(_sheltered_release_turns.get(card.uid, -1)):
 			continue
-		var shelter_turn: int = int(_sheltered_release_turns.get(card.uid, -1))
-		if game_manager.turn_number > shelter_turn:
-			to_release.append(card)
-
-	for card in to_release:
-		sheltered_cards.erase(card)
-		if card == null:
+		var count := int(_harbor_end_counts.get(card.uid, 0))
+		if card_owner.spend_mana(count):
+			_harbor_end_counts[card.uid] = count + 1
+			game_manager.note_player_feedback("Kurnugia pays %d mana to keep %s Harbored." % [count, card.card_name])
 			continue
-		var dest: String = str(_sheltered_destinations.get(card.uid, "graveyard"))
-		_sheltered_release_turns.erase(card.uid)
-		_sheltered_destinations.erase(card.uid)
-
-		if dest == "abyss":
-			card_owner.move_card(card, card_owner.abyss_zone)
-		else:
-			card_owner.move_card(card, card_owner.graveyard_zone)
-
-		game_manager.note_player_feedback(
-			"Kurnugia releases %s — it passes on to %s." % [
-				card.card_name, "the Abyss" if dest == "abyss" else "the graveyard"
-			]
-		)
-
+		var dest := str(_sheltered_destinations.get(card.uid, "graveyard"))
+		_forget_sheltered_card(card)
+		card_owner.move_card(card, card_owner.abyss_zone if dest == "abyss" else card_owner.graveyard_zone)
+		game_manager.note_player_feedback("Kurnugia releases %s because its Harbor cost could not be paid." % card.card_name)
 	_emit_visual_state_changed()
 
 func _get_sheltered_cards() -> Array[Card]:

@@ -12,7 +12,7 @@ func _init() -> void:
 	is_legendary = true
 	culture = "Neutral"
 	card_types = ["Legendary Destruction", "Physical"]
-	ability_text = "When a creature or structure is summoned, destroy all physical cards."
+	ability_text = "When a creature or structure is summoned, destroy all [b]Physical[/b] cards."
 	flavor_text = ""
 	artist = "Lorinda Tomko"
 	art_path = ART_PATH
@@ -69,6 +69,8 @@ func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 		game_manager.note_player_feedback(feedback)
 		if card_owner != null:
 			card_owner.move_card(self, card_owner.graveyard_zone)
+	if not destroyable_cards.is_empty():
+		game_manager.field_effect_requested.emit("the_deluge", self)
 	game_manager.request_send_cards_to_graveyard(
 		destroyable_cards,
 		on_destroy_complete,

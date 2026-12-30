@@ -13,7 +13,7 @@ func _init() -> void:
 	resilience = 10
 	strength = 10
 	sacrifice_cost = 0
-	ability_text = "Brewing ([b]Reveal[/b]): [b]Unlock[/b] or [b]Activate[/b] a Mead Power, or return a Mead card from your Graveyard to your hand."
+	ability_text = "[b]Brewing[/b] ([b]Reveal[/b]): [b]Unlock[/b] a Mead Power, use it, or return a Mead card from your Grave to your hand."
 	flavor_text = ""
 	culture = "Norse"
 	artist = "Tim Nguyen"

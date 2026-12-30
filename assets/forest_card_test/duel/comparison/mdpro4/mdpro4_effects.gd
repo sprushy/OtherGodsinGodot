@@ -47,8 +47,8 @@ func _apply_transfer(time: float, card: Node3D, clip: Animation, grave: Vector3,
 	var pitch := LIFT_PITCH - deg_to_rad(clip.bezier_track_interpolate(2, time))
 	var roll := deg_to_rad(clip.bezier_track_interpolate(3, time))
 	var size := clip.bezier_track_interpolate(4, time)
-	var rotation := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch) * Basis(Vector3.UP, roll)
-	card.basis = rotation.scaled(Vector3.ONE * size)
+	var rotation_basis := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch) * Basis(Vector3.UP, roll)
+	card.basis = rotation_basis.scaled(Vector3.ONE * size)
 
 
 func _transfer_position(time: float, clip: Animation, grave: Vector3, across: Vector3) -> Vector3:

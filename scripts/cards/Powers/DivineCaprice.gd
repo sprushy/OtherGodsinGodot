@@ -13,7 +13,7 @@ func _init() -> void:
 	level = 0
 	mana_cost = UNLOCK_COST
 	card_types = ["Repositioning"]
-	ability_text = "[b]Unlock[/b] (%d): [b]Activate[/b] (%d mana) - Move your cards to different legal slots." % [UNLOCK_COST, ACTIVATION_COST]
+	ability_text = "[b]Unlock[/b] %d: %d mana: Move your cards to different legal slots." % [UNLOCK_COST, ACTIVATION_COST]
 	artist = "Riccardo Zoppello"
 	art_path = "res://images/card_art/powers/DivineCapriceAIEdit.png"
 

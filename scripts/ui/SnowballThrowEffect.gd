@@ -66,9 +66,9 @@ func _play_sound(sound: AudioStream, volume_db: float) -> void:
 func _draw() -> void:
 	if _elapsed >= _flight_duration:
 		var impact_age := _elapsed - _flight_duration
-		var frame := mini(int(impact_age * FRAMES_PER_SECOND), IMPACT_FRAMES - 1)
+		var impact_frame := mini(int(impact_age * FRAMES_PER_SECOND), IMPACT_FRAMES - 1)
 		var opacity := 1.0 - smoothstep(IMPACT_DURATION * 0.7, IMPACT_DURATION, impact_age)
-		_draw_sheet_frame(IMPACT_SHEET, IMPACT_CELL, frame, _target, opacity)
+		_draw_sheet_frame(IMPACT_SHEET, IMPACT_CELL, impact_frame, _target, opacity)
 		return
 	var progress := _elapsed / _flight_duration
 	var arc := 4.0 * progress * (1.0 - progress)

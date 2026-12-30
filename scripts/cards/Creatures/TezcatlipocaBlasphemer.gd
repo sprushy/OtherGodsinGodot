@@ -16,7 +16,7 @@ func _init() -> void:
 	resilience = 8
 	strength = 12
 	targets = true
-	ability_text = "[b]Blood Magic[/b] ([b]Activate[/b], sacrifice 1 creature): Destroy a magical card."
+	ability_text = "[b]Blood Magic[/b] (1S): Destroy a magical card."
 	flavor_text = ""
 	culture = "Nahuatl"
 	artist = "Ricardo Zoppello"

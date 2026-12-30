@@ -16,9 +16,8 @@ const _STATUS_SLEEP_COLOR := Color(0.70, 0.86, 1.0)
 const _STATUS_PARALYZE_COLOR := Color(1.0, 0.85, 0.45)
 const _STATUS_PETRIFY_COLOR := Color(1.0, 0.45, 0.45)
 const _STATUS_POISON_COLOR := Color(0.62, 0.95, 0.55)
-const _STATUS_SILENCE_COLOR := Color(1.0, 0.78, 0.86)
+const _STATUS_MUTE_COLOR := Color("c8cbd1")
 const _STATUS_ENSLAVE_COLOR := Color(1.0, 0.60, 0.35)
-const _STATUS_QUELL_COLOR := Color(0.85, 0.70, 1.0)
 const _MANA_ORB_TEXTURE := preload("res://images/ui/ManaOrb.png")
 const _MINOR_ACTION_ICON_TEXTURE := preload("res://images/ui/MinorActionSymbol.png")
 const _MAJOR_ACTION_ICON_TEXTURE := preload("res://images/ui/MajorActionSymbol.png")
@@ -32,14 +31,13 @@ static func _get_keyword_tag_regex() -> RegEx:
 	return _keyword_tag_regex
 
 static func is_display_type_label(label: String) -> bool:
-	return label.strip_edges().to_lower() not in ["", "god", "creature"]
+	return not CardSubtypes.is_hidden_display_type(label)
 
 static func display_type_tags(types: Array[String], primary: String = "") -> Array[String]:
 	var labels: Array[String] = []
 	if is_display_type_label(primary):
 		labels.append(primary)
-	for type in types:
-		var label := type.strip_edges()
+	for label in CardSubtypes.visible_subtypes(types):
 		if is_display_type_label(label) and label not in labels:
 			labels.append(label)
 	return labels
@@ -732,7 +730,7 @@ static func _get_status_keyword_sections(card: Card, game_manager = null) -> Dic
 			_STATUS_POISON_COLOR
 		)
 	if card.is_silenced():
-		sections["Silence"] = _build_status_keyword_section("Silence", "", _STATUS_SILENCE_COLOR)
+		sections["Mute"] = _build_status_keyword_section("Mute", "", _STATUS_MUTE_COLOR)
 	elif card.is_muted and card.mute_turns_remaining > 0:
 		sections["Mute"] = _build_status_keyword_section(
 			"Mute",
@@ -740,7 +738,7 @@ static func _get_status_keyword_sections(card: Card, game_manager = null) -> Dic
 				card.mute_turns_remaining,
 				"" if card.mute_turns_remaining == 1 else "s"
 			],
-			_STATUS_SILENCE_COLOR
+			_STATUS_MUTE_COLOR
 		)
 	if card.is_enslaved() or card.has_status_effect("enslaved"):
 		var enslaved_detail := ""
@@ -748,15 +746,17 @@ static func _get_status_keyword_sections(card: Card, game_manager = null) -> Dic
 		if enslaver != null and enslaver.player_name != "":
 			enslaved_detail = "(fighting for %s)" % enslaver.player_name
 		sections["Enslave"] = _build_status_keyword_section("Enslave", enslaved_detail, _STATUS_ENSLAVE_COLOR)
-	if card.has_status_effect(Card.ABILITY_NEGATED_STATUS) or card.is_enslaved() or card.has_status_effect("enslaved"):
-		sections["Quell"] = _build_status_keyword_section("Quell", "", _STATUS_QUELL_COLOR)
+	if card.has_status_effect(Card.ABILITY_NEGATED_STATUS):
+		sections["Mute"] = _build_status_keyword_section("Mute", "", _STATUS_MUTE_COLOR)
+	elif card.has_status_effect(Card.NON_PASSIVE_MUTED_STATUS) and not card.is_fully_muted():
+		sections["Mute"] = _build_status_keyword_section("Mute", "(non-passive abilities)", _STATUS_MUTE_COLOR)
 	if game_manager != null and card.card_type == Card.CardType.STRUCTURE:
 		var forcing_silencer = game_manager.get_structure_summon_forcing_silencer(card)
 		if forcing_silencer != null:
-			sections["Silence"] = _build_status_keyword_section(
-				"Silence",
+			sections["Mute"] = _build_status_keyword_section(
+				"Mute",
 				"(until %s leaves the field)" % forcing_silencer.card_name,
-				_STATUS_SILENCE_COLOR
+				_STATUS_MUTE_COLOR
 			)
 	return sections
 
@@ -805,6 +805,9 @@ static func _make_stealth_summon_cost_row(card: Card) -> Control:
 		if part.ends_with("S"):
 			cost_row.add_child(_make_cost_number_label(part.trim_suffix("S")))
 			cost_row.add_child(_make_cost_icon(BaseCard.get_sacrifice_cost_icon_texture(), _HIDDEN_COST_ICON_SIZE))
+		elif part.ends_with("D"):
+			cost_row.add_child(_make_cost_number_label(part.trim_suffix("D")))
+			cost_row.add_child(_make_cost_icon(BaseCard.get_discard_cost_icon_texture(), _HIDDEN_COST_ICON_SIZE * 0.65))
 		else:
 			cost_row.add_child(_make_cost_number_label(part))
 	return cost_row
@@ -836,14 +839,23 @@ static func extract_card_keywords(card: Card) -> Array[String]:
 	var regex := _get_keyword_tag_regex()
 	if regex == null:
 		return found
-	for match in regex.search_all(BaseCard.mark_relationship_keywords(card.ability_text)):
+	for match in regex.search_all(BaseCard.mark_classification_keywords(BaseCard.mark_relationship_keywords(card.ability_text))):
 		var keyword := match.get_string(1)
 		if keyword in ["allied", "friendly"]:
 			keyword = keyword.capitalize()
+		var aliases := {
+			"Harbored": "Harbor", "harbored": "Harbor", "Relocked": "Relock",
+			"Prepared": "Prepare", "prepared": "Prepare",
+			"half": "Half", "halve": "Half", "Halve": "Half", "halved": "Half", "Halved": "Half",
+			"Scout": "Scouts", "Scouted": "Scouts", "Scouting": "Scouts",
+		}
+		if keyword == "Scout" and card is Watchtower:
+			continue
+		keyword = str(aliases.get(keyword, keyword))
 		if keyword in BaseCard.KEYWORD_HINTS and not seen.has(keyword):
 			found.append(keyword)
 			seen[keyword] = true
-	if "Fractions" not in seen and BaseCard.ability_text_uses_fractions(card.ability_text):
+	if "Half" not in seen and "Fractions" not in seen and BaseCard.ability_text_uses_fractions(card.ability_text):
 		found.append("Fractions")
 		seen["Fractions"] = true
 	return found
@@ -914,14 +926,25 @@ static func build_keywords_panel(keywords: Array[String], status_sections: Dicti
 		name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		keyword_box.add_child(name_lbl)
 
-		var desc_lbl := Label.new()
-		desc_lbl.text = str(section.get("body", ""))
-		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		desc_lbl.add_theme_font_size_override("font_size", 14)
-		desc_lbl.add_theme_color_override("font_color", section.get("body_color", Color(0.72, 0.72, 0.72)))
-		desc_lbl.custom_minimum_size = Vector2(_KEYWORD_PANEL_WIDTH - 24.0, 0.0)
-		desc_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		keyword_box.add_child(desc_lbl)
+		if section.get("title", "") == "God Death":
+			var rich_desc := _make_rich_text(
+				BaseCard.get_keyword_description_bbcode("God Death", 14),
+				14, section.get("body_color", Color(0.72, 0.72, 0.72)),
+				_KEYWORD_PANEL_WIDTH - 24.0
+			)
+			rich_desc.custom_maximum_size.x = _KEYWORD_PANEL_WIDTH - 24.0
+			rich_desc.size.x = _KEYWORD_PANEL_WIDTH - 24.0
+			rich_desc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			keyword_box.add_child(rich_desc)
+		else:
+			var desc_lbl := Label.new()
+			desc_lbl.text = str(section.get("body", ""))
+			desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			desc_lbl.add_theme_font_size_override("font_size", 14)
+			desc_lbl.add_theme_color_override("font_color", section.get("body_color", Color(0.72, 0.72, 0.72)))
+			desc_lbl.custom_minimum_size = Vector2(_KEYWORD_PANEL_WIDTH - 24.0, 0.0)
+			desc_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			keyword_box.add_child(desc_lbl)
 
 		if i < sections.size() - 1:
 			var sep := HSeparator.new()
@@ -1025,8 +1048,9 @@ static func make_full_card_preview(card: Card, viewer: Player, width: float, gam
 	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(content)
 
-	if card.art_path != "":
-		var tex := UITextureCacheScript.get_texture(card.art_path)
+	var display_art_path := card.get_display_art_path()
+	if display_art_path != "":
+		var tex := UITextureCacheScript.get_texture(display_art_path)
 		if tex != null:
 			var art := TextureRect.new()
 			art.texture = tex
@@ -1073,8 +1097,9 @@ static func _make_stored_card_preview(card: Card, _viewer: Player, width: float)
 	thumbnail.clip_contents = true
 	thumbnail.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	row.add_child(thumbnail)
-	if card.art_path != "":
-		var tex := UITextureCacheScript.get_texture(card.art_path)
+	var display_art_path := card.get_display_art_path()
+	if display_art_path != "":
+		var tex := UITextureCacheScript.get_texture(display_art_path)
 		if tex != null:
 			var art := TextureRect.new()
 			art.texture = tex
@@ -1180,7 +1205,7 @@ static func _make_rich_text(
 	font_color: Color,
 	min_width: float = _BOARD_POPUP_WIDTH
 ) -> RichTextLabel:
-	var rtl := RichTextLabel.new()
+	var rtl := preload("res://scripts/ui/KeywordHintLabel.gd").new()
 	rtl.bbcode_enabled = true
 	# Establish a wrap width before fit_content measures the text. Measuring at
 	# zero width can leave the enclosing popup with a huge cached minimum height.

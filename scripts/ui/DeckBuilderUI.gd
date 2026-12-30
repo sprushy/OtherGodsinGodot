@@ -765,7 +765,7 @@ func _build_deck_panel(parent: Control) -> void:
 	_prev_stats.add_theme_color_override("default_color", Color.WHITE)
 	details_box.add_child(_prev_stats)
 
-	_prev_ability = RichTextLabel.new()
+	_prev_ability = preload("res://scripts/ui/KeywordHintLabel.gd").new()
 	_prev_ability.bbcode_enabled  = true
 	_prev_ability.text            = ""
 	_prev_ability.autowrap_mode   = TextServer.AUTOWRAP_WORD_SMART
@@ -1177,7 +1177,7 @@ func _matches_search_query(card: Card) -> bool:
 	if _to_search_key(card.culture).contains(search_key):
 		return true
 
-	for card_type: String in card.card_types:
+	for card_type: String in CardSubtypes.visible_subtypes(card.card_types):
 		if _to_search_key(card_type).contains(search_key):
 			return true
 
@@ -1808,7 +1808,7 @@ func _make_collection_cost_badge(card: Card) -> PanelContainer:
 		badge_width += 25
 	for part in cost_parts:
 		badge_width += 6 + part.length() * 6
-		if part.ends_with("S"):
+		if part.ends_with("S") or part.ends_with("D"):
 			badge_width += 9
 	badge_width = maxi(22, badge_width)
 
@@ -1841,6 +1841,9 @@ func _make_collection_cost_badge(card: Card) -> PanelContainer:
 		if part.ends_with("S"):
 			row.add_child(_make_collection_cost_label(part.trim_suffix("S")))
 			row.add_child(_make_collection_cost_icon(BaseCard.get_sacrifice_cost_icon_texture(), 14.0))
+		elif part.ends_with("D"):
+			row.add_child(_make_collection_cost_label(part.trim_suffix("D")))
+			row.add_child(_make_collection_cost_icon(BaseCard.get_discard_cost_icon_texture(), 14.0))
 		else:
 			row.add_child(_make_collection_cost_label(part))
 	return badge
@@ -4761,7 +4764,7 @@ func _show_preview(card: Card, force: bool = false) -> void:
 
 	if card.ability_text != "":
 		preview_sections.append(
-			BaseCard.apply_keyword_hints(BaseCard.apply_action_cost_symbols(card.ability_text, card))
+			BaseCard.apply_keyword_hints(BaseCard.apply_action_cost_symbols(card.get_display_ability_bbcode_text(), card))
 		)
 	if card.should_show_flavor_text_in_hover():
 		var escaped_flavor := _escape_preview_bbcode_text(card.flavor_text)

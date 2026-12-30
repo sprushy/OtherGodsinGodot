@@ -17,7 +17,7 @@ func _init() -> void:
 	resilience = 12
 	strength = 15
 	targets = true
-	ability_text = "Drown Below ([b]Reveal[/b]): Destroy any creature."
+	ability_text = "[b]Drown Below[/b] ([b]Reveal[/b]): Destroy a creature."
 	flavor_text = ""
 	culture = "Triskelion"
 	artist = "User provided art"

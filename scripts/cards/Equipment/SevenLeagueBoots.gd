@@ -11,7 +11,7 @@ func _init() -> void:
 	card_types = ["Armour", "Boots"]
 	level = 3
 	mana_cost = 0
-	ability_text = "The equipped creature's speed becomes 7."
+	ability_text = "The equipped creature's Spd is 7."
 	flavor_text = ""
 	artist = "Lorinda Tomko"
 	art_path = ART_PATH

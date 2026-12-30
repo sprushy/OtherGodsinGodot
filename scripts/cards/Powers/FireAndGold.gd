@@ -11,11 +11,11 @@ func _init() -> void:
 	culture = "Tian"
 	level = 0
 	mana_cost = UNLOCK_COST
-	card_types = ["Power", "Destruction", "Structure"]
+	card_types = ["Destruction", "Structure"]
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	targets = true
-	ability_text = "[b]Unlock[/b] (%d)\n[b]Activate[/b] (discard %d card): If you have a Tian Dragon on the frontline, destroy one structure." % [UNLOCK_COST, ACTIVATION_DISCARD_COST]
+	ability_text = "[b]Unlock[/b] %d\n%dD: If you have a Tian Dragon on the frontline, destroy one structure." % [UNLOCK_COST, ACTIVATION_DISCARD_COST]
 	artist = "Josh13 via pixabay"
 	art_path = "res://images/card_art/powers/FireandGoldAIEdit.png"
 

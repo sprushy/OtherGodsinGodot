@@ -13,7 +13,7 @@ func _init() -> void:
 	resilience = 10
 	strength = 13
 	sacrifice_cost = 0
-	ability_text = "[b]Easy Transition[/b] ([b]Passive[/b]): Shifting is free for Erlqueen's Nightingale.\n[b]Shift[/b] ([b]Activate[/b]): Switch Erlqueen's Nightingale between Human, Servant, Mage, Witch and Animal, Avian, Aerial. When it shifts, you may return it to your hand."
+	ability_text = "[b]Easy Transition[/b] ([b]Passive[/b]): [b]Shift[/b]ing is free. When Erlqueen's Nightingale [b]Shift[/b]s, you may return it to your hand."
 	flavor_text = ""
 	culture = "Norse"
 	artist = "Jessica Kings Via Tcg-Maker"
@@ -22,6 +22,24 @@ func _init() -> void:
 func get_activation_label() -> String:
 	return "Shift"
 
+func get_face_type_runs() -> Array[Dictionary]:
+	return [
+		{"text": "Shapeshifter · "},
+		{"text": "Human", "color": "blue"},
+		{"text": " · "},
+		{"text": "Servant", "color": "blue"},
+		{"text": " · "},
+		{"text": "Mage", "color": "blue"},
+		{"text": " · "},
+		{"text": "Witch", "color": "blue"},
+		{"text": " / "},
+		{"text": "Animal", "color": "orange"},
+		{"text": " · "},
+		{"text": "Avian", "color": "orange"},
+		{"text": " · "},
+		{"text": "Aerial", "color": "orange"},
+	]
+
 func can_activate(game_manager: GameManager) -> bool:
 	if game_manager == null:
 		return false
@@ -29,7 +47,7 @@ func can_activate(game_manager: GameManager) -> bool:
 		return false
 	if current_zone == null or not current_zone.is_board_zone():
 		return false
-	if abilities_suppressed():
+	if non_passive_abilities_suppressed():
 		return false
 	if is_shapeshift_locked():
 		return false
@@ -96,17 +114,20 @@ func can_return_to_hand_after_shift() -> bool:
 
 func _get_human_form_types() -> Array[String]:
 	var types: Array[String] = []
+	types.append("Shapeshifter")
 	types.append("Human")
 	types.append("Servant")
 	types.append("Mage")
 	types.append("Witch")
-	types.append("Shapeshifter")
 	return types
 
 func _get_bird_form_types() -> Array[String]:
 	var types: Array[String] = []
+	types.append("Shapeshifter")
 	types.append("Animal")
 	types.append("Avian")
 	types.append("Aerial")
-	types.append("Shapeshifter")
 	return types
+
+func get_face_stat_previews() -> Dictionary:
+	return BaseCard.unchanged_shifter_stats(self, in_bird_form)

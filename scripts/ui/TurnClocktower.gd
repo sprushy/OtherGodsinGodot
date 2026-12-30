@@ -276,6 +276,30 @@ func _set_hovered(hovered: bool) -> void:
 	_update_display()
 
 
+## True when the saved setting silences the turn bell.
+static func is_bell_muted() -> bool:
+	var settings := ConfigFile.new()
+	if settings.load(SETTINGS_PATH) != OK:
+		return false
+	return bool(settings.get_value("audio", BELL_MUTED_KEY, false))
+
+
+## Rings the turn bell without the tower. The ring is feedback for the match
+## rather than for this control, so a presentation that retires the
+## clocktower (Forest Duel) can still sound it.
+static func play_bell_sound(host: Node) -> void:
+	if host == null or not host.is_inside_tree() or is_bell_muted() \
+			or DisplayServer.get_name() == "headless":
+		return
+	var player := AudioStreamPlayer.new()
+	player.stream = BELL_SOUND
+	player.volume_db = BELL_VOLUME_DB
+	player.bus = "SFX"
+	host.add_child(player)
+	player.finished.connect(player.queue_free)
+	player.play()
+
+
 func ring_bell() -> void:
 	if not _bell_muted and is_visible_in_tree() and DisplayServer.get_name() != "headless":
 		_bell_player.play()

@@ -103,3 +103,12 @@ func _get_human_form_types() -> Array[String]:
 	types.append("Aqueous")
 	types.append("Shapeshifter")
 	return types
+
+func get_face_type_runs() -> Array[Dictionary]:
+	var shared: Array[String] = ["Shapeshifter", "Aqueous"]
+	var first: Array[String] = ["Human"]
+	var second: Array[String] = ["Dragon", "Animal", "Piscine"]
+	return BaseCard.shapeshifter_type_runs(shared, first, second)
+
+func get_face_stat_previews() -> Dictionary:
+	return BaseCard.unchanged_shifter_stats(self, in_human_form)

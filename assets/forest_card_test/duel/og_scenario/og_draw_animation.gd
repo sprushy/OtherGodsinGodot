@@ -6,16 +6,21 @@ extends Control
 
 signal landed
 
-const FACE := preload("res://assets/forest_card_test/duel/other_gods_card/other_gods_card_face.gd")
+const CARD := preload("res://assets/forest_card_test/duel/other_gods_card/other_gods_card.gd")
+const FOREST_CARD_PREVIEW := preload("res://assets/forest_card_test/duel/card_preview_overlay.gd")
+const FOREST_CARD_PREVIEW_SHADER := preload("res://assets/forest_card_test/duel/card_preview.gdshader")
 const CARD_BACK := preload("res://images/ui/deck/card_back_painted.png")
 const GOLD := Color(0.97, 0.79, 0.43)
 const BASE_FACE_SIZE := Vector2(180.0, 291.0)
 const LOGICAL_FACE_SIZE := Vector2(512.0, 828.0)
+const FACE_RESOLUTION := Vector2i(512, 828)
 
 var opponent_hand := false
+var back_style := "keyhole"
 
 var _flight: Control
-var _face: Control
+var _face: TextureRect
+var _viewport: SubViewport
 var _back: TextureRect
 var _face_size := BASE_FACE_SIZE
 var _flight_halo: StyleBoxFlat
@@ -35,7 +40,8 @@ var _back_only := false
 
 
 func play(face_config: Dictionary, source_center: Vector2, source_size: Vector2, source_rotation: float,
-		target_geometry: Callable, delay: float = 0.0, p_opponent_hand: bool = false, duration_override: float = -1.0) -> void:
+		target_geometry: Callable, delay: float = 0.0, p_opponent_hand: bool = false, duration_override: float = -1.0,
+		details: Resource = null) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	opponent_hand = p_opponent_hand
@@ -57,15 +63,44 @@ func play(face_config: Dictionary, source_center: Vector2, source_size: Vector2,
 	add_child(_flight)
 
 	if not _back_only:
-		_face = FACE.new()
+		var card: Node3D = CARD.new()
+		CARD.configure_from_face(card, CARD.hud_face_config(face_config))
+		card.set_face_mode(CARD.FaceMode.LIT_BEVEL)
+		_viewport = CARD.create_hud_viewport(card, FACE_RESOLUTION)
+		add_child(_viewport)
+		_face = TextureRect.new()
 		_face.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_face.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_face.stretch_mode = TextureRect.STRETCH_SCALE
+		_face.texture = _viewport.get_texture()
 		_face.size = LOGICAL_FACE_SIZE
 		_face.scale = _face_size / LOGICAL_FACE_SIZE
-		_face.configure(face_config)
 		_flight.add_child(_face)
+		var face_material := ShaderMaterial.new()
+		face_material.shader = FOREST_CARD_PREVIEW_SHADER
+		_face.material = face_material
+		if details != null:
+			var overlay := FOREST_CARD_PREVIEW.new()
+			overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_face.add_child(overlay)
+			overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			overlay.show_details(details)
+			overlay.set_preview_controls_visible(false)
+			overlay.torch_updated.connect(func(uv: Vector2, strength: float):
+				face_material.set_shader_parameter("torch_uv", uv)
+				face_material.set_shader_parameter("torch_strength", strength))
+		CARD.refresh_hud_view(_viewport)
 
 	_back = TextureRect.new()
 	_back.texture = CARD_BACK
+	var back_material := ShaderMaterial.new()
+	back_material.shader = preload("res://assets/forest_card_test/duel/og_scenario/forest_draw_back.gdshader")
+	var sun := back_style == "sun" or (back_style == "celestial" and opponent_hand)
+	back_material.set_shader_parameter("use_keyhole", back_style == "keyhole")
+	back_material.set_shader_parameter("sun_motif", sun)
+	back_material.set_shader_parameter("accent", Color(0.82, 0.60, 0.38) if sun else Color(0.46, 0.72, 0.62))
+	back_material.set_shader_parameter("keyhole_glow", preload("res://images/ui/deck/keyhole_glow.png"))
+	_back.material = back_material
 	_back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_back.stretch_mode = TextureRect.STRETCH_SCALE
 	_back.size = _face_size

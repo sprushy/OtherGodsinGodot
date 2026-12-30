@@ -15,7 +15,7 @@ func _init() -> void:
 	speed = 1
 	strength = 0
 	sacrifice_cost = 0
-	ability_text = "At the end of each turn, if neither side has a face-up Divine Manifestation, give all face-up creatures [b]Sleep[/b]. When a face-up Divine Manifestation is summoned or Sleep of the Duat leaves the field, [b]Wake[/b] the creatures it put to sleep."
+	ability_text = "At End of Turn, if there is no face-up Divine Manifestation, all face-up creatures [b]Sleep[/b]. When a face-up Divine Manifestation is summoned or Sleep of the Duat leaves the field, [b]Wake[/b] the slept creatures."
 	culture = "Ancient"
 	artist = "User provided art"
 	art_path = ART_PATH

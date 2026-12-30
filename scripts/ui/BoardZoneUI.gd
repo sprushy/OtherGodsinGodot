@@ -118,7 +118,7 @@ const SNOW_BOARD_ZONE_SLAB_TEXTURE_PATHS := [
 	"res://images/board/snow_slot_tile_8.png",
 	"res://images/board/snow_slot_tile_9.png",
 ]
-const BOARD_ZONE_ROW_TILE_COUNT := 5
+const BOARD_ZONE_ROW_TILE_COUNT := Player.BOARD_LANE_COUNT
 const TEZ_TONAL_MASTERY_TEXTURES := [
 	preload("res://images/TezTonalMastery0.png"),
 	preload("res://images/TezTonalMastery1.png"),
@@ -227,10 +227,11 @@ class TiamatBroodSlotArt extends Control:
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if selectable else Control.CURSOR_ARROW
 		textures.clear()
 		for slot_card in cards:
-			if slot_card == null or slot_card.art_path == "":
+			var slot_art_path := slot_card.get_display_art_path() if slot_card != null else ""
+			if slot_art_path == "":
 				textures.append(null)
 				continue
-			var tex := UITextureCacheScript.get_texture(slot_card.art_path)
+			var tex := UITextureCacheScript.get_texture(slot_art_path)
 			textures.append(tex)
 		queue_redraw()
 
@@ -733,7 +734,7 @@ static func get_zone_size() -> Vector2:
 	return Vector2(_zone_extent, _zone_extent)
 
 static func set_zone_extent(extent: float) -> void:
-	_zone_extent = max(BASE_ZONE_EXTENT, floor(extent))
+	_zone_extent = max(112.0, floor(extent))
 
 static func set_always_show_ability_badges(enabled: bool) -> void:
 	_always_show_ability_badges = enabled
@@ -1437,6 +1438,9 @@ func _populate_cost_text_row(
 		elif part.ends_with("S") and part.trim_suffix("S").is_valid_int():
 			row.add_child(_make_field_badge_label(part.trim_suffix("S"), font_size, font_color))
 			row.add_child(_make_field_cost_icon(BaseCard.get_sacrifice_cost_icon_texture(), icon_size))
+		elif part.ends_with("D") and part.trim_suffix("D").is_valid_int():
+			row.add_child(_make_field_badge_label(part.trim_suffix("D"), font_size, font_color))
+			row.add_child(_make_field_cost_icon(BaseCard.get_discard_cost_icon_texture(), icon_size * 0.65))
 		else:
 			row.add_child(_make_field_badge_label(part, font_size, font_color))
 
@@ -1605,7 +1609,7 @@ func _get_power_activation_mana_cost(power_card: PowerCard) -> int:
 		if base_cost > 0:
 			return power_card.get_activation_mana_cost(base_cost, game_manager)
 
-	if power_card.ability_text.find("[b]Activate[/b]") == -1:
+	if not power_card.has_activated_ability:
 		return 0
 
 	if _power_activation_cost_regex == null:
@@ -1718,8 +1722,9 @@ func _make_breidablik_priest_badge(priest: Card) -> Control:
 	badge.add_theme_stylebox_override("panel", style)
 
 	var art_added := false
-	if priest != null and priest.art_path != "":
-		var tex := UITextureCacheScript.get_texture(priest.art_path)
+	var priest_art_path := priest.get_display_art_path() if priest != null else ""
+	if priest_art_path != "":
+		var tex := UITextureCacheScript.get_texture(priest_art_path)
 		if tex != null:
 			var art := TextureRect.new()
 			art.texture = tex
@@ -2188,7 +2193,7 @@ func _add_tez_sacrifice_badge(overlay: Control, card: Card) -> void:
 		Callable(self, "_add_tez_bloodstreaks").bind(sacrifice_count)
 	)
 
-func _get_creature_ability_badge_texture(card: Card) -> Texture2D:
+static func _get_creature_ability_badge_texture(card: Card) -> Texture2D:
 	if card == null:
 		return null
 	if card is GuanYuActive:
@@ -2231,7 +2236,7 @@ func _get_creature_ability_badge_texture(card: Card) -> Texture2D:
 		return MOPSUS_ABILITY_BADGE_TEXTURE
 	return null
 
-func _get_god_custom_ability_badge_texture(card: Card) -> Texture2D:
+static func _get_god_custom_ability_badge_texture(card: Card) -> Texture2D:
 	if card == null:
 		return null
 	if card.card_name == "Aphrodite Areia":
@@ -2261,7 +2266,7 @@ func _get_god_custom_ability_badge_texture(card: Card) -> Texture2D:
 		return MANNAN_MAC_LIR_ABILITY_BADGE_TEXTURE
 	return null
 
-func _get_board_card_custom_ability_badge_texture(card: Card) -> Texture2D:
+static func _get_board_card_custom_ability_badge_texture(card: Card) -> Texture2D:
 	if card == null:
 		return null
 	if card.card_name == "Ancient Pyre":
@@ -2609,7 +2614,7 @@ func _add_white_serpent_medicine_badge(overlay: Control, card: Card) -> void:
 		badge_ready,
 		clickable,
 		BaseCardScript.apply_keyword_hints(BaseCardScript.apply_action_cost_symbols(
-			"Medicine ([b]Activate[/b], [b]Spd[/b] 2): Negate enemy effects targeting your cards until end of turn.",
+			"Medicine ([b]Spd[/b] 2): Negate enemy effects targeting your cards until end of turn.",
 			card
 		)),
 		"creature_ability_option",
@@ -2717,7 +2722,7 @@ func _add_god_custom_ability_badge(overlay: Control, card: Card) -> void:
 		_is_card_usable_for_priority(card) if _is_priority_badge_filter_active() else (
 			game_manager != null
 			and card.has_method("can_activate")
-			and card.has_method("activate")
+			and (card.has_method("activate") or card.has_method("activate_from_command"))
 			and card.can_activate(game_manager)
 		)
 	)
@@ -2942,7 +2947,7 @@ func _show_badge_hover_popup(anchor: Control, text: String, preview_card: Card =
 	popup.add_child(content)
 
 	if text.strip_edges() != "":
-		var label := RichTextLabel.new()
+		var label := preload("res://scripts/ui/KeywordHintLabel.gd").new()
 		label.bbcode_enabled = true
 		label.size.x = 240.0
 		label.custom_minimum_size = Vector2(240.0, 0.0)
@@ -3794,7 +3799,7 @@ func _add_equipment_affordances(overlay: Control, card: Card) -> void:
 		var affordance: Control = null
 		if equip is EquipmentCard:
 			affordance = (equip as EquipmentCard).create_equipped_affordance()
-		elif equip.art_path != "":
+		elif equip.get_display_art_path() != "":
 			affordance = PanelContainer.new()
 			affordance.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			affordance.custom_minimum_size = EquipmentCard.EQUIPPED_AFFORDANCE_SIZE
@@ -3978,7 +3983,7 @@ func _add_power_mute_badge(overlay: Control, card: Card) -> void:
 		return
 	var preview := _make_debuff_source_preview({"preview_texture": SILENCE_DEBUFF_TEXTURE})
 	var badge_content := preview
-	var tooltip := "Silenced"
+	var tooltip := "Muted"
 	if card.mute_turns_remaining > 0:
 		var row := HBoxContainer.new()
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -4147,7 +4152,7 @@ func _get_boon_affordance_entries(card: Card) -> Array[Dictionary]:
 			}
 			seen[key] = entries.size()
 			entries.append(entry)
-		entry["tooltip"] = _get_stat_boon_tooltip(buff, entry["stat_changes"], is_exaltation)
+		entry["tooltip"] = _get_stat_boon_tooltip(buff, entry["stat_changes"], is_exaltation, card.has_status_effect(EnHeduAnna.EXALTATION_GUARD_STATUS))
 	for status in card.active_statuses:
 		if str(status.get("name", "")) != THIRD_SAGE_GOOD_FORTUNE_STATUS:
 			continue
@@ -4181,7 +4186,7 @@ func _get_boon_affordance_entries(card: Card) -> Array[Dictionary]:
 		entries.append(entry)
 	return entries
 
-func _get_stat_boon_tooltip(buff: Dictionary, stat_changes: Array[int], is_exaltation: bool) -> String:
+func _get_stat_boon_tooltip(buff: Dictionary, stat_changes: Array[int], is_exaltation: bool, has_exaltation_guard: bool) -> String:
 	var bonuses: Array[String] = []
 	var stat_labels := ["STR", "RES", "SPD", "LVL"]
 	for index in range(stat_labels.size()):
@@ -4189,8 +4194,8 @@ func _get_stat_boon_tooltip(buff: Dictionary, stat_changes: Array[int], is_exalt
 			bonuses.append("%+d %s" % [stat_changes[index], stat_labels[index]])
 	var bonus_text := "Exaltation" if bonuses.is_empty() else ", ".join(bonuses)
 	var tooltip := "%s from %s" % [bonus_text, _get_effect_source_label(buff)]
-	if is_exaltation:
-		tooltip += "\nCannot attack, be destroyed, or be targeted until the end of the next turn."
+	if is_exaltation and has_exaltation_guard:
+		tooltip += "\nImmortal and cannot be targeted until your next upkeep."
 	return tooltip
 
 func _get_good_fortune_tooltip(status: Dictionary, ward_kinds: Array) -> String:
@@ -4348,9 +4353,10 @@ func _append_debuff_affordance_entry(entries: Array[Dictionary], seen: Dictionar
 	entries.append(entry)
 
 func _make_card_art_preview(source_card: Card) -> Control:
-	if source_card == null or source_card.art_path == "":
+	var source_art_path := source_card.get_display_art_path() if source_card != null else ""
+	if source_art_path == "":
 		return null
-	var tex := UITextureCacheScript.get_texture(source_card.art_path)
+	var tex := UITextureCacheScript.get_texture(source_art_path)
 	if tex == null:
 		return null
 	var art := TextureRect.new()
@@ -4573,7 +4579,7 @@ func _build_mute_debuff_entry(card: Card) -> Dictionary:
 		"key": "mute:%s" % (card.uid if card.uid != "" else str(card.get_instance_id())),
 		"stack_key": "mute",
 		"preview_texture": SILENCE_DEBUFF_TEXTURE,
-		"tooltip": "Silenced" if card.is_silenced() else "Muted",
+		"tooltip": "Muted",
 		"count": 1,
 	}
 
@@ -4614,12 +4620,12 @@ func _build_debuff_entry_from_status(card: Card, status: Dictionary) -> Dictiona
 			"preview_texture": FREYJA_ABILITY_BADGE_TEXTURE,
 			"count": 1,
 		}
-	if status_name == Card.ABILITY_NEGATED_STATUS:
+	if status_name in [Card.ABILITY_NEGATED_STATUS, Card.NON_PASSIVE_MUTED_STATUS]:
 		return {
 			"key": "source:%s" % source_key,
 			"stack_key": "status:%s" % status_name,
 			"source_card": source_card,
-			"tooltip": "Quelled: all of this creature's abilities and effects are negated/suppressed.",
+			"tooltip": "Muted: non-passive abilities suppressed." if status_name == Card.NON_PASSIVE_MUTED_STATUS else "Muted: abilities suppressed.",
 			"count": 1,
 		}
 	if status_name in ["cannot_attack", "cannot_intercept", "cannot_move", "activation_locked", "silence", "paralyzed", "paralyze"]:
@@ -5113,6 +5119,7 @@ func _is_card_attack_candidate(card: Card) -> bool:
 	if card.current_zone == null or not card.current_zone.is_board_zone():
 		return false
 	return _is_attack_target_card_type(card) \
+		and attacker.can_attack_from_current_position(card) \
 		and game_manager.can_cards_engage_each_other(attacker, card)
 
 func _can_selected_attacker_hit_followers(scene_root: Node) -> bool:
@@ -5123,7 +5130,7 @@ func _can_selected_attacker_hit_followers(scene_root: Node) -> bool:
 	var attacker := _get_selected_attacker(scene_root)
 	if attacker == null:
 		attacker = _get_board_drag_followers_attack_preview_attacker(scene_root, owning_player)
-	if attacker == null or attacker.get_controller() == owning_player:
+	if attacker == null or attacker.get_controller() == owning_player or not attacker.can_attack_from_current_position(owning_player):
 		return false
 	var allied_attackers: Array = []
 	var united_front_partner := _get_declared_attack_partner(scene_root, attacker)
@@ -5823,20 +5830,21 @@ func _refresh_display() -> void:
 				and card.get_controller() != face_down_viewer \
 				and not _viewer_reveals_hidden_cards(face_down_viewer) \
 				and not revealed_face_down_card
-			var show_revealed_card_art := revealed_face_down_card and card.art_path != ""
+			var face_down_art_path := card.get_display_art_path()
+			var show_revealed_card_art := revealed_face_down_card and face_down_art_path != ""
 			var active_god_preview := _get_locked_take_the_field_preview(card)
 			var tex: Texture2D = null
 			var use_living_stealth_face := false
 			if active_god_preview != null:
-				tex = UITextureCacheScript.get_texture(active_god_preview.art_path)
+				tex = UITextureCacheScript.get_texture(active_god_preview.get_display_art_path())
 			elif use_prepared_magical_cover:
 				tex = (
 					PREPARED_MAGICAL_CARD_COVER_HOVER_TEXTURE
 					if _hovered
 					else PREPARED_MAGICAL_CARD_COVER_TEXTURE
 				)
-			elif show_revealed_card_art or (is_own_hidden_card and card.art_path != ""):
-				tex = UITextureCacheScript.get_texture(card.art_path)
+			elif show_revealed_card_art or (is_own_hidden_card and face_down_art_path != ""):
+				tex = UITextureCacheScript.get_texture(face_down_art_path)
 			elif card.is_stealth and card.card_type == Card.CardType.CREATURE and not is_own_hidden_card:
 				# Use the living stealth creature face instead of the static opposing-stealth png.
 				tex = null
@@ -5966,7 +5974,8 @@ func _refresh_display() -> void:
 			return
 
 		# God slot: show art image filling the zone
-		if zone.zone_type == Zone.ZoneType.GOD_SLOT and card.art_path != "":
+		var god_art_path := card.get_display_art_path()
+		if zone.zone_type == Zone.ZoneType.GOD_SLOT and god_art_path != "":
 			var show_champions_call_badge := _should_show_champions_call_badge(card)
 			var glow_champions_call_badge := _should_glow_champions_call_badge(card)
 			var show_god_attack_aura := _is_card_attacking_on_stack(card) or _is_card_intercepting_on_stack(card) or _is_card_selected_attacker(card) or _is_card_selected_interceptor(card)
@@ -5999,7 +6008,7 @@ func _refresh_display() -> void:
 				or is_pyre_convert_target
 				or glow_champions_call_badge
 			) else BASE_BOARD_Z_INDEX
-			var tex: Texture2D = UITextureCacheScript.get_texture(card.art_path)
+			var tex: Texture2D = UITextureCacheScript.get_texture(god_art_path)
 			if tex:
 				# Single Control overlay - PanelContainer fills it to the zone size.
 				# Children inside use anchors relative to the overlay, bypassing
@@ -6169,10 +6178,11 @@ func _refresh_display() -> void:
 			_add_followers_attack_target_tint(card_overlay)
 
 		# Visible stealth creatures show their art through the fog.
+		var board_art_path := card.get_display_art_path()
 		if card.is_stealth:
 			var tex: Texture2D = CARD_BACK_TEXTURE
-			if shows_stealth_face and card.art_path != "":
-				tex = UITextureCacheScript.get_texture(card.art_path)
+			if shows_stealth_face and board_art_path != "":
+				tex = UITextureCacheScript.get_texture(board_art_path)
 			if tex:
 				var art := TextureRect.new()
 				art.texture = tex
@@ -6188,8 +6198,8 @@ func _refresh_display() -> void:
 				haze.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				card_overlay.add_child(haze)
 			_add_stealth_fog_overlay(card_overlay, card, preserved_stealth_fog_overlay)
-		elif card.art_path != "":
-			var tex: Texture2D = UITextureCacheScript.get_texture(card.art_path)
+		elif board_art_path != "":
+			var tex: Texture2D = UITextureCacheScript.get_texture(board_art_path)
 			if tex:
 				var art := TextureRect.new()
 				art.texture = tex

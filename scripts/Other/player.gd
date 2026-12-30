@@ -3,7 +3,7 @@ extends RefCounted
 class_name Player
 
 const MAX_HAND_SIZE := 7
-const BOARD_LANE_COUNT := 5
+const BOARD_LANE_COUNT := 7
 const DeckValidatorScript = preload("res://scripts/server/DeckValidator.gd")
 const ManaSoundPlayerScript = preload("res://scripts/audio/ManaSoundPlayer.gd")
 const DrawCardSoundPlayerScript = preload("res://scripts/audio/DrawCardSoundPlayer.gd")
@@ -210,6 +210,11 @@ func lose_followers(amount: int, source_card: Card = null) -> void:
 func game_over() -> void:
 	print(player_name + " has lost!")
 	defeated.emit(self)
+
+func get_creature_summon_frontline_zones() -> Array[Zone]:
+	if game_manager != null and game_manager.creature_summons_require_reserve():
+		return []
+	return frontline_zones
 
 func move_card(card: Card, to_zone: Zone, deck_placement: Zone.DeckPlacement = Zone.DeckPlacement.UNKNOWN) -> void:
 	var from_zone = card.current_zone

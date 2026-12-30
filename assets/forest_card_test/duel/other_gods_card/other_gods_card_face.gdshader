@@ -4,6 +4,7 @@ render_mode blend_mix, depth_draw_always, cull_back, diffuse_burley, specular_sc
 #include "res://assets/forest_card_test/duel/other_gods_card/stealth/living_stealth.gdshaderinc"
 #include "res://assets/forest_card_test/duel/other_gods_card/mummu_art_motion.gdshaderinc"
 #include "res://assets/forest_card_test/duel/other_gods_card/mummu_cutout.gdshaderinc"
+#include "res://assets/forest_card_test/duel/other_gods_card/speed_socket_spill.gdshaderinc"
 
 // Front face of the Other Gods 3D card.
 // - `face` is the SubViewport composite rendered by other_gods_card_face.gd.
@@ -16,6 +17,11 @@ render_mode blend_mix, depth_draw_always, cull_back, diffuse_burley, specular_sc
 //   duel's glass destruction and fracture effects still drive this material.
 
 uniform sampler2D face : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+// Optional premultiplied detail overlay used by the speed comparison viewer.
+uniform sampler2D speed_preview_panel_texture : source_color, filter_linear, repeat_disable;
+uniform bool speed_preview_panels_enabled = false;
+uniform vec4 speed_preview_panel_uv_rect = vec4(0.0, 0.0, 1.0, 1.0);
+uniform float speed_preview_panel_level_height = 0.0;
 uniform sampler2D printed_artwork : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
 uniform sampler2D cutout_mask : filter_linear_mipmap_anisotropic, repeat_disable;
 uniform bool cutout_enabled = false;
@@ -309,6 +315,21 @@ void fragment() {
 		SPECULAR = mix(0.55, 0.0, printed_art) * (1.0 - edge_print);
 	}
 
+	// Optional local illumination of the print immediately adjacent to the bevel.
+	if (speed_spill_rank > 0 && dissolve <= 0.0) {
+		vec2 edge_position = vec2(UV.x - 0.5, (0.5 - UV.y) * CARD_ASPECT);
+		float bounce = speed_socket_spill(edge_position);
+		EMISSION += speed_spill_tint.rgb * bounce * (0.16 + color * 0.27);
+	}
+	if (speed_preview_panels_enabled && UV.y >= speed_preview_panel_level_height) {
+		vec4 panel = texture(speed_preview_panel_texture, speed_preview_panel_uv_rect.xy + UV * speed_preview_panel_uv_rect.zw);
+		float uncovered = 1.0 - panel.a;
+		ALBEDO *= uncovered;
+		EMISSION = EMISSION * uncovered + panel.rgb;
+		ROUGHNESS = mix(1.0, ROUGHNESS, uncovered);
+		METALLIC *= uncovered;
+		SPECULAR *= uncovered;
+	}
 	ALPHA = cutout_enabled ? cutout : 1.0;
 	if (cutout_enabled && cutout < 0.004) {
 		discard;

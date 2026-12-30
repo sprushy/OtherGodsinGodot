@@ -17,7 +17,7 @@ func _init() -> void:
 	resilience = 3
 	strength = 12
 	targets = true
-	ability_text = "[b]Dalkhu Break[/b] ([b]Reveal[/b]): Destroy any creature. If this targets a Demon or Spirit, gain 1 mana."
+	ability_text = "[b]Dalkhu Break[/b] ([b]Reveal[/b]): Destroy a creature. If this targets a Demon or Spirit, gain 1 mana."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"

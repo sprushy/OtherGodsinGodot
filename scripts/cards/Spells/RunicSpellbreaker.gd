@@ -18,7 +18,7 @@ func _init() -> void:
 	flavor_text = ""
 	artist = "Lorinda Tomko"
 	art_path = ART_PATH
-	ability_text = "Destroy a face-up or revealed magical card. Send all copies of that card from your opponent's deck to their Graveyard."
+	ability_text = "Destroy a face-up or revealed Magical card on the field. Send all copies of that card from your opponent's deck to their Graveyard."
 
 func get_valid_targets(game_manager: GameManager) -> Array[Card]:
 	var valid_targets: Array[Card] = []
@@ -39,14 +39,14 @@ func is_valid_target(target: Card) -> bool:
 		and target.current_zone != null \
 		and target.current_zone.is_board_zone() \
 		and target.is_magical_card() \
-		and _is_face_up_or_revealed(target)
+		and (target.is_temporarily_revealed() or (not target.is_face_down and not target.is_prepared and not target.is_stealth))
 
 func resolve(game_manager: GameManager, target = null) -> void:
 	if game_manager == null:
 		return
 	if not is_valid_target(target):
-		game_manager.note_player_feedback(card_name + " requires a face-up or revealed magical card.")
-		print(card_name + " requires a face-up or revealed magical card.")
+		game_manager.note_player_feedback(card_name + " requires a face-up or revealed Magical card on the field.")
+		print(card_name + " requires a face-up or revealed Magical card on the field.")
 		return
 
 	var target_card := target as Card
@@ -86,15 +86,8 @@ func get_play_failure_reason(game_manager: GameManager, player: Player) -> Strin
 	if not base_reason.is_empty():
 		return base_reason
 	if get_valid_targets(game_manager).is_empty():
-		return card_name + " requires a face-up or revealed magical card."
+		return card_name + " requires a face-up or revealed Magical card on the field."
 	return ""
-
-func _is_face_up_or_revealed(card: Card) -> bool:
-	if card == null:
-		return false
-	if card.is_temporarily_revealed():
-		return true
-	return not card.is_face_down and not card.is_prepared and not card.is_stealth
 
 func _send_matching_copies_from_opponent_deck_to_graveyard(game_manager: GameManager, target_lookup_key: String) -> int:
 	if game_manager == null or card_owner == null or target_lookup_key == "":

@@ -38,6 +38,13 @@ func can_activate_on_target(game_manager: GameManager, target: Card) -> bool:
 		return false
 	return target_zone.get_equipment().is_empty()
 
+func is_target_immune_to_hex_effect(game_manager: GameManager, target: Card) -> bool:
+	if target == null or target == self:
+		return false
+	if target.negates_external_effects():
+		return true
+	return game_manager != null and game_manager._is_hex_immune(target, self)
+
 func activate_on_target(game_manager: GameManager, target: Card) -> bool:
 	if not can_activate_on_target(game_manager, target):
 		return false

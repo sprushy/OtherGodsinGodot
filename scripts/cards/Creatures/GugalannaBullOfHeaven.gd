@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 3
 	resilience = 25
 	strength = 25
-	ability_text = "Celestial Charge ([b]Impact[/b]): You may destroy a slower creature or structure with 30+ RES. If you do, your opponent may activate hexes that normally require an attack in response. Return this to your hand."
+	ability_text = "[b]Celestial Charge[/b] ([b]Impact[/b]): You may destroy a slower creature or structure with 30+ Res. Your opponent may respond as though you attacked. Return Gugalanna to your hand."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Ricarrdo Zoppello"

@@ -18,6 +18,7 @@ const MatchSupervisorScript = preload("res://scripts/server/MatchSupervisor.gd")
 const NetworkManagerScript = preload("res://scripts/Other/NetworkManager.gd")
 const RankedBotDeckPoolScript = preload("res://scripts/server/RankedBotDeckPool.gd")
 const RankedProgressionScript = preload("res://scripts/server/RankedProgression.gd")
+const PreviewDetailsScript = preload("res://assets/forest_card_test/duel/other_gods_card/card_preview_details.gd")
 const RankBadgeCatalog = preload("res://scripts/core/RankBadgeCatalog.gd")
 const ServerPathsScript = preload("res://scripts/server/ServerPaths.gd")
 
@@ -94,6 +95,7 @@ func run() -> bool:
 	_check_legacy_card_culture(failures)
 	_check_harii_shaman_culture(failures)
 	_check_metamorphosis(failures)
+	_check_hidden_classification_types(failures)
 	_check_deck_validator(failures)
 	_check_anankes_binding_timing(failures)
 	_check_match_command_registry_coverage(failures)
@@ -103,6 +105,7 @@ func run() -> bool:
 	_check_aphrodite_loving_presence(failures)
 	_check_heroic_stand_combat_count(failures)
 	_check_bot_locked_board_forecast(failures)
+	_check_red_cap_attack_prevention(failures)
 	_check_reveal_before_tactical_retreat(failures)
 	_check_united_front_doorway(failures)
 	_check_guan_yu_manoeuvre_and_slay(failures)
@@ -138,6 +141,7 @@ func run() -> bool:
 	_check_legacy_quarantine_recheck(failures)
 	_check_bo3_bot_ladder_separation(failures)
 	_check_cross_format_bot_identity_sync(failures)
+	_check_ranked_bot_placeholder_repair(failures)
 	_check_reused_bot_list_id_names(failures)
 	_check_community_bot_rank_badge(failures)
 	_check_community_bot_quarantine(failures)
@@ -520,6 +524,108 @@ func _check_metamorphosis(failures: PackedStringArray) -> void:
 	player.move_card(spell, player.graveyard_zone)
 	if entrant.has_type("Porcine") or not entrant.has_type("Ursine") or not face_down_creature.has_type("Ursine"):
 		failures.append("Metamorphosis did not restore underlying subtypes when the final Aura left play")
+
+func _check_hidden_classification_types(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	game.players.assign([player, _new_fixture_player()])
+	player.game_manager = game
+	var alu := Alu.new()
+	alu.card_owner = player
+	player.frontline_zones[0].add_card(alu)
+	if not alu.has_type("Targeting") or not alu.has_type("Demon") or not alu.has_type("Creature"):
+		failures.append("Alu lost its programmatic Targeting, Demon, or Creature type")
+	if CardSubtypes.visible_subtypes(alu.card_types) != ["Demon"] \
+			or CardDetailContentBuilder.display_type_tags(alu.get_subtypes()) != ["Demon"] \
+			or CardSubtypes.format_typing(alu.card_types) != "Demon":
+		failures.append("Alu displayed the programmatic Targeting type")
+	var power := CallOfTheValkyrie.new()
+	if not power.has_type("Power") or not power.has_type("Creature") or not power.has_type("Targeting"):
+		failures.append("Call of the Valkyrie lost its programmatic class markers")
+	if "Power" in power.card_types:
+		failures.append("Call of the Valkyrie duplicated its Power classification in card_types")
+	if CardSubtypes.visible_subtypes(power.card_types) != ["Return"] \
+			or CardDetailContentBuilder.display_type_tags(power.card_types, "Power") != ["Return"] \
+			or CardSubtypes.format_typing(power.card_types) != "Return":
+		failures.append("Call of the Valkyrie displayed broad classification types")
+	if CardDetailContentBuilder.is_display_type_label("Power") \
+			or CardDetailContentBuilder.is_display_type_label("Creature") \
+			or CardDetailContentBuilder.is_display_type_label("Card") \
+			or not CardDetailContentBuilder.is_display_type_label("Legendary") \
+			or not CardDetailContentBuilder.is_display_type_label("Token") \
+			or not CardDetailContentBuilder.is_display_type_label("Demon"):
+		failures.append("Display type label filter kept a broad class or hid Legendary/Token")
+	var preview_details := PreviewDetailsScript.new()
+	preview_details.card_type = "Power"
+	preview_details.card_types = PackedStringArray(["Power", "Worship", "Blasphemy", "Legendary", "Token"])
+	var preview_types := preview_details.get_display_types()
+	if preview_types != PackedStringArray(["Worship", "Blasphemy", "Legendary", "Token"]):
+		failures.append("Card preview displayed broad classification types: %s" % str(preview_types))
+	if CardSubtypes.format_typing(CardSubtypes.HIDDEN_DISPLAY_TYPES) != "No subtypes":
+		failures.append("Broad classification types were not hidden from formatted typing")
+	if CardSubtypes.visible_subtypes(["Power", "Targeting", "Legendary", "Token"]) != ["Legendary", "Token"] \
+			or CardDetailContentBuilder.display_type_tags(["Power", "Targeting", "Legendary", "Token"]) != ["Legendary", "Token"]:
+		failures.append("Legendary or Token was hidden from visible subtypes")
+	var walk := ACostToWalkTheWorlds.new()
+	if not walk.has_type("Power") or "Power" in walk.card_types:
+		failures.append("A Cost to Walk the Worlds lost derived Power classification or kept the duplicated class string")
+	if CardSubtypes.visible_subtypes(["Ancient Warrior", "Power"]) != ["Ancient Warrior"]:
+		failures.append("A compound subtype was hidden as though it were a broad classification")
+	for display_text in [
+		walk.get_display_ability_text(),
+		walk.get_display_ability_text(game),
+		walk.get_display_ability_bbcode_text(),
+		walk.get_display_ability_bbcode_text(game),
+	]:
+		if display_text.contains("(4)") or display_text.to_lower().contains("unlock"):
+			failures.append("Power ability text still printed the unlock label or cost: %s" % display_text)
+			break
+	if not walk.get_display_ability_text().contains("When a creature is [b]Void[/b]ed"):
+		failures.append("Stripping the printed unlock cost damaged the power ability text")
+	if power.get_display_ability_text().contains("(3)") \
+			or not power.get_display_ability_text().contains("Pay 2 mana"):
+		failures.append("Power display text damaged the activation cost or kept the unlock cost")
+	if not walk.should_include_unlock_cost_summary_line() \
+			or "Unlock Cost: 4" not in walk.get_unlock_display_cost_lines():
+		failures.append("Power cost lines omitted the unlock cost after stripping inline text")
+	var charm := DivineLightning.new()
+	if not charm.has_type("Charm") or "Charm" in charm.card_types:
+		failures.append("Charm classification was not derived from card_type")
+	var hex := Smite.new()
+	if not hex.has_type("Hex") or "Hex" in hex.card_types:
+		failures.append("Hex classification was not derived from card_type")
+	var spell := Drought.new()
+	if not spell.has_type("Spell") or "Spell" in spell.card_types:
+		failures.append("Spell classification was not derived from card_type")
+	var god := Thor.new()
+	if not god.has_type("God") or "God" in god.card_types:
+		failures.append("God classification was not derived from card_type")
+	var structure := WardingStone.new()
+	if not structure.has_type("Structure"):
+		failures.append("Structure classification was not derived from card_type")
+	var equipment := Gambanteinn.new()
+	if not equipment.has_type("Equipment"):
+		failures.append("Equipment classification was not derived from card_type")
+	player.record_starting_creature_typings([alu])
+	for typing_key: String in player.starting_creature_typings:
+		var subtypes: Array = player.starting_creature_typings[typing_key]
+		for hidden_type in CardSubtypes.HIDDEN_DISPLAY_TYPES:
+			if hidden_type in subtypes or hidden_type in typing_key:
+				failures.append("Metamorphosis offered a broad classification as a creature typing")
+				break
+	var aura := Metamorphosis.new()
+	aura.card_owner = player
+	aura.chosen_subtypes = ["Demon"]
+	player.reserve_zones[0].add_card(aura)
+	game.add_metamorphosis_aura(aura)
+	if not alu.has_type("Targeting") or not alu.has_type("Demon"):
+		failures.append("Metamorphosis removed Alu's programmatic Targeting type")
+	if CardSubtypes.visible_subtypes(alu.get_subtypes()) != ["Demon"]:
+		failures.append("Metamorphosis left a broad classification in visible subtypes: %s" % str(CardSubtypes.visible_subtypes(alu.get_subtypes())))
+	if CardDetailContentBuilder.display_type_tags(alu.get_subtypes(), "Creature") != ["Demon"]:
+		failures.append("Metamorphosis left a broad classification in display tags: %s" % str(CardDetailContentBuilder.display_type_tags(alu.get_subtypes(), "Creature")))
+	if aura.get_hover_detail_lines(player) != ["Demon"]:
+		failures.append("Metamorphosis left a broad classification in hover text: %s" % str(aura.get_hover_detail_lines(player)))
 
 func _check_anankes_binding_timing(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
@@ -955,21 +1061,21 @@ func _check_full_state_event_payload_budget(failures: PackedStringArray) -> void
 
 func _check_late_join_action_log(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
-	var owner := _new_fixture_player()
-	owner.player_name = "Hermes"
-	game.players.assign([owner, _new_fixture_player()])
-	game.current_player = owner
-	game.turn_player = owner
+	var fixture_owner := _new_fixture_player()
+	fixture_owner.player_name = "Hermes"
+	game.players.assign([fixture_owner, _new_fixture_player()])
+	game.current_player = fixture_owner
+	game.turn_player = fixture_owner
 	game.turn_number = 1
 	var manager := _new_fixture_match(game)
 	var network := RecordingMatchNetwork.new()
 	var broadcaster := GameEventBroadcaster.new(game, manager, network)
 	broadcaster._broadcast_turn_upkeep_started(1, 0)
 	var priest := MasmassuPriest.new()
-	priest.card_owner = owner
+	priest.card_owner = fixture_owner
 	priest.is_stealth = true
 	priest.is_face_down = true
-	owner.frontline_zones[0].add_card(priest)
+	fixture_owner.frontline_zones[0].add_card(priest)
 	manager.move_validated.emit({"type": "play_creature", "card_uid": priest.uid})
 	priest.is_stealth = false
 	priest.is_face_down = false
@@ -1540,6 +1646,11 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 		var legacy_pool := RankedBotDeckPoolScript.new(format)
 		legacy_pool.start_ranked_season(larger_roster)
 		legacy_pool._apply_god_result(qualifying_result)
+		var placeholder_id: String = seeded[0]["list_id"]
+		var placeholder_deck := legacy_pool._find_list_by_id(legacy_pool._by_god["Thor"], placeholder_id)
+		var opening_name := str(placeholder_deck["deck_name"])
+		var expected_record := legacy_pool.get_deck_details(placeholder_id)
+		placeholder_deck["deck_name"] = "Thor: Challenger"
 		var reloaded_pool := RankedBotDeckPoolScript.new(format)
 		reloaded_pool.start_ranked_season(larger_roster)
 		if not legacy_pool.save_state(state_path) or not reloaded_pool.load_state(state_path):
@@ -1550,6 +1661,9 @@ func _check_ranked_season_rollover(failures: PackedStringArray) -> void:
 					or reloaded_pool.can_play_list("Thor", seeded[10]["list_id"]) \
 					or reloaded_pool.can_play_list("Thor", seeded[11]["list_id"]) or not reloaded_pool.needs_save():
 				failures.append("Loading an oversized bot pool did not restore the cap")
+			var repaired := reloaded_pool.get_deck_details(placeholder_id)
+			if repaired.get("deck_name") != opening_name or repaired != expected_record:
+				failures.append("Season checkpoint placeholder repair changed the bot's opening identity or record")
 		DirAccess.remove_absolute(state_path)
 		var shard_dir := store_dir.path_join(rollover.ROSTER_DIRECTORY).path_join(str(format))
 		DirAccess.remove_absolute(shard_dir.path_join("Thor".sha256_text() + ".json"))
@@ -2165,11 +2279,11 @@ func _check_ranked_bot_deck_generation(failures: PackedStringArray) -> void:
 	var guan_yu_with_art := false
 	var guan_yu_without_art := false
 	for seed_value in range(6100, 6108):
-		var deck := factory.build_random_deck(seed_value, "Guan Yu", true)
-		if deck.is_empty():
+		var generated_deck := factory.build_random_deck(seed_value, "Guan Yu", true)
+		if generated_deck.is_empty():
 			failures.append("Ranked bot generator did not produce a Guan Yu deck")
 			break
-		if int(deck.get("cards", {}).get("Art of War", 0)) == 1:
+		if int(generated_deck.get("cards", {}).get("Art of War", 0)) == 1:
 			guan_yu_with_art = true
 		else:
 			guan_yu_without_art = true
@@ -2907,6 +3021,63 @@ func _check_bot_locked_board_forecast(failures: PackedStringArray) -> void:
 	if bot._strategy_posture().get("posture", "") != "locked_ahead":
 		failures.append("Strategic posture did not use the computed board lock")
 	bot.detach()
+
+func _check_red_cap_attack_prevention(failures: PackedStringArray) -> void:
+	var game := _new_fixture_game()
+	var player := _new_fixture_player()
+	var opponent := _new_fixture_player()
+	game.players.assign([player, opponent])
+	game.setup_game()
+	game.current_player = player
+	game.other_player = opponent
+	game.turn_number = 2
+	game._upkeep_resolved_turn = game.turn_number
+	var manager := _new_fixture_match(game)
+	var red_cap := RedCap.new()
+	red_cap.card_owner = player
+	red_cap.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[0].add_card(red_cap)
+	var bear := BrownBear.new()
+	bear.card_owner = player
+	bear.creature_mode = Card.CreatureMode.AGGRESSIVE
+	player.frontline_zones[1].add_card(bear)
+	var stone := WardingStone.new()
+	stone.card_owner = opponent
+	opponent.reserve_zones[0].add_card(stone)
+	stone.on_summon(game)
+	if not game.attack_restrictions.has(player) or not red_cap.cannot_be_prevented_from_attacking() \
+			or not manager.can_attack(red_cap) or manager.can_attack(bear):
+		failures.append("Red Cap was blocked by Warding Stone or the restriction failed to affect other creatures")
+		return
+	red_cap.add_status_effect("cannot_attack", "Preflight")
+	if not manager.can_attack(red_cap) or manager.get_attack_invalid_reason(red_cap) != "":
+		failures.append("Red Cap was blocked by a cannot-attack status")
+		return
+	var snow := HeavySnow.new()
+	snow.card_owner = opponent
+	snow.is_face_down = false
+	opponent.reserve_zones[1].add_card(snow)
+	red_cap.summoned_this_turn = true
+	bear.summoned_this_turn = true
+	if game.is_first_turn_attack_blocked_by_weather(red_cap) \
+			or game.is_first_turn_attack_blocked_by_weather(bear):
+		failures.append("Heavy Snow incorrectly retained its old blanket summon attack restriction")
+		return
+	var recruit := BrownBear.new()
+	recruit.card_owner = player
+	player.hand_zone.add_card(recruit)
+	if not game.creature_summons_require_reserve() or not player.get_creature_summon_frontline_zones().is_empty() \
+			or game.get_play_card_failure_reason(player, recruit, player.frontline_zones[2]) != "Heavy Snow requires creatures to be summoned on the reserve line." \
+			or game.summon_creature_by_effect(player, recruit, player.frontline_zones[2], Card.CreatureMode.AGGRESSIVE, false, false, null, false, false, false, true, 0):
+		failures.append("Heavy Snow did not block a frontline creature summon")
+		return
+	if not game.summon_creature_by_effect(player, recruit, player.reserve_zones[2], Card.CreatureMode.AGGRESSIVE, false, false, null, false, false, false, true, 0):
+		failures.append("Heavy Snow incorrectly blocked a reserve creature summon")
+		return
+	var followers_before := opponent.followers
+	game.creature_attack(red_cap, opponent)
+	if opponent.followers >= followers_before or not red_cap.creature_major_action_used:
+		failures.append("Red Cap did not resolve an attack through attack-prevention effects")
 
 func _check_aphrodite_loving_presence(failures: PackedStringArray) -> void:
 	var game := _new_fixture_game()
@@ -4344,14 +4515,14 @@ func _check_bot_doorway_grave_denial(failures: PackedStringArray) -> void:
 	hidden_power.is_face_down = true
 	opponent.power_zones[0].add_card(hidden_power)
 	var hidden_score := int(bot._plan_strategy_support(0).get("score", 0))
-	var call := CallOfTheValkyrie.new()
-	call.card_owner = opponent
-	call.is_face_down = true
+	var call_power := CallOfTheValkyrie.new()
+	call_power.card_owner = opponent
+	call_power.is_face_down = true
 	opponent.power_zones[0].remove_card(hidden_power)
-	opponent.power_zones[0].add_card(call)
+	opponent.power_zones[0].add_card(call_power)
 	if hidden_score <= 0 or int(bot._plan_strategy_support(0).get("score", 0)) != hidden_score:
 		failures.append("Doorway did not price a hidden power's possible recursion without reading its identity")
-	call.is_face_down = false
+	call_power.is_face_down = false
 	if int(bot._plan_strategy_support(0).get("score", 0)) <= hidden_score:
 		failures.append("Doorway did not give more weight to a confirmed Call of the Valkyrie")
 	opponent.move_card(warrior, opponent.graveyard_zone)
@@ -4802,7 +4973,9 @@ func _check_bot_askelladen_combat_lookahead(failures: PackedStringArray) -> void
 			failures.append("Projected removal of Thor left Patron's Hand on Gilgamesh")
 		if hastened_gilgamesh:
 			gilgamesh.add_buff("Test Speed Buff", 0, 0, 1)
-		var retreat_target: Card = thor if hastened_gilgamesh else gilgamesh
+		var retreat_target: Card = gilgamesh
+		if hastened_gilgamesh:
+			retreat_target = thor
 
 		if not bot._take_main_phase_action() or askelladen.current_zone not in player.frontline_zones \
 				or askelladen.creature_mode != Card.CreatureMode.AGGRESSIVE:
@@ -7975,7 +8148,9 @@ func _check_reveal_before_tactical_retreat(failures: PackedStringArray) -> void:
 			continue
 
 		manager.set_priority_preferences(attacking_player, {"combat": true}, false)
-		var reveal_target: Card = attacker if destroy_attacker else other_creature
+		var reveal_target: Card = other_creature
+		if destroy_attacker:
+			reveal_target = attacker
 		var reveal_ok := manager.process_command({
 			"type": "masmassu_priest_reveal_choice", "source_uid": priest.uid, "target_uid": reveal_target.uid,
 		}, {"player_index": 1})
@@ -8311,8 +8486,11 @@ func _check_habrok_breakout_ties(failures: PackedStringArray) -> void:
 	opponent.frontline_zones[2].add_card(stronger)
 	if habrok.get_breakout_targets(game) != [first, second]:
 		failures.append("Breakout did not offer all creatures tied for lowest STR")
-	if not manager._offer_habrok_breakout(opponent):
-		failures.append("Breakout did not offer a prompt at opponent turn end")
+	game.current_player = player
+	game.other_player = opponent
+	habrok.on_turn_upkeep(game)
+	if manager._pending_ui_interactions.is_empty():
+		failures.append("Breakout did not offer a prompt at its controller's upkeep")
 		return
 	var command := {"type": "habrok_breakout_choice", "source_uid": habrok.uid, "do_breakout": true}
 	if manager.process_command(command, {"player_index": 1}):
@@ -8325,8 +8503,8 @@ func _check_habrok_breakout_ties(failures: PackedStringArray) -> void:
 		failures.append("Breakout failed to destroy the chosen tied creature and return Habrok")
 
 func _check_bot_avoids_breakout_feed(failures: PackedStringArray) -> void:
-	# A lone enemy Habrok deletes the bot's lowest-STR creature for free at the
-	# end of the bot's turn. The summon scorer and the equipment planners must
+	# A lone enemy Habrok deletes the bot's lowest-STR creature for free at its
+	# next upkeep. The summon scorer and the equipment planners must
 	# price that removal instead of developing a body (and gear) into the bounce.
 	var game := _new_fixture_game()
 	var player := _new_fixture_player()
@@ -8349,10 +8527,10 @@ func _check_bot_avoids_breakout_feed(failures: PackedStringArray) -> void:
 	player.hand_zone.add_card(nimue)
 	var shields: Array[Card] = []
 	for _copy in range(2):
-		var shield := RazorShield.new()
-		shield.card_owner = player
-		player.hand_zone.add_card(shield)
-		shields.append(shield)
+		var loop_shield := RazorShield.new()
+		loop_shield.card_owner = player
+		player.hand_zone.add_card(loop_shield)
+		shields.append(loop_shield)
 	if not BotCardStrategyScript.opponent_has_breakout_threat(bot):
 		failures.append("Bot did not detect a lone enemy Habrok's end-of-turn Breakout")
 	if bot._breakout_summon_penalty(nimue) <= 0:
@@ -8441,7 +8619,9 @@ func _check_freyja_doorway(failures: PackedStringArray) -> void:
 		var manager := _new_doorway_match()
 		var game := manager.game_manager
 		var player := game.current_player
-		var freyja: Card = FreyjaActive.new() if active else Freyja.new()
+		var freyja: Card = Freyja.new()
+		if active:
+			freyja = FreyjaActive.new()
 		freyja.card_owner = player
 		var god_zone := player.frontline_zones[4] if active else player.god_zone
 		god_zone.add_card(freyja)
@@ -8455,9 +8635,6 @@ func _check_freyja_doorway(failures: PackedStringArray) -> void:
 				(freyja as Freyja)._apply_receiver_of_the_slain(warriors[i], game)
 		game.start_turn()
 		var upkeep := {"type": "upkeep_choice", "choice": "skip"}
-		if active and not manager.process_command(upkeep, {"player_index": 0}):
-			failures.append("Freyja, Active God could not finish upkeep to trigger warrior expiration")
-			continue
 		var other_casualty := BrownBear.new()
 		other_casualty.card_owner = player
 		player.frontline_zones[2].add_card(other_casualty)
@@ -8467,8 +8644,8 @@ func _check_freyja_doorway(failures: PackedStringArray) -> void:
 				or not _answer_doorway_choice(manager, other_casualty, false):
 			failures.append("%s did not resolve consecutive Doorway choices during warrior expiration" % freyja.card_name)
 			continue
-		if not active and not manager.process_command(upkeep, {"player_index": 0}):
-			failures.append("Freyja could not finish upkeep after the Doorway choices")
+		if not manager.process_command(upkeep, {"player_index": 0}):
+			failures.append("%s could not finish upkeep after the Doorway choices" % freyja.card_name)
 		if warriors[0].current_zone != player.abyss_zone or warriors[1].current_zone != player.graveyard_zone \
 				or warriors[0].has_type("Spirit") or warriors[1].has_type("Spirit") \
 				or other_casualty.current_zone != player.graveyard_zone or game.has_pending_doorway_choice() \
@@ -9317,24 +9494,42 @@ func _check_bot_mummu_active_entropy(failures: PackedStringArray) -> void:
 	var manager := _new_fixture_match(game)
 	var bot := _new_fixture_bot()
 	bot.attach(game, manager, ServerBotGameInput.new(manager, 0), 0)
-	# Check God Death pricing with one Active God on the board at a time.
+	# Check God Death eligibility and pricing with one Active God on the board at a time.
 	var thor := ThorActive.new()
 	thor.card_owner = player
 	player.frontline_zones[0].add_card(thor)
+	thor.is_sleeping = true
+	if game.is_player_under_god_death(player) or game.get_automatic_upkeep_mana_gain(player) != GameManager.UPKEEP_AUTOMATIC_MANA_GAIN:
+		failures.append("A sleeping face-up Active God incorrectly triggered God Death")
+	thor.is_sleeping = false
 	if bot._combat_god_death_cost(player, [thor], 0) <= 0:
 		failures.append("A stored-god Active God death was not priced as God Death")
 	player.frontline_zones[0].remove_card(thor)
+	if not game.is_player_under_god_death(player) or game.get_automatic_upkeep_mana_gain(player) != 0:
+		failures.append("God Death did not remove automatic upkeep mana when the last God left")
+	var test_power := PowerCard.new()
+	test_power.card_owner = player
+	test_power.mana_cost = 0
+	test_power.has_activated_ability = true
+	player.power_zones[0].add_card(test_power)
+	if not game.can_player_use_powers(player) or not test_power.can_unlock(game):
+		failures.append("God Death incorrectly prevents unlocking Powers")
+	test_power.is_face_down = false
+	if not test_power.can_activate(game) or test_power not in game._get_active_powers():
+		failures.append("God Death incorrectly suppresses active Powers")
+	player.power_zones[0].remove_card(test_power)
 	var mummu := MummuActive.new()
 	mummu.card_owner = player
 	player.frontline_zones[0].add_card(mummu)
 	var tiamat := TiamatThePrimordial.new()
 	tiamat.card_owner = player
 	player.god_zone.add_card(tiamat)
+	tiamat.is_sleeping = true
 	if bot._combat_god_death_cost(player, [mummu], 0) != 0:
-		failures.append("Losing main-deck Mummu was priced as God Death while Tiamat was still awake")
+		failures.append("Losing main-deck Mummu was priced as God Death while Tiamat was still face-up")
 	player.god_zone.remove_card(tiamat)
 	if bot._combat_god_death_cost(player, [mummu], 0) <= 0:
-		failures.append("Losing main-deck Mummu without another awake God was not priced as God Death")
+		failures.append("Losing main-deck Mummu without another face-up God was not priced as God Death")
 	var original := Mummu.new()
 	original.card_owner = player
 	mummu.set_stored_normal_god(original)
@@ -9990,14 +10185,14 @@ func _check_tournament_void_retry(failures: PackedStringArray) -> void:
 	var tournament := Tournament.new("RETRY%d" % OS.get_process_id(), "Void Retry", "admin_account", 8)
 	var human_deck: Dictionary = {}
 	# Seeds 1/8, 4/5, and 2/7 give us bot, mixed, and human pairings.
-	for seed in range(1, 9):
+	for entrant_seed in range(1, 9):
 		var entrant: Dictionary
-		if seed in [2, 4, 7]:
-			var account_id := "retry_player_%d" % seed
+		if entrant_seed in [2, 4, 7]:
+			var account_id := "retry_player_%d" % entrant_seed
 			entrant = runner._build_human_entrant(tournament, {"account_id": account_id, "username": account_id}, human_deck)
 		else:
-			entrant = runner._build_bot_entrant(tournament, {}, "", "", seed)
-			if seed == 1:
+			entrant = runner._build_bot_entrant(tournament, {}, "", "", entrant_seed)
+			if entrant_seed == 1:
 				human_deck = entrant.get("deck", {}).duplicate(true)
 		if entrant.is_empty() or not tournament.add_entrant(entrant):
 			failures.append("Could not prepare the tournament retry fixture")
@@ -10394,6 +10589,32 @@ func _check_cross_format_bot_identity_sync(failures: PackedStringArray) -> void:
 	bo3_pool._retire_list(bo3_thor, bo3_pool._find_list_by_id(bo3_thor, "bo1_bloodaxe"))
 	if bo3_pool.can_play_list("Thor", "bo1_bloodaxe") or not bo1_pool.can_play_list("Thor", "bo1_bloodaxe"):
 		failures.append("A bot quarantined in Bo3 was not quarantined independently of Bo1")
+
+func _check_ranked_bot_placeholder_repair(failures: PackedStringArray) -> void:
+	var bo1 := RankedBotDeckPoolScript.new(1)
+	var bo3 := RankedBotDeckPoolScript.new(3)
+	for pool in [bo1, bo3]:
+		var god_pool: Dictionary = pool._by_god.get_or_add("Baldr", pool._new_god_pool())
+		for fixture in [["baldr_placeholder", "Challenger"], ["baldr_daystar", "Daystar"], ["baldr_goldbranch", "Goldbranch"]]:
+			var id: String = fixture[0]
+			var deck := _bot_pool_result(id, id, {"Baldr": 1, id: 40}, "win", true)
+			deck.merge({"god_name": "Baldr", "deck_name": "Baldr: " + fixture[1], "owner_name": "",
+				"wins": 100, "losses": 56, "draws": 0, "stars": 52, "win_streak": 0}, true)
+			deck["fingerprint"] = pool._fingerprint(deck)
+			god_pool["lists"].append(deck)
+			pool._assigned_names_by_deck[pool._deck_name_key(deck)] = deck["deck_name"]
+	var before := bo1.get_deck_details("baldr_placeholder")
+	var summary := bo1.sync_shared_identities(bo3, true)
+	before["deck_name"] = "Baldr: White Flame"
+	before["name"] = "Baldr: White Flame"
+	if summary.get("renamed") != 1 or bo1.get_deck_details("baldr_placeholder") != before \
+			or bo3.get_deck_details("baldr_placeholder") != before \
+			or bo1.get_deck_details("baldr_daystar").get("deck_name") != "Baldr: Daystar" \
+			or bo3.get_deck_details("baldr_goldbranch").get("deck_name") != "Baldr: Goldbranch":
+		failures.append("Bot placeholder repair did not preserve the record and existing names across formats")
+	var resync := bo1.sync_shared_identities(bo3, true)
+	if resync.get("renamed") != 0 or resync.get("mirrored") != 0:
+		failures.append("Bot placeholder repair did not remain stable on the next refresh")
 
 func _check_reused_bot_list_id_names(failures: PackedStringArray) -> void:
 	for list_id: String in ["league_Thor_001", "newrubric_1_1"]:

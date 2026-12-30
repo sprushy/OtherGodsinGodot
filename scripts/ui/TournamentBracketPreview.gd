@@ -261,12 +261,12 @@ func _add_match_labels(cell: Vector2i, entrants_by_id: Dictionary) -> void:
 		var side := "a" if index == 0 else "b"
 		var entrant_id := str(bracket_match[side + "_entrant_id"])
 		var entrant_name := str(bracket_match[side + "_name"])
-		var seed := int(entrants_by_id.get(entrant_id, {}).get("seed", 0))
+		var entrant_seed := int(entrants_by_id.get(entrant_id, {}).get("seed", 0))
 		var text := entrant_name
 		if entrant_id.is_empty():
 			text = "Bye" if cell.x == 1 else "Winner of R%d M%d" % [cell.x - 1, cell.y * 2 + index + 1]
-		elif seed > 0:
-			text = "#%d  %s" % [seed, entrant_name]
+		elif entrant_seed > 0:
+			text = "#%d  %s" % [entrant_seed, entrant_name]
 		var row := Rect2(card.position + Vector2(9.0, ROW_HEIGHT * index), Vector2(CARD_WIDTH - 18.0, ROW_HEIGHT))
 		if bracket_match.get("state") == "done" and bracket_match.get("note") != "Bye" and score.has(side):
 			row.size.x -= 24.0

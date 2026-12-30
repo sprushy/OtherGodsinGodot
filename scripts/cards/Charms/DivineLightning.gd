@@ -7,7 +7,7 @@ func _init() -> void:
 	super._init()
 	card_name = "Divine Lightning"
 	culture = "Neutral"
-	card_types = ["Charm", "Magic Destruction", "Lightning"]
+	card_types = ["Magic Destruction", "Lightning"]
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	level = 2

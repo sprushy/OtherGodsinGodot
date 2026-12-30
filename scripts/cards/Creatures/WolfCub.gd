@@ -16,7 +16,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 3
 	strength = 10
-	ability_text = "[b]Maturation[/b] ([b]Upkeep[/b]): You may send Wolf Cub to the Graveyard to summon a level 4 or lower Lupine from your deck for free in Wolf Cub's slot."
+	ability_text = "[b]Maturation[/b] ([b]Upkeep[/b]): You may send Wolf Cub to the Grave to summon a level 4 or lower Lupine from your deck."
 	flavor_text = ""
 	culture = "Norse"
 	artist = "Lorinda Tomko"
@@ -58,7 +58,7 @@ func can_offer_maturation(game_manager: GameManager) -> bool:
 		return false
 	if abilities_suppressed() or is_face_down or is_stealth:
 		return false
-	return current_zone != null and current_zone.is_board_zone()
+	return current_zone != null and current_zone.is_board_zone() and (current_zone.zone_type != Zone.ZoneType.FRONTLINE or not game_manager.creature_summons_require_reserve())
 
 func resolve_maturation_choice(game_manager: GameManager, target: Card) -> String:
 	if game_manager == null or not can_offer_maturation(game_manager):

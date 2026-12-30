@@ -15,7 +15,7 @@ func _init() -> void:
 	culture = "Ancient"
 	targets = false
 	flavor_text = ""
-	ability_text = "Well of Fire (%d mana, [b]Activate[/b]): [b]Mill[/b] 7 cards; if there are Ancient Charms or Spells among them, your opponent chooses one and adds it to your hand." % ACTIVATION_COST
+	ability_text = "[b]Well of Fire[/b] %d mana: [b]Mill[/b] 7 cards; if there are Ancient Charms or Spells among them, your opponent chooses one for you to [b]Acquire[/b]." % ACTIVATION_COST
 	artist = "Ricardo Zoppello"
 	art_path = ART_PATH
 	name_at_bottom = true

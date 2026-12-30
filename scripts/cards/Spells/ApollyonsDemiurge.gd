@@ -176,7 +176,7 @@ func _clear_pending_demiurge_choice() -> void:
 	remove_meta(PENDING_MILL_COUNT_META)
 
 func _find_summon_zone() -> Zone:
-	for zone in card_owner.frontline_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones():
 		if zone.cards.is_empty():
 			return zone
 	for zone in card_owner.reserve_zones:

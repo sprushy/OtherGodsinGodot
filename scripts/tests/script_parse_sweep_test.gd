@@ -26,8 +26,8 @@ var _failures: Array[String] = []
 
 
 func _init() -> void:
-	for root: String in SCAN_ROOTS:
-		_scan_dir(root)
+	for scan_root: String in SCAN_ROOTS:
+		_scan_dir(scan_root)
 	for failure: String in _failures:
 		push_error("Script failed to parse: %s" % failure)
 	print("script_parse_sweep_test: checked %d scripts, %d parse failures." % [_checked, _failures.size()])

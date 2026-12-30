@@ -9,13 +9,13 @@ func _init() -> void:
 	card_name = "Fairy Blast"
 	culture = "Triskelion"
 	card_types = ["Fairy", "Targeting", "Paralytic"]
-	level = 3
+	level = 2
 	mana_cost = 0
 	speed = 1
 	targets = true
 	artist = "User provided"
 	art_path = ART_PATH
-	ability_text = "Halve a creature's Str and SPD and [b]Paralyze[/b] it."
+	ability_text = "Halve a creature's Spd and [b]Paralyze[/b] it for 2 turns."
 
 func resolve(game_manager: GameManager, target = null) -> void:
 	var creature := target as Card
@@ -32,22 +32,22 @@ func resolve(game_manager: GameManager, target = null) -> void:
 			stat_changes.spd,
 			self,
 			card_owner,
-			DEBUFF_EFFECT_TYPE
+			DEBUFF_EFFECT_TYPE,
+			{"expires_turn": game_manager.turn_number + 2}
 		)
-	creature.apply_paralyze(self)
+	creature.remove_status_effects_from_source_card(self, Card.PARALYZED_STATUS)
+	creature.add_status_effect(Card.PARALYZED_STATUS, card_name, self, card_owner, {"expires_turn": game_manager.turn_number + 2})
 	var target_name := creature.get_target_log_display_name(game_manager.get_feedback_viewer())
 	game_manager.note_player_feedback(
-		"Fairy Blast halved %s's Str and SPD and paralyzed it." % target_name
+		"Fairy Blast halved %s's Spd and paralyzed it for 2 turns." % target_name
 	)
 
 static func get_stat_changes(creature: Card) -> Dictionary:
 	if creature == null:
 		return {"str": 0, "res": 0, "spd": 0}
-	var current_strength := creature.get_effective_strength()
 	var current_speed := creature.get_effective_speed()
-	var halved_strength := floori(current_strength / 2.0)
 	var halved_speed := maxi(1, floori(current_speed / 2.0))
-	return {"str": halved_strength - current_strength, "res": 0, "spd": halved_speed - current_speed}
+	return {"str": 0, "res": 0, "spd": halved_speed - current_speed}
 
 func can_be_played(game_manager: GameManager, player: Player) -> bool:
 	if not super.can_be_played(game_manager, player):

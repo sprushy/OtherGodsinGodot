@@ -9,9 +9,9 @@ func _init() -> void:
 	super._init()
 	card_name = "Advanced Building Techniques"
 	mana_cost = UNLOCK_COST
-	card_types = ["Ward", "Followers"]
+	card_types = ["Buff Structures"]
 	culture = "Neutral"
-	ability_text = "[b]Unlock[/b] (4): Ward - When you play a structure, you may pay any amount of mana. It gains +6 RES per mana paid."
+	ability_text = "When you play a Structure, pay X mana. It gains 6 Res per mana paid."
 	art_path = ART_PATH
 
 func on_unlock(_game_manager: GameManager) -> void:

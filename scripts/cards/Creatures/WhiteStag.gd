@@ -2,7 +2,7 @@ extends CreatureCard
 class_name WhiteStag
 
 const ART_PATH := "res://images/card_art/creatures/WhiteStagEdit.png"
-const FATALITY_MANA_GAIN := 2
+const SLAIN_MANA_GAIN := 2
 
 func _init() -> void:
 	super._init()
@@ -14,7 +14,7 @@ func _init() -> void:
 	speed = 4
 	resilience = 17
 	strength = 24
-	ability_text = "[b]Hunter's Mark[/b] ([b]Fatality[/b]): Your opponent gains 2 mana."
+	ability_text = "[b]Hunter's Mark[/b] ([b]Slain[/b]): Your opponent gains 2 mana."
 	flavor_text = ""
 	culture = "Neutral"
 	artist = "Lorinda Tomko"
@@ -32,7 +32,7 @@ func on_death(game_manager: GameManager) -> void:
 		return
 
 	var mana_before := opponent.mana
-	opponent.gain_mana(FATALITY_MANA_GAIN)
+	opponent.gain_mana(SLAIN_MANA_GAIN)
 	var mana_gained := opponent.mana - mana_before
 	if mana_gained <= 0:
 		return

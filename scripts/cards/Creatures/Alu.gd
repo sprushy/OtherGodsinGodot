@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 16
 	strength = 19
-	ability_text = "Stupefy ([b]Major Action[/b]): Put a creature to [b]Sleep[/b] while Alu remains on the field."
+	ability_text = "[b]Stupefy[/b] ([b]Major Action[/b]): Put a creature to [b]Sleep[/b] while Alu remains on the field."
 	flavor_text = ""
 	culture = "Ancient"
 	art_path = "res://images/card_art/creatures/alu.jpg"
@@ -48,8 +48,6 @@ func get_valid_targets(game_manager: GameManager) -> Array[Card]:
 					continue
 				if card.card_type != Card.CardType.CREATURE:
 					continue
-				if card.is_immune_to_sleep():
-					continue
 				valid_targets.append(card)
 	return valid_targets
 
@@ -63,12 +61,33 @@ func activate(game_manager: GameManager, target: Card = null) -> void:
 	if game_manager != null and game_manager.is_guardian_protected(target, self):
 		game_manager.note_player_feedback(target.get_target_log_display_name(game_manager.get_feedback_viewer()) + " is protected by Guardian!")
 		return
-	if game_manager != null and game_manager.is_immune_to_source(target, self):
-		game_manager.note_player_feedback(target.get_target_log_display_name(game_manager.get_feedback_viewer()) + " is immune to " + card_name + "'s creature abilities this turn.")
+	if _is_stupefy_ineffective(game_manager, target):
+		spend_major_creature_action()
+		var whiff_feedback := _get_stupefy_ineffective_feedback(game_manager, target)
+		if game_manager != null:
+			game_manager.note_player_feedback(whiff_feedback)
+		print(whiff_feedback)
 		return
 	stupefy(target)
 	if game_manager != null:
 		game_manager.note_player_feedback("%s stupefied %s." % [card_name, target.get_target_log_display_name(game_manager.get_feedback_viewer())])
+
+func _is_stupefy_ineffective(game_manager: GameManager, target: Card) -> bool:
+	if target == null:
+		return false
+	if target.is_immune_to_sleep():
+		return true
+	if target.negates_external_effects():
+		return true
+	return game_manager != null and game_manager.is_immune_to_source(target, self, false)
+
+func _get_stupefy_ineffective_feedback(game_manager: GameManager, target: Card) -> String:
+	var target_name := target.get_target_log_display_name(game_manager.get_feedback_viewer()) if game_manager != null else target.card_name
+	if target.is_immune_to_sleep():
+		return "%s is immune to Sleep, so Stupefy has no effect." % target_name
+	if target.negates_external_effects():
+		return "%s negates external effects, so Stupefy has no effect." % target_name
+	return "%s is immune to %s's creature abilities this turn." % [target_name, card_name]
 
 func stupefy(target: Card) -> void:
 	target.apply_sleep(self)

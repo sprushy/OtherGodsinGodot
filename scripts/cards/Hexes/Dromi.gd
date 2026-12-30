@@ -14,8 +14,8 @@ func _init() -> void:
 	mana_cost = 0
 	speed = 3
 	culture = "Norse"
-	card_types = ["Hex", "Permanent", "Binding", "Targeting"]
-	ability_text = "Bind a face-up creature. It can't attack. At the start of your turns, that creature's controller loses 7 Followers. Dromi stays on the field as long as the bound creature does."
+	card_types = ["Permanent", "Binding", "Targeting"]
+	ability_text = "[b]Bind[/b] a face-up creature. It can't attack. At the start of its turn, its controller loses 7 Followers."
 	art_path = "res://images/card_art/hexes/Dromi(web).jpg"
 	artist = "Ricardo Zoppello"
 
@@ -76,7 +76,7 @@ func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 		return
 	if game_manager != null and target != null:
 		var target_name := target.get_target_log_display_name(game_manager.get_feedback_viewer())
-		if game_manager.is_immune_to_source(target, self):
+		if is_target_immune_to_hex_effect(game_manager, target):
 			game_manager.note_player_feedback(
 				"%s binds %s, but it has no effect while that creature remains immune to hexes."
 				% [card_name, target_name]
@@ -91,7 +91,7 @@ func on_attached(_game_manager: GameManager, target: Card) -> void:
 	_apply_binding_to_target(target)
 	print("%s binds %s. It cannot attack while Dromi remains attached." % [card_name, target.card_name])
 
-func on_turn_start(game_manager: GameManager) -> void:
+func on_any_turn_start(game_manager: GameManager, turn_player: Player) -> void:
 	if attached_target == null:
 		return
 	if not _is_target_still_bound():
@@ -100,7 +100,7 @@ func on_turn_start(game_manager: GameManager) -> void:
 	if game_manager != null and (game_manager.is_immune_to_source(attached_target, self) or attached_target.negates_external_effects()):
 		return
 	var controller := attached_target.get_controller()
-	if controller == null:
+	if controller == null or controller != turn_player:
 		return
 	var followers_before := controller.followers
 	controller.lose_followers(FOLLOWER_LOSS, self)
@@ -116,7 +116,7 @@ func get_projected_upkeep_follower_loss(
 	removed: Array = []
 ) -> int:
 	if game_manager == null or self in removed or attached_target == null or attached_target in removed \
-			or get_controller() != turn_player or attached_target.get_controller() != affected_player \
+			or attached_target.get_controller() != turn_player or attached_target.get_controller() != affected_player \
 			or not _is_target_still_bound() or game_manager.is_immune_to_source(attached_target, self) or attached_target.negates_external_effects():
 		return 0
 	return FOLLOWER_LOSS

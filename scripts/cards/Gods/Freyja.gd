@@ -9,7 +9,7 @@ const ABILITY_NAME := "Receiver of the Slain"
 func _init() -> void:
 	super._init()
 	card_name = "Freyja"
-	card_types = ["War", "Sex", "Sorcery", "Death", "God", "Divine Manifestation"]
+	card_types = ["War", "Sex", "Sorcery", "Death"]
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	mana_cost = 0
@@ -17,7 +17,7 @@ func _init() -> void:
 	targets = true
 	# flavor_text = "The slain do not always stay dead when Freyja calls them back."
 	flavor_text = ""
-	ability_text = "Receiver of the Slain ([b]Activate[/b], %d mana): Summon a Norse Warrior from your Graveyard. It gains Spirit. Destroy it at the start of your next turn. This ability costs 1 less mana per Valkyrie card you have in play." % BASE_ACTIVATION_COST
+	ability_text = "[b]Receiver of the Slain[/b] %d mana: Summon a Norse Warrior from your grave; it gains Spirit. Destroy it at your [b]Upkeep[/b]. Costs 1 mana less per face-up Valkyrie card you have." % BASE_ACTIVATION_COST
 	art_path = "res://images/card_art/gods/FrejyaAndCatsAieditSquare.png"
 	artist = "Ricardo Zoppello"
 	name_at_bottom = true
@@ -155,7 +155,7 @@ func get_display_ability_bbcode_text(game_manager: GameManager = null) -> String
 
 func _replace_display_activation_cost(text: String, activation_cost: int, replacement: String = "") -> String:
 	var display_cost := replacement if replacement != "" else "%d mana" % activation_cost
-	return text.replace(", %d mana" % BASE_ACTIVATION_COST, ", " + display_cost)
+	return text.replace("%d mana" % BASE_ACTIVATION_COST, display_cost)
 
 func _apply_receiver_of_the_slain(creature: Card, game_manager: GameManager) -> void:
 	if creature == null:
@@ -238,7 +238,7 @@ func _count_friendly_valkyries_in_play() -> int:
 	return count
 
 func _counts_for_receiver_discount(card: Card, zone: Zone) -> bool:
-	if not _is_valkyrie_card(card):
+	if card == null or card.is_face_down or card.is_stealth or card.is_prepared or not _is_valkyrie_card(card):
 		return false
 	if zone != null and zone.zone_type == Zone.ZoneType.POWER_SLOT and card.is_face_down:
 		return false
@@ -254,7 +254,7 @@ func _is_valkyrie_card(card: Card) -> bool:
 func _has_open_summon_zone() -> bool:
 	if card_owner == null:
 		return false
-	return _find_first_open_zone(card_owner.frontline_zones) != null or _find_first_open_zone(card_owner.reserve_zones) != null
+	return _find_first_open_zone(card_owner.get_creature_summon_frontline_zones()) != null or _find_first_open_zone(card_owner.reserve_zones) != null
 
 func _get_best_summon_zone(creature: Card) -> Zone:
 	if creature == null or card_owner == null:
@@ -265,9 +265,9 @@ func _get_best_summon_zone(creature: Card) -> Zone:
 	var secondary: Array[Zone] = []
 	if last_type == Zone.ZoneType.RESERVE:
 		primary.assign(card_owner.reserve_zones)
-		secondary.assign(card_owner.frontline_zones)
+		secondary.assign(card_owner.get_creature_summon_frontline_zones())
 	else:
-		primary.assign(card_owner.frontline_zones)
+		primary.assign(card_owner.get_creature_summon_frontline_zones())
 		secondary.assign(card_owner.reserve_zones)
 
 	for zone in _zones_by_distance(primary, center):

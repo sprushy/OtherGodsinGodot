@@ -77,7 +77,7 @@ func _try_connect() -> void:
 	_lobby_client.connected_to_lobby.connect(func() -> void:
 		print("dedicated_lobby_process_probe: connected to lobby")
 	)
-	_lobby_client.login_succeeded.connect(func(_session_id: String, _reconnect_token: String, _player_name: String) -> void:
+	_lobby_client.login_succeeded.connect(func(_login_session_id: String, _login_reconnect_token: String, _player_name: String) -> void:
 		if _phase == 2:
 			if str(_lobby_client.current_room_snapshot.get("room_id", "")).strip_edges() != _room_id:
 				_dump_server_trace()

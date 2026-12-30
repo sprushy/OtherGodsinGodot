@@ -54,6 +54,7 @@ var registration_closes_unix: int = 0
 var round_deadline_seconds: int = DEFAULT_ROUND_DEADLINE_BO1_SECONDS
 var created_unix: int = 0
 var finished_unix: int = 0
+@warning_ignore("shadowed_global_identifier")
 var round: int = 0
 var bracket_size: int = 0
 var champion_entrant_id: String = ""
@@ -185,9 +186,9 @@ func remove_entrant(p_entrant_id: String) -> bool:
 			entrants.remove_at(index)
 			if removed_seed > 0:
 				for entrant in entrants:
-					var seed := int(entrant.get("seed", 0))
-					if seed > removed_seed:
-						entrant["seed"] = seed - 1
+					var entrant_seed := int(entrant.get("seed", 0))
+					if entrant_seed > removed_seed:
+						entrant["seed"] = entrant_seed - 1
 			return true
 	return false
 
@@ -274,9 +275,9 @@ static func _compare_sort_key(a: Dictionary, b: Dictionary) -> bool:
 ## order fills the top half of the bracket, so seed 1 is at the top of the upper
 ## half and seed 2 is at the top of the lower half. The mirror construction also
 ## gives the highest seeds the byes in a non-full bracket.
-static func standard_seed_order(bracket_size: int) -> Array[int]:
+static func standard_seed_order(total_size: int) -> Array[int]:
 	var order: Array[int] = [1]
-	while order.size() < bracket_size:
+	while order.size() < total_size:
 		var next_order: Array[int] = []
 		var mirror_total := order.size() * 2 + 1
 		for seed_value in order:
@@ -296,11 +297,13 @@ func build_bracket() -> bool:
 	champion_entrant_id = ""
 	standings.clear()
 	var round_count := 0
+	@warning_ignore("integer_division")
 	var match_count := bracket_size / 2
 	while match_count > 0:
 		round_count += 1
 		match_count /= 2
 	for round_index in range(1, round_count + 1):
+		@warning_ignore("integer_division")
 		var slots := bracket_size / (1 << round_index)
 		for slot in range(slots):
 			matches.append({
@@ -324,6 +327,7 @@ func build_bracket() -> bool:
 		var position_index := positions.find(seed_value)
 		if position_index < 0:
 			continue
+		@warning_ignore("integer_division")
 		var bracket_match := get_match("r1m%d" % (position_index / 2 + 1))
 		if bracket_match.is_empty():
 			continue
@@ -498,6 +502,7 @@ func _other_side(bracket_match: Dictionary, entrant_id: String) -> String:
 
 func _propagate_winner(bracket_match: Dictionary, winner_entrant_id: String) -> void:
 	var next_round := int(bracket_match.get("round", 0)) + 1
+	@warning_ignore("integer_division")
 	var next_slot := int(bracket_match.get("slot", 0)) / 2
 	var next := get_match("r%dm%d" % [next_round, next_slot + 1])
 	if next.is_empty():

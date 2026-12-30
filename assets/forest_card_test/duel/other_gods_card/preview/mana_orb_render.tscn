@@ -1,0 +1,63 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://assets/forest_card_test/duel/other_gods_card/preview/mana_orb_render.gd" id="1_render"]
+[ext_resource type="Environment" path="res://assets/forest_card_test/duel/other_gods_card/preview/mana_orb_reflections.tres" id="2_reflections"]
+[ext_resource type="Shader" path="res://assets/forest_card_test/duel/other_gods_card/preview/mana_orb.gdshader" id="3_liquid"]
+
+[sub_resource type="ShaderMaterial" id="Material_glass"]
+shader = ExtResource("3_liquid")
+
+[sub_resource type="SphereMesh" id="Mesh_glass"]
+material = SubResource("Material_glass")
+radius = 0.475
+height = 0.95
+radial_segments = 48
+rings = 24
+
+[sub_resource type="StandardMaterial3D" id="Material_rim"]
+albedo_color = Color(0.65, 0.37, 0.11, 1)
+metallic = 0.74
+roughness = 0.34
+
+[sub_resource type="TorusMesh" id="Mesh_rim"]
+material = SubResource("Material_rim")
+inner_radius = 0.442
+outer_radius = 0.530
+rings = 48
+ring_segments = 12
+
+[node name="ManaOrbRender" type="TextureRect"]
+mouse_filter = 2
+expand_mode = 1
+stretch_mode = 5
+script = ExtResource("1_render")
+
+[node name="Viewport" type="SubViewport" parent="."]
+own_world_3d = true
+transparent_bg = true
+gui_disable_input = true
+msaa_3d = 2
+size = Vector2i(96, 96)
+render_target_update_mode = 0
+
+[node name="Environment" type="WorldEnvironment" parent="Viewport"]
+environment = ExtResource("2_reflections")
+
+[node name="FaceUpRig" type="Node3D" parent="Viewport"]
+rotation = Vector3(-1.57079632679, 0, 0)
+
+[node name="Camera" type="Camera3D" parent="Viewport/FaceUpRig"]
+position = Vector3(0, 0, 2)
+projection = 1
+current = true
+size = 1.10
+
+[node name="Sphere" type="MeshInstance3D" parent="Viewport/FaceUpRig"]
+mesh = SubResource("Mesh_glass")
+cast_shadow = 0
+
+[node name="Rim" type="MeshInstance3D" parent="Viewport/FaceUpRig"]
+position = Vector3(0, 0, 0.105)
+rotation = Vector3(1.570796, 0, 0)
+mesh = SubResource("Mesh_rim")
+cast_shadow = 0

@@ -10,11 +10,11 @@ func _init() -> void:
 	culture = "Ancient"
 	card_types = ["Recovery"]
 	level = 1
-	mana_cost = 1
+	mana_cost = 0
 	speed = 1
 	sacrifice_cost = 1
 	is_legendary = false
-	ability_text = "[b]Return Grave[/b]/[b]Return Void[/b]: Sacrifice an Animal, add two Demons from your grave or void to your hand."
+	ability_text = "Sacrifice an Animal. [b]Acquire[/b] two Demons from your grave or [b]Void[/b]."
 	artist = "Lorinda Tomko"
 	art_path = ART_PATH
 

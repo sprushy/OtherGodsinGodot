@@ -7,7 +7,7 @@ func _init() -> void:
 	super._init()
 	card_name = "Storm"
 	culture = "Neutral"
-	card_types = ["Spell", "Weather", "Permanent"]
+	card_types = ["Weather", "Aura", "Permanent"]
 	level = 2
 	mana_cost = 0
 	speed = 1
@@ -15,7 +15,7 @@ func _init() -> void:
 	flavor_text = ""
 	artist = "CC0"
 	art_path = "res://images/card_art/charms/StormEdit.png"
-	ability_text = "Destroy any other face-up [b]Weather[/b] spells. All [b]Aerial[/b] creatures lose that classification and get -7 STR and -2 SPD. All non-passive creature abilities are silenced while this remains face-up."
+	ability_text = "Destroy other face-up [b]Weather[/b] spells. [b]Aerial[/b] creatures lose -7 Str, -2 Spd and Aerial. [b]Mutes[/b] all non‑passive creature abilities."
 
 func should_go_to_graveyard() -> bool:
 	return false
@@ -99,9 +99,11 @@ func _apply_storm_silence(creature: Card) -> void:
 	if creature == null:
 		return
 	creature.remove_status_effects_from_source_card(self, Card.ABILITY_NEGATED_STATUS)
+	creature.remove_status_effects_from_source_card(self, Card.NON_PASSIVE_MUTED_STATUS)
 	if not _has_non_passive_creature_ability(creature):
 		return
-	creature.add_status_effect(Card.ABILITY_NEGATED_STATUS, card_name, self, card_owner)
+	var status_name := Card.NON_PASSIVE_MUTED_STATUS if _has_passive_creature_ability(creature) else Card.ABILITY_NEGATED_STATUS
+	creature.add_status_effect(status_name, card_name, self, card_owner)
 
 func _apply_storm_aerial_loss(creature: Card) -> void:
 	if creature == null:
@@ -127,10 +129,13 @@ func _remove_storm_effects(creature: Card) -> void:
 	if creature == null:
 		return
 	creature.remove_status_effects_from_source_card(self, Card.ABILITY_NEGATED_STATUS)
+	creature.remove_status_effects_from_source_card(self, Card.NON_PASSIVE_MUTED_STATUS)
 	_remove_storm_aerial_loss(creature)
 
 func _has_non_passive_creature_ability(creature: Card) -> bool:
 	if creature == null or creature.card_type != Card.CardType.CREATURE:
+		return false
+	if creature is RedCap:
 		return false
 	var text := str(creature.ability_text).strip_edges()
 	if text == "":
@@ -143,6 +148,13 @@ func _has_non_passive_creature_ability(creature: Card) -> bool:
 			continue
 		return true
 	return false
+
+func _has_passive_creature_ability(creature: Card) -> bool:
+	# Evasive and sleep immunity are passive even without an explicit Passive tag.
+	if creature is Pegasus or creature is Fenrir or creature is OdinActive:
+		return true
+	var text := creature.ability_text.to_lower()
+	return text.contains("[b]passive[/b]") or text.contains("[b]incorporeal[/b]")
 
 func _is_active() -> bool:
 	return current_zone != null and current_zone.is_board_zone() and not is_face_down and not abilities_suppressed()

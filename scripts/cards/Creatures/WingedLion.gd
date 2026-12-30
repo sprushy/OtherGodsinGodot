@@ -14,7 +14,7 @@ func _init() -> void:
 	resilience = 10
 	strength = 13
 	targets = true
-	ability_text = "[b]Flank[/b] ([b]Activate[/b]): Once per turn, move Winged Lion and another friendly creature to friendly slots of your choice."
+	ability_text = "[b]Flank[/b]: Once per turn, move Winged Lion and another friendly creature to slots of your choice."
 	flavor_text = ""
 	culture = "Ancient"
 	artist = "Putra Kamajaya"

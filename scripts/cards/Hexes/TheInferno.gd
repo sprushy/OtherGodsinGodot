@@ -19,9 +19,9 @@ func _init() -> void:
 	targets = false
 
 func can_respond_to_action(action: CardAction) -> bool:
-	if action == null or action.type != CardAction.Type.ATTACK:
+	if action == null or not action.is_attack_response_window():
 		return false
-	var attacker := action.attacker
+	var attacker := action.get_attack_response_source()
 	if attacker == null or attacker.card_type != Card.CardType.CREATURE:
 		return false
 	if attacker.current_zone == null or not attacker.current_zone.is_board_zone():
@@ -97,10 +97,10 @@ func on_activate_action(game_manager: GameManager, action: CardAction) -> void:
 func _get_attacking_player(action: CardAction) -> Player:
 	if action == null:
 		return null
-	var source_action := action.response_to if action.response_to != null else action
+	var source_action := action
 	if source_action == null:
 		return null
-	var attacker := source_action.attacker
+	var attacker := source_action.get_attack_response_source()
 	if attacker != null:
 		return attacker.get_controller()
 	return source_action.source_player

@@ -15,7 +15,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 15
 	strength = 19
-	ability_text = "Surprise! ([b]Reveal[/b]): The turn Sulak is revealed, double his strength."
+	ability_text = "[b]Surprise![/b] ([b]Reveal[/b]): This turn Sulak's Str is doubled."
 	flavor_text = "\"Sulak likes to strike when his victims are most vulnerable...\""
 	culture = "Ancient"
 	artist = "Ricardo Zoppello"
@@ -26,6 +26,14 @@ func on_reveal(game_manager: GameManager) -> void:
 		return
 	if current_zone == null or not current_zone.is_board_zone():
 		return
+	_apply_surprise(game_manager)
+
+func on_radiate_reveal(game_manager: GameManager) -> void:
+	if game_manager == null or abilities_suppressed():
+		return
+	_apply_surprise(game_manager)
+
+func _apply_surprise(game_manager: GameManager) -> void:
 	# Clear any stale surprise buff first so repeat reveals (re-stealth, re-reveal)
 	# always reflect the current base strength.
 	remove_buffs_from_source_card(self, SURPRISE_BUFF_TYPE)

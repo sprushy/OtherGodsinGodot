@@ -20,7 +20,7 @@ func _init() -> void:
 	culture = "Olympic"
 	targets = true
 	flavor_text = ""
-	ability_text = "Deceptive Speed (%d mana, Spd %d): Once per turn increase a face-up creature's Spd by %d until end of turn. Your creatures cannot be intercepted by creatures with slower intercept speed." % [ACTIVATION_COST, ACTIVATION_SPEED, SPEED_BONUS]
+	ability_text = "[b]Deceptive Speed[/b] ([b]Passive[/b]): Creatures with lower intercept Speed can't intercept your creatures.\n[b]Divine Haste[/b] ([b]Once per turn[/b], %d mana, SPD %d): A face-up creature gains +[color=#24783c][b]%d[/b][/color] SPD until end of turn." % [ACTIVATION_COST, ACTIVATION_SPEED, SPEED_BONUS]
 	artist = "Ricardo Zoppello"
 	art_path = "res://images/card_art/gods/HermesEdit.png"
 	name_at_bottom = true
@@ -133,7 +133,7 @@ func _meets_deceptive_speed_requirements(game_manager: GameManager, mana_budget:
 		return false
 	if card_owner == null:
 		return false
-	if is_muted:
+	if is_muted or is_sleeping or is_face_down:
 		return false
 	if current_zone != card_owner.god_zone:
 		return false
@@ -150,6 +150,8 @@ func _get_deceptive_speed_failure_reason(game_manager: GameManager, as_priority_
 		return card_name + " has no controller."
 	if is_muted:
 		return card_name + " is muted."
+	if is_sleeping or is_face_down:
+		return card_name + " must be face-up and awake to activate."
 	if current_zone != card_owner.god_zone:
 		return card_name + " must be in your god slot."
 	if _was_used_this_turn(game_manager):

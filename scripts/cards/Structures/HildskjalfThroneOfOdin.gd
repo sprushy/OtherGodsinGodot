@@ -18,7 +18,7 @@ func _init() -> void:
 	strength = 0
 	sacrifice_cost = 0
 	targets = true
-	ability_text = "Once per turn, look at the top 3 cards of either deck. [b]Prime[/b] one to that deck and [b]Shelve[/b] the rest."
+	ability_text = "Once per turn, [b]Scout[/b] the top 3 cards of either deck. [b]Prime[/b] one and [b]Shelve[/b] the rest."
 	flavor_text = ""
 	culture = "Norse"
 	artist = "Lorinda Tomko"
@@ -177,9 +177,4 @@ func _get_top_cards_for_player(player: Player) -> Array[Card]:
 	var cards: Array[Card] = []
 	if player == null or player.deck_zone == null:
 		return cards
-	var limit := mini(LOOK_COUNT, player.deck_zone.cards.size())
-	for i in range(limit):
-		var card := player.deck_zone.cards[i] as Card
-		if card != null:
-			cards.append(card)
-	return cards
+	return player.deck_zone.scout_top_cards(LOOK_COUNT)

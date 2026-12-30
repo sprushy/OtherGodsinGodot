@@ -85,8 +85,10 @@ func _ready() -> void:
 	add_child(_make_gateway_texture("AbyssGatewayForeground", GATEWAY_FOREGROUND_TEXTURE))
 
 	if _gateway_click_mask == null:
-		_gateway_click_mask = BitMap.new()
-		_gateway_click_mask.create_from_image_alpha(GATEWAY_TEXTURE.get_image(), 0.05)
+		var gateway_image := GATEWAY_TEXTURE.get_image()
+		if gateway_image != null and not gateway_image.is_empty():
+			_gateway_click_mask = BitMap.new()
+			_gateway_click_mask.create_from_image_alpha(gateway_image, 0.05)
 	_click_catcher = GatewayHitArea.new()
 	_click_catcher.click_mask = _gateway_click_mask
 	_click_catcher.opening_rect = Rect2(PORTAL_HIT_RECT.position - ART_OVERSCAN.position, PORTAL_HIT_RECT.size)

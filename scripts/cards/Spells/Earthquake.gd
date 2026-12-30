@@ -14,7 +14,7 @@ func _init() -> void:
 	culture = "Neutral"
 	artist = "Lorinda Tomko"
 	art_path = "res://images/card_art/spells/EarthquakeAIEdit.png"
-	ability_text = "Destroy all face-up structures and face-up non-aerial machines on the field."
+	ability_text = "Destroy all structures and face-up non-aerial machines on the field."
 
 func resolve(game_manager: GameManager, _target = null) -> void:
 	if game_manager == null:
@@ -38,10 +38,10 @@ func resolve(game_manager: GameManager, _target = null) -> void:
 func _is_doomed_card(card: Card) -> bool:
 	if card == null:
 		return false
-	if card.is_face_down:
-		return false
 	if card.card_type == Card.CardType.STRUCTURE:
 		return true
+	if card.is_face_down:
+		return false
 	return card.has_type("Machine") and not card.has_type("Aerial") and not card.is_stealth
 
 func would_destroy_creature_of_player(game_manager: GameManager, protected_player: Player, _chosen_target = null) -> bool:

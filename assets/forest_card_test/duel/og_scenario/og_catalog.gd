@@ -204,7 +204,7 @@ static func accent_color(id: String, stealth: bool = false) -> Color:
 static func type_line(id: String) -> String:
 	var def := get_def(id)
 	var types: Array = def.get("types", [])
-	return "CREATURE  ·  " + "  ·  ".join(PackedStringArray(types))
+	return "  ·  ".join(PackedStringArray(types))
 
 
 static func face_config(id: String, stealth: bool = false) -> Dictionary:
@@ -212,7 +212,7 @@ static func face_config(id: String, stealth: bool = false) -> Dictionary:
 		var hidden_size := STEALTH_FACE.get_size()
 		return {
 			"card_name": "STEALTH CREATURE",
-			"type_line": "CREATURE  ·  HIDDEN",
+			"type_line": "Hidden",
 			"art_texture": STEALTH_FACE,
 			"art_region": Rect2(Vector2.ZERO, hidden_size),
 			"art_only": false,

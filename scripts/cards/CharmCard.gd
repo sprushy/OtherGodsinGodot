@@ -6,8 +6,6 @@ var must_be_prepared_to_activate: bool = false
 func _init() -> void:
 	super._init()
 	card_type = Card.CardType.CHARM
-	if "Charm" not in card_types:
-		card_types.append("Charm")
 
 func can_prepare(game_manager: GameManager, player: Player = null) -> bool:
 	var preparing_player := player if player != null else card_owner

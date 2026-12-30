@@ -17,7 +17,7 @@ func _init() -> void:
 	resilience = 17
 	strength = 21
 	flavor_text = ""
-	ability_text = "[b]Groundbound[/b] ([b]Impact[/b]): All enemy creatures lose the classification Aerial and, if they were Aerial, lose 1 Spd, 6 Res, and 6 Str."
+	ability_text = "[b]Groundbound[/b] ([b]Impact[/b]): All enemy creatures lose Aerial and, if they were Aerial, lose 1 Spd, 6 Res, and 6 Str."
 	culture = "Norse"
 	artist = "Tim Nguyen"
 	art_path = ART_PATH

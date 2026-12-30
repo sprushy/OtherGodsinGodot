@@ -13,7 +13,7 @@ func _init() -> void:
 	speed = 1
 	resilience = 5
 	strength = 14
-	ability_text = "Reforge ([b]Impact[/b], %d mana): Add a Weapon from either grave to your hand." % REFORGE_COST
+	ability_text = "[b]Reforge[/b] [b]Impact[/b], %d mana: [b]Acquire[/b] a Weapon from either grave." % REFORGE_COST
 	flavor_text = ""
 	culture = "Norse"
 	artist = "Lorinda Tomko"

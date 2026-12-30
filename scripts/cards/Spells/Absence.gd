@@ -8,7 +8,7 @@ func _init() -> void:
 	super._init()
 	card_name = "Absence"
 	culture = "Neutral"
-	card_types = ["Silence", "God"]
+	card_types = ["Mute", "God"]
 	if "Targeting" not in card_types:
 		card_types.append("Targeting")
 	level = 1
@@ -20,7 +20,7 @@ func _init() -> void:
 	# flavor_text = "Silence the divine, if only for a while."
 	flavor_text = ""
 	art_path = ART_PATH
-	ability_text = "Choose one. [b]Relock[/b] a Power, or [b]Mute[/b] a Power or God for 4 of its owner's turns. Reveal a face-down Power before Muting it."
+	ability_text = "[b]Relock[/b] a Power.  [b]Or[/b]  [b]Reveal[/b] and [b]Mute[/b] a Power or God for 4 of their turns."
 
 func resolve_from_command(game_manager: GameManager, command: Dictionary) -> void:
 	var target_uid: String = command.get("target_uid", "")

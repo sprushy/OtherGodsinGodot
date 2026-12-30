@@ -64,7 +64,7 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | [Nusku, Active God](../scripts/cards/ActiveGods/NuskuActive.gd) | Keep the two triggers separate. Start Celestial Light with “If you declined Core Flame” and use “the number of cards in your Graveyard” for the count. |
 | [Tezcatlipoca, Active God](../scripts/cards/ActiveGods/TezcatlipocaActive.gd) | Keep four ability lines. For Shift, list the types common to both forms once and list Animal, Feline and Jaguar under Jaguar Form. For Titlacauan, say “with a combined LVL no greater than the total LVL sacrificed for Necoc Yaotl.” |
 | [Thor, Active God](../scripts/cards/ActiveGods/ThorActive.gd) | Put interception, Warrior buffs and halved Follower damage in separate sentences. Keep “other” on the Warrior buff and retain both protected target classes. |
-| [Tiamat, Active God](../scripts/cards/ActiveGods/TiamatActive.gd) | Keep separate Impact and Fatality lines. Their different LVL caps and identical hand source make them easy to compare. |
+| [Tiamat, Active God](../scripts/cards/ActiveGods/TiamatActive.gd) | Keep separate Impact and Slain lines. Their different LVL caps and identical hand source make them easy to compare. |
 
 ### Creatures
 
@@ -172,7 +172,7 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | [Urisk Grovekeepers](../scripts/cards/Creatures/UriskGrovekeepers.gd) | “When intercepting for your Animal, Plant or Nature cards, this has Reach and ignores SPD.” |
 | [Valkyrie Warrior](../scripts/cards/Creatures/ValkyrieWarrior.gd) | Leave the effect field empty. |
 | [Warrior Dragon](../scripts/cards/Creatures/WarriorDragon.gd) | Leave the effect field empty. |
-| [White Stag](../scripts/cards/Creatures/WhiteStag.gd) | Keep “Hunter’s Mark (Fatality): Your opponent gains 2 mana.” |
+| [White Stag](../scripts/cards/Creatures/WhiteStag.gd) | Keep “Hunter’s Mark (Slain): Your opponent gains 2 mana.” |
 | [Winged Lion](../scripts/cards/Creatures/WingedLion.gd) | Move “once per turn” into the activation header. Say “Move Winged Lion and another friendly creature to friendly slots of your choice.” |
 | [Wolf Adolescent](../scripts/cards/Creatures/WolfAdolescent.gd) | Match Wolf Cub’s sentence with the level 5 cap. Keep the Slay prerequisite and clarify its timing if it can carry over across turns. |
 | [Wolf Cub](../scripts/cards/Creatures/WolfCub.gd) | “You may send this to the Graveyard to summon a level 4 or lower Lupine from your deck.” The summon verb supplies the destination. |
@@ -227,9 +227,9 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | [Bane of the Svartalfar](../scripts/cards/Spells/BaneOfTheSvartalfar.gd) | Keep “Dwarves and face-up creatures below level 3” as two qualifying groups. Check the implementation before moving “face-up” to a position where it could qualify Dwarves too. |
 | [BitMeseri](../scripts/cards/Spells/BitMeseri.gd) | Keep “Void a physical card.” The Void hint can carry the destination. |
 | [Blot Sacrifice](../scripts/cards/Spells/BlotSacrifice.gd) | “Summon creatures from your hand with a combined LVL of 7 or less without paying their summon costs.” |
-| [Book of Life](../scripts/cards/Spells/BookOfLife.gd) | Keep “Gain 10 Followers” separate. “Summon a non-Machine creature from your hand and Quell it.” |
+| [Book of Life](../scripts/cards/Spells/BookOfLife.gd) | Keep “Gain 10 Followers” separate. “Summon a non-Machine creature from your hand and Mute it.” |
 | [Circle of Rebirth](../scripts/cards/Spells/CircleofRebirth.gd) | “Resurrect all creatures of either player that were destroyed this turn and have the Animal or Plant type.” Either type qualifies. |
-| [Conjure Eidolon](../scripts/cards/Spells/ConjureEidolon.gd) | “Summon a token copy of a creature. Quell it and add Spirit to its types. Destroy it after it participates in combat.” |
+| [Conjure Eidolon](../scripts/cards/Spells/ConjureEidolon.gd) | “Summon a token copy of a creature. Mute it and add Spirit to its types. Destroy it after it participates in combat.” |
 | [Deucalion's Infants](../scripts/cards/Spells/DeucalionsInfants.gd) | Use three steps. You may destroy any number of your Structures or Golems. Your opponent chooses one of theirs to destroy if able, even if you chose zero. Summon one Stone Infant per Structure or Golem destroyed this turn, including earlier destruction. |
 | [Drought](../scripts/cards/Spells/Drought.gd) | “Destroy all other face-up Weather Spells. While Drought is face-up, players can only cast Spells that were prepared.” This makes the permanent lockout and self-exclusion clear. |
 | [Earthquake](../scripts/cards/Spells/Earthquake.gd) | “Destroy all Structures and all face-up non-Aerial Machines on the field.” Repeat “all” to make the face-up qualifier’s scope clear. |
@@ -246,7 +246,7 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | [Siren's Song](../scripts/cards/Spells/SirensSong.gd) | “Take control of an opposing face-up creature until end of turn. If you have not attacked this turn, restore all of its action points.” |
 | [Celestial Snowball](../scripts/cards/Spells/Snowball.gd) | “A creature gets −2 STR until end of turn.” |
 | [Storm](../scripts/cards/Spells/Storm.gd) | Separate the Weather sweep from the recurring aura. Group loss of Aerial with its STR/SPD penalties and give the non-passive ability restriction its own sentence. |
-| [Tablet of Life](../scripts/cards/Spells/TabletOfLife.gd) | “Resurrect one of your Ancient creatures. Quell it and give it Undead. If it’s level 3 or higher, destroy it at end of turn.” |
+| [Tablet of Life](../scripts/cards/Spells/TabletOfLife.gd) | “Resurrect one of your Ancient creatures. Mute it and give it Undead. If it’s level 3 or higher, destroy it at end of turn.” |
 | [The Changeling Exchange](../scripts/cards/Spells/TheChangelingExchange.gd) | Keep both sentences in controller order. Use “Exchange control” only if the game requires both transfers to succeed together. |
 | [Wild Magic](../scripts/cards/Spells/WildMagic.gd) | “Shelve cards from the top of your deck until you find a magical card. Prepare that card revealed.” Verify that “find” preserves any actual draw interaction. |
 
@@ -256,7 +256,7 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | --- | --- |
 | [Banishment](../scripts/cards/Hexes/Banishment.gd) | “Negate a magical card’s activation and Void that card.” Use Void as the action and Abyss as the zone. |
 | [Dromi](../scripts/cards/Hexes/Dromi.gd) | “Bind a face-up creature. It can’t attack. At the start of each of its controller’s turns, they lose 7 Followers.” Keep the link’s end condition explicit. |
-| [Gleipnir](../scripts/cards/Hexes/Gleipnir.gd) | “Bind a face-up creature. It is Paralyzed and Quelled.” Keep the sentence describing how long the Hex stays in play. |
+| [Gleipnir](../scripts/cards/Hexes/Gleipnir.gd) | “Bind a face-up creature. It is Paralyzed and Muted.” Keep the sentence describing how long the Hex stays in play. |
 | [Obsidian Reflection](../scripts/cards/Hexes/ObsidianReflection.gd) | “When a creature attacks, reverse that attack’s Follower damage.” Define what “reverse” does if the current hint or prompt leaves the recipient unclear. |
 | [Sap](../scripts/cards/Hexes/Sap.gd) | “When cards enter the Frontline, destroy those cards.” Keep the possibility of several cards entering together and verify that “enter” captures every placement path. |
 | [Sap Strength](../scripts/cards/Hexes/SapStrength.gd) | “A creature gets −10 STR until end of turn.” |
@@ -317,7 +317,7 @@ Each entry gives proposed wording, an edit to make, or a reason to retain the ex
 | Card or variant | Recommendation |
 | --- | --- |
 | [Arnbjørn](../scripts/story/StoryArnbjorn.gd) | Leave the effect field empty. The story card has no printed ability text. |
-| [Eidolon](../scripts/cards/Spells/ConjureEidolon.gd) | The token copies the source card’s effect text, then receives Quell, Spirit and the combat destruction rule. In token detail, show the Quelled state and the combat expiry so the inherited text cannot be mistaken for an available ability. |
+| [Eidolon](../scripts/cards/Spells/ConjureEidolon.gd) | The token copies the source card’s effect text, then receives Mute, Spirit and the combat destruction rule. In token detail, show the Muted state and the combat expiry so the inherited text cannot be mistaken for an available ability. |
 | [Enki after Ascend](../scripts/Other/game_manager.gd#L3936) | Keep “Your creatures are immune to Hexes.” This version applies to all your creatures. |
 | [Fenrir after Ascend](../scripts/Other/game_manager.gd#L3939) | Check the printed once-per-turn limit against the activation path, which checks whose turn it is and the 5 mana cost. Describe the actual target as a creature on either side of the field at least 2 levels below Fenrir. |
 | [Pai Long after Ascend](../scripts/Other/game_manager.gd#L3942) | “Discard a Weather Spell to add a card from your deck to your hand.” Keep the discard tied to the deck selection. |

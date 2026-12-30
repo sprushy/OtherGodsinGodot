@@ -20,7 +20,7 @@ func _init() -> void:
 	culture = "Nahuatl"
 	targets = true
 	flavor_text = ""
-	ability_text = "Tonal Mastery ([b]Passive[/b]): Every time a creature shapeshifts, gain 1 Tonal Mastery token. At 3 tokens, clear them and gain 3 mana.\nNecoc Yaotl ([b]Activate[/b]): Sacrifice a friendly creature and place it under Tezcatlipoca. Once you have done this 4 times, summon Tezcatlipoca, Active God."
+	ability_text = "[b]Tonal Mastery[/b] ([b]Passive[/b]): When a creature [b]Shift[/b]s, gain 1 Tonal Mastery token. At 3, clear them and gain 3 mana.\n[b]Necoc Yaotl[/b] (1S): Harbor the sacrificed friendly creature. Once 4 are Harbored, you may Summon Tezcatlipoca, Active God, and send them to the Graveyard."
 	artist = "Ricardo Zoppello"
 	art_path = ART_PATH
 	name_at_bottom = true
@@ -226,6 +226,10 @@ func resolve_necoc_yaotl_summon(game_manager: GameManager) -> String:
 	if not summoned:
 		return card_name + " could not summon its Active God."
 
+	# Retain the references for Titlacauan after returning the sacrifices.
+	for sacrificed in necoc_yaotl_sacrifices:
+		if sacrificed != null and sacrificed.card_owner != null:
+			sacrificed.card_owner.move_card(sacrificed, sacrificed.card_owner.graveyard_zone)
 	necoc_yaotl_sacrifices.clear()
 	game_manager.remove_card_from_game_with_hook(self)
 	_emit_visual_state_changed()

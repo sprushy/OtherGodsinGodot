@@ -56,6 +56,7 @@ func _estimate_banked_reveal_value(card: Card) -> int:
 		return 0
 	var value := 0
 	if card is MasmassuPriest or card is Grindylow:
+		@warning_ignore("integer_division")
 		value = ECON_CARD_VALUE * 3 / 4
 	elif card is Afanc:
 		var enemy := game_manager.get_opponent(controller)
@@ -65,6 +66,7 @@ func _estimate_banked_reveal_value(card: Card) -> int:
 		if poison_targets or _may_have_future_reveal_target(enemy, func(target: Card) -> bool:
 			return target.is_creature_card() and not target.is_immune_to_poison()
 		):
+			@warning_ignore("integer_division")
 			value = ECON_CARD_VALUE / 4
 	elif card is Lailoken:
 		var enemy := game_manager.get_opponent(controller)
@@ -74,6 +76,7 @@ func _estimate_banked_reveal_value(card: Card) -> int:
 		if prepared_targets or _may_have_future_reveal_target(enemy, func(target: Card) -> bool:
 			return target.is_magical_card()
 		):
+			@warning_ignore("integer_division")
 			value = ECON_CARD_VALUE / 2
 	elif card is PictishBeast:
 		var mana_gain := _pictish_beast_mana(card, [])
@@ -82,9 +85,11 @@ func _estimate_banked_reveal_value(card: Card) -> int:
 			return candidate != card and CardStrategy.visible(self, candidate) and candidate is PictishBeast
 		):
 			mana_gain += PictishBeast.MANA_PER_BEAST
+		@warning_ignore("integer_division")
 		value = CardStrategy.mana_gain_value(self, mana_gain, controller.mana) * 3 / 4
 	elif card is Byggvir:
 		if _has_future_brewing_option(controller):
+			@warning_ignore("integer_division")
 			value = ECON_CARD_VALUE / 2
 	elif card is SulakTheUnclean:
 		# Surprise changes combat thresholds. Its current combat payoff is
@@ -92,8 +97,10 @@ func _estimate_banked_reveal_value(card: Card) -> int:
 		value = CardStrategy._strength_reach_points(card.strength * 2) \
 			- CardStrategy._strength_reach_points(card.strength)
 	elif card is BaseCard and card.declares_reveal_trigger():
+		@warning_ignore("integer_division")
 		value = ECON_CARD_VALUE / 5
 	# Veil of Night takes combat off the list of ordinary Reveal windows.
+	@warning_ignore("integer_division")
 	return value / 2 if card.has_veil_of_night() else value
 
 func _action_info_exposure(command: Dictionary) -> int:
@@ -845,7 +852,7 @@ func _plan_skoll_upkeep(zone: Zone) -> Dictionary:
 		var mode_name := "stealth" if stealth else "aggressive" if mode == Card.CreatureMode.AGGRESSIVE else "defensive"
 		var score := _get_card_economic_value(card)
 		if mode_name == "aggressive" and zone in bot_player.frontline_zones \
-				and not game_manager.attack_restrictions.has(bot_player) \
+				and (card.cannot_be_prevented_from_attacking() or not game_manager.attack_restrictions.has(bot_player)) \
 				and not game_manager.is_first_turn_attack_blocked_by_weather(card, true):
 			var preview := _preview_summoned_creature(card, zone, false)
 			score += _score_attack_value_from_zone(preview, zone)
@@ -978,7 +985,7 @@ func _choose_priority_response() -> Card:
 	for response_card in responses:
 		var score := _score_priority_response_line(response_card, top_action, danger, trace)
 		if trace and not response_card is WheelOfFire:
-			print("[BOT PRIORITY] ", response_card.card_name, " score=", score if score > CardStrategy.BAD else "rejected")
+			print("[BOT PRIORITY] ", response_card.card_name, " score=", str(score) if score > CardStrategy.BAD else "rejected")
 		if score > best_score:
 			best_card = response_card
 			best_score = score
@@ -1229,7 +1236,8 @@ func _obsidian_reflection_hold_value() -> int:
 # Compare each reversal against letting that attack resolve. A single ready
 # copy can only change one of those outcomes.
 func _should_hold_obsidian_reflection(card: ObsidianReflection, action: CardAction, gain_now: int) -> bool:
-	if game_manager.current_player != opponent or game_manager.attack_restrictions.has(opponent):
+	if game_manager.current_player != opponent \
+			or (game_manager.attack_restrictions.has(opponent) and not _has_attack_prevention_immune_creature(opponent)):
 		return false
 	var remaining_mana := opponent.mana
 	if action.source_player == opponent and not bool(action.event_data.get("skip_action_tax", false)):
@@ -1590,6 +1598,7 @@ func _main_phase_line_precedes(a: Dictionary, b: Dictionary) -> bool:
 	var combat_b := int(b.get("combat_score", b.get("attack_line", {}).get("score", 0)))
 	# Tie-break close combat outcomes toward revealing less to the opponent:
 	# prefer setup/removal/spells over deploying a new board card.
+	@warning_ignore("integer_division")
 	if abs(combat_a - combat_b) <= ECON_MANA_VALUE / 2:
 		var info_a := int(a.get("info_exposure", 0))
 		var info_b := int(b.get("info_exposure", 0))
@@ -1830,7 +1839,7 @@ func _plan_freyja_resurrection(freyja: Freyja) -> Dictionary:
 
 func _estimate_tablet_attack_gain(tablet: TabletOfLife, target: Card, zone: Zone, setup_cost: int) -> int:
 	if game_manager.current_player != bot_player or zone not in bot_player.frontline_zones \
-			or game_manager.attack_restrictions.has(bot_player):
+			or (game_manager.attack_restrictions.has(bot_player) and not target.cannot_be_prevented_from_attacking()):
 		return 0
 	var preview := _preview_board_creature(target, zone)
 	preview.active_statuses = target.active_statuses.duplicate()
@@ -1839,13 +1848,14 @@ func _estimate_tablet_attack_gain(tablet: TabletOfLife, target: Card, zone: Zone
 	preview.is_stealth = false
 	preview.wake_up()
 	tablet._apply_tablet_of_life(preview, game_manager)
-	if preview.is_paralyzed() or preview.has_status_effect("cannot_attack"):
+	if preview.is_paralyzed() or (not preview.cannot_be_prevented_from_attacking() and preview.has_status_effect("cannot_attack")):
 		return 0
 	return _estimate_temporary_summon_attack_gain(preview, zone, setup_cost, 0)
 
 func _estimate_temporary_summon_attack_gain(target: Card, zone: Zone, activation_cost: int, baseline_score: int) -> int:
 	if zone not in bot_player.frontline_zones or game_manager.turn_number <= 1 \
-			or game_manager.has_resolved_attack_this_turn or game_manager.attack_restrictions.has(bot_player) \
+			or game_manager.has_resolved_attack_this_turn \
+			or (game_manager.attack_restrictions.has(bot_player) and not target.cannot_be_prevented_from_attacking()) \
 			or game_manager._any_active_structure_forces_defensive_summon() \
 			or game_manager.is_first_turn_attack_blocked_by_weather(target, true):
 		return 0
@@ -2509,8 +2519,10 @@ func _inferno_hold_charge(card: Card, action: CardAction) -> int:
 		if CardStrategy.visible(self, creature):
 			prospect += int(float(CardStrategy.value(self, creature)) * 0.5)
 		else:
+			@warning_ignore("integer_division")
 			prospect += CardStrategy.CARD_VALUE / 4
 	if not opponent.deck_zone.cards.is_empty() or not opponent.hand_zone.cards.is_empty():
+		@warning_ignore("integer_division")
 		prospect += CardStrategy.CARD_VALUE / 2
 	charge += int(float(prospect) * hold_weight * 0.5)
 	return charge
@@ -2970,7 +2982,7 @@ func _plan_necoc_yaotl_completion(
 
 func _get_necoc_yaotl_capture_attacks(recruit: Card) -> Array[Dictionary]:
 	if recruit.current_zone.zone_type != Zone.ZoneType.FRONTLINE or not _can_attack_after_priority(recruit, true) \
-			or game_manager.attack_restrictions.has(bot_player):
+			or (game_manager.attack_restrictions.has(bot_player) and not recruit.cannot_be_prevented_from_attacking()):
 		return []
 	var stance_cost := 0
 	if recruit.creature_mode == Card.CreatureMode.DEFENSIVE:
@@ -3052,15 +3064,6 @@ func _plan_creature_summon(danger: int = -1, attacks: Array[Dictionary] = [], ba
 	var reserved_cards: Array = setup.get("reserved_cards", [])
 	var candidates: Array[Card] = bot_player.hand_zone.cards.duplicate()
 	var wolf_master_source: Fenrir = null
-	if not summon_first and not bot_player.has_summoned_this_turn and game_manager.current_player == bot_player:
-		for card in bot_player.hand_zone.cards:
-			if card is Fenrir and card.card_owner == bot_player and card not in reserved_cards:
-				wolf_master_source = card
-				# Payment is checked below against the mana available for this plan.
-				var lupines := wolf_master_source.get_valid_wolf_master_summons()
-				lupines.sort_custom(func(a: Card, b: Card) -> bool: return a.uid < b.uid)
-				candidates.append_array(lupines)
-				break
 	var enemies := _get_board_creatures(opponent).filter(func(enemy: Card) -> bool: return enemy not in removed_before_summon)
 	for summon_zone in zones:
 		for creature in candidates:
@@ -3611,7 +3614,9 @@ func _projected_champions_call(removed: Array) -> Dictionary:
 		return {}
 	# The base god publicly guarantees its linked form. Use that profile and
 	# the public hand size, since shelving doesn't depend on card identities.
-	var attacker: ActiveGodCard = ThorActive.new() if god is Thor else GuanYuActive.new()
+	var attacker: ActiveGodCard = GuanYuActive.new()
+	if god is Thor:
+		attacker = ThorActive.new()
 	for creature in _get_board_creatures(opponent):
 		if creature not in removed and CardStrategy.visible(self, creature) and creature is ActiveGodCard \
 				and creature.get_linked_god_name() == attacker.get_linked_god_name():
@@ -3733,15 +3738,15 @@ func _score_champions_call_trade(
 
 func _combat_god_death_cost(player: Player, casualties: Array, damage: int, replaces_god: bool = false, starting_followers: int = -1) -> int:
 	var god_deaths := casualties.filter(func(card: Card) -> bool:
-		return card is ActiveGodCard and card.get_controller() == player)
+		return card != null and (card is ActiveGodCard or card.has_type("Active God")) and game_manager.is_face_up_god_for_player(card, player))
 	if not god_deaths.is_empty() and _loses_last_god(player, god_deaths, replaces_god):
 		# Mummu restores his stored God to his owner's vacant God slot.
 		if replaces_god or player.god_zone.cards.is_empty():
-			for god: ActiveGodCard in god_deaths:
+			for god: Card in god_deaths:
 				if not (god is MummuActive) or god.card_owner != player:
 					continue
-				var stored_god := god.get_stored_normal_god()
-				if stored_god != null and not stored_god.is_sleeping:
+				var stored_god := (god as MummuActive).get_stored_normal_god()
+				if stored_god != null:
 					return 0
 		var before := player.followers if starting_followers < 0 else starting_followers
 		var remaining := maxi(0, before - damage)
@@ -3761,9 +3766,9 @@ func _combat_god_death_cost(player: Player, casualties: Array, damage: int, repl
 func _loses_last_god(player: Player, removed: Array, replaces_god: bool) -> bool:
 	if not replaces_god and game_manager.player_has_normal_god(player):
 		return false
-	for creature in _get_board_creatures(player):
-		if not creature.is_face_down and not creature.is_stealth and not creature.is_sleeping \
-				and creature is ActiveGodCard and not removed.any(func(card: Card) -> bool: return card != null and card.uid == creature.uid):
+	for creature in game_manager.get_field_cards(player):
+		if game_manager.is_face_up_god_for_player(creature, player) \
+				and not removed.any(func(card: Card) -> bool: return card != null and card.uid == creature.uid):
 			return false
 	return true
 
@@ -3893,7 +3898,8 @@ func _score_projected_summon_attack_loss(result: Dictionary) -> int:
 func _get_creature_attackers_next_turn(target: Card, removed: Array) -> Array[Card]:
 	var attackers: Array[Card] = []
 	var restriction: Dictionary = game_manager.attack_restrictions.get(opponent, {})
-	if not restriction.is_empty() and restriction.get("source") not in removed:
+	var restriction_active: bool = not restriction.is_empty() and restriction.get("source") not in removed
+	if restriction_active and not _has_attack_prevention_immune_creature(opponent, removed):
 		return attackers
 	var budget := opponent.mana + game_manager.get_automatic_upkeep_mana_gain(opponent, game_manager.turn_number + 1) \
 		+ game_manager.get_effective_upkeep_mana_gain(game_manager.get_base_upkeep_mana_gain(), opponent)
@@ -3910,11 +3916,13 @@ func _get_creature_attackers_next_turn(target: Card, removed: Array) -> Array[Ca
 		if attacker == target or attacker in removed or (attacker.get_controller() != opponent and not game_manager.is_temporarily_controlled(attacker)) \
 				or not CardStrategy.visible(self, attacker) \
 				or attacker.is_petrified() or _status_persists_to_next_turn(attacker, "sleep", removed) \
+				or (restriction_active and not attacker.cannot_be_prevented_from_attacking()) \
 				or _status_persists_to_next_turn(attacker, "cannot_attack", removed) \
 				or game_manager.get_creature_action_mana_cost(attacker, "attack") > budget \
 				or (target != null and not game_manager.can_cards_engage_each_other(attacker, target)):
 			continue
-		if attacker.current_zone in opponent.frontline_zones or game_manager.is_temporarily_controlled(attacker):
+		if attacker.current_zone in opponent.frontline_zones or game_manager.is_temporarily_controlled(attacker) \
+				or (target != null and attacker.can_attack_from_current_position(target)):
 			if not attacker.is_in_attacking_stance():
 				# A defensive frontline body flips stance as a minor action and
 				# still keeps its major action for the swing, so it is a real
@@ -3981,8 +3989,10 @@ func _score_summon_terror(creature: Card, danger: int, change: Dictionary, basel
 	return best
 
 func _get_summon_attack_candidates(card: Card, zone: Zone, available_mana: int, stats: Dictionary = {}, removed_before_summon: Array = [], removed_before_attack: Array = [], summon_source: Fenrir = null) -> Array[Dictionary]:
-	if zone.zone_type != Zone.ZoneType.FRONTLINE or game_manager.turn_number <= 1 \
-			or game_manager.has_resolved_attack_this_turn or game_manager.attack_restrictions.has(bot_player) \
+	var ignores_attack_prevention := card.cannot_be_prevented_from_attacking()
+	if not card.can_attack_from_zone(zone) or game_manager.turn_number <= 1 \
+			or game_manager.has_resolved_attack_this_turn \
+			or (game_manager.attack_restrictions.has(bot_player) and not ignores_attack_prevention) \
 			or game_manager._any_active_structure_forces_defensive_summon(removed_before_summon) \
 			or game_manager.is_first_turn_attack_blocked_by_weather(card, true, removed_before_attack):
 		return []
@@ -4419,17 +4429,14 @@ func _get_best_strategy_action(attacks: Array[Dictionary], attack: Dictionary, d
 						best_plan = rage_plan
 				continue
 			if card is EnHeduAnna:
-				# Exaltation is available only when the god's power activated
-				# while she was face-up (can_activate gates that); it buys a
-				# stat boost plus a round of immunity from combat and targeting.
-				var exalt_option: Dictionary = card.get_exaltation_options()[0]
-				if card.creature_mode == Card.CreatureMode.AGGRESSIVE:
-					exalt_option = card.get_exaltation_options()[1]
 				@warning_ignore("integer_division")
-				var exalt_score := 1200 + _estimate_targeted_casualty_cost(card, card, {}) / 2
-				exalt_score -= action_tax * _mana_rate()
-				if exalt_score > 0:
-					var exalt_plan := {"command": {"type": "activate_card_ability", "source_uid": card.uid, "option": exalt_option}, "score": exalt_score}
+				var exalt_score := 1800 + _estimate_targeted_casualty_cost(card, card, {}) / 2
+				exalt_score -= CardStrategy.mana_penalty(self, EnHeduAnna.EXALTATION_COST) + action_tax * _mana_rate()
+				if exalt_score > 0 and bot_player.mana >= EnHeduAnna.EXALTATION_COST + action_tax:
+					var exalt_plan := {
+						"command": {"type": "activate_card_ability", "source_uid": card.uid},
+						"score": exalt_score,
+					}
 					if _is_better_strategy_plan(exalt_plan, best_plan):
 						best_plan = exalt_plan
 				continue
@@ -5249,7 +5256,8 @@ func _choose_structure_ward_mana(power: AdvancedBuildingTechniques, structure: C
 func _structure_ward_plan(structure: Card, budget: int, projected: bool, projected_zone: Zone = null) -> Dictionary:
 	if structure == null or budget <= 0:
 		return {"payment": 0, "score": 0}
-	if opponent != null and game_manager != null and game_manager.attack_restrictions.has(opponent):
+	if opponent != null and game_manager != null and game_manager.attack_restrictions.has(opponent) \
+			and not _has_attack_prevention_immune_creature(opponent):
 		# The opponent cannot attack at all right now (e.g. pinned by this
 		# bot's Warding Stone), so no ward payment has a payoff.
 		return {"payment": 0, "score": 0}
@@ -5257,8 +5265,9 @@ func _structure_ward_plan(structure: Card, budget: int, projected: bool, project
 	var threats: Array[int] = []
 	var max_enemy_strength := 0
 	for attacker in _get_board_creatures(opponent):
-		if attacker.current_zone not in opponent.frontline_zones or not CardStrategy.visible(self, attacker) \
-				or _status_persists_to_next_turn(attacker, "sleep") or _status_persists_to_next_turn(attacker, "cannot_attack"):
+		if not attacker.can_attack_from_current_position(structure) or not CardStrategy.visible(self, attacker) \
+				or _status_persists_to_next_turn(attacker, "sleep") \
+				or (not attacker.cannot_be_prevented_from_attacking() and _status_persists_to_next_turn(attacker, "cannot_attack")):
 			continue
 		if projected:
 			if not game_manager.can_cards_engage_each_other(attacker, structure, false):
@@ -5458,7 +5467,7 @@ func _plan_deucalions_infants(spell: DeucalionsInfants, danger: int, preparing: 
 				}}
 	return best
 
-func _plan_changeling_exchange(spell: Card, danger: int, preparing: bool = false) -> Dictionary:
+func _plan_changeling_exchange(spell: Card, _danger: int, preparing: bool = false) -> Dictionary:
 	if spell == null:
 		return {}
 	if spell.is_prepared:
@@ -5536,24 +5545,20 @@ func _plan_kur_jara_tree_of_life(kur_jara: KurJara, danger: int) -> Dictionary:
 	# Resolution resurrects into the first open reserve lane and only falls
 	# back to the frontline, so forecast where each returned body lands.
 	var reserve_spaces := 0
-	var frontline_spaces := 0
 	for zone in bot_player.frontline_zones + bot_player.reserve_zones:
 		if not zone.cards.is_empty():
 			continue
 		if zone in bot_player.reserve_zones:
 			reserve_spaces += 1
-		else:
-			frontline_spaces += 1
 	var self_reserved := reserve_spaces > 0
-	var has_self_space := self_reserved or frontline_spaces > 0
+	var has_self_space := self_reserved
 	if not has_self_space and danger <= 0:
 		# Nothing can resurrect and the ability would burn itself out in
 		# the grave; only a defensive dodge could justify that.
 		return {}
 	var remaining_reserve := reserve_spaces - (1 if self_reserved else 0)
-	var remaining_frontline := frontline_spaces - (0 if self_reserved else 1)
 	var chosen_reserved := remaining_reserve > 0
-	var has_chosen_space := chosen_reserved or remaining_frontline > 0
+	var has_chosen_space := chosen_reserved
 	var dodge := _follower_safety_gain(danger, {"removed": [kur_jara]}, bot_player.mana - cost)
 	var best := {}
 	for target in kur_jara.get_valid_targets(game_manager):
@@ -5716,6 +5721,7 @@ func _plan_prepare_strategy_card(danger: int = -1) -> Dictionary:
 				score = CardStrategy.mana_gain_value(self, MeadOfPoetry.MANA_GAIN)
 			elif card is WheelOfFire:
 				var target := _choose_best_wheel_of_fire_target(card, _get_board_creatures(opponent))
+				@warning_ignore("integer_division")
 				score = 0 if target == null else CardStrategy.value(self, target) / 3
 			elif card is SpellCard:
 				var target := CardStrategy.best_target(self, card, CardStrategy.targets(self, card))
@@ -6144,10 +6150,10 @@ func _plan_power_unlock(danger: int = -1, attacks: Array[Dictionary] = [], basel
 			var setup := _plan_special_power(power, danger, baseline, power.get_unlock_mana_cost(game_manager))
 			score = int(setup.get("score", CardStrategy.BAD))
 		if (power is OraclesSight or power is CallOfTheValkyrie) and _can_odin_draw_primed_card():
-			var unlock_cost := power.get_unlock_mana_cost(game_manager)
-			var setup_cost := unlock_cost + CardStrategy.activation_cost(self, power)
+			var odin_unlock_cost := power.get_unlock_mana_cost(game_manager)
+			var setup_cost := odin_unlock_cost + CardStrategy.activation_cost(self, power)
 			if setup_cost <= bot_player.mana:
-				var prime := _plan_odin_prime(power, power.get_valid_targets(game_manager), danger, unlock_cost)
+				var prime := _plan_odin_prime(power, power.get_valid_targets(game_manager), danger, odin_unlock_cost)
 				score = maxi(score, int(prime.get("score", 0)))
 		if power is AllfathersSacrifice:
 			var prime := _plan_allfathers_sacrifice(power, danger, power.get_unlock_mana_cost(game_manager))
@@ -6413,14 +6419,17 @@ func _walk_of_the_sage_gain(target: Card, cost: int) -> int:
 	return gain
 
 func _plan_caprice(power: DivineCaprice, cost: int, combat: Dictionary) -> Dictionary:
-	if game_manager.turn_number <= 1 or game_manager.attack_restrictions.has(bot_player):
+	if game_manager.turn_number <= 1 \
+			or (game_manager.attack_restrictions.has(bot_player) and not _has_attack_prevention_immune_creature(bot_player)):
 		return {}
 	var best := {}
 	var baseline := int(combat.get("score", 0))
 	for source in bot_player.reserve_zones:
 		var attacker := source.get_creature()
 		if attacker == null or attacker.get_controller() != bot_player or attacker.creature_mode != Card.CreatureMode.AGGRESSIVE \
-				or attacker.is_face_down or attacker.is_sleeping or attacker.has_status_effect("cannot_attack") \
+				or attacker.is_face_down or attacker.is_sleeping \
+				or (game_manager.attack_restrictions.has(bot_player) and not attacker.cannot_be_prevented_from_attacking()) \
+				or (not attacker.cannot_be_prevented_from_attacking() and attacker.has_status_effect("cannot_attack")) \
 				or attacker.summoned_after_first_attack_this_turn or not attacker.can_take_major_creature_action() \
 				or game_manager.is_first_turn_attack_blocked_by_weather(attacker):
 			continue
@@ -6548,8 +6557,10 @@ func _plan_stance_setup(attacks: Array[Dictionary], baseline: Dictionary, danger
 			if score > int(best.get("score", 0)):
 				best = {"score": score, "command": {"type": "change_mode",
 					"card_uid": creature.uid, "mode": Card.CreatureMode.DEFENSIVE}}
-	for lane in bot_player.frontline_zones:
+	for lane in bot_player.frontline_zones + bot_player.reserve_zones:
 		for creature in lane.cards:
+			if not creature.can_attack_from_current_position():
+				continue
 			if creature.creature_mode == Card.CreatureMode.AGGRESSIVE:
 				var savings := _get_defensive_mode_switch_score(creature, opposing)
 				if savings > int(best.get("score", 0)) and not bool(best.get("lethal", false)):
@@ -6650,7 +6661,7 @@ func _plan_call_of_the_crossing(god: HermesPsychopompus, danger: int, attacks: A
 		return best
 	for ghost in ghosts:
 		var discard_cost := god.get_ghost_discard_cost(ghost)
-		var discard_uids := _get_ghost_summon_discard_uids(discard_cost)
+		var discard_uids := _get_ghost_summon_discard_uids(god, ghost)
 		if discard_uids.size() != discard_cost:
 			continue
 		var mana_after_summon := mana_budget - cost
@@ -6683,8 +6694,12 @@ func _plan_call_of_the_crossing(god: HermesPsychopompus, danger: int, attacks: A
 				best = plan
 	return best
 
-func _get_ghost_summon_discard_uids(cost: int) -> Array[String]:
-	return _choose_hand_discard_payment(cost)
+func _get_ghost_summon_discard_uids(god: HermesPsychopompus, ghost: Card) -> Array[String]:
+	var discard := _choose_lowest_priority_card(god.get_valid_ghost_discards(ghost), [])
+	var result: Array[String] = []
+	if discard != null:
+		result.append(discard.uid)
+	return result
 
 func _choose_hand_discard_payment(cost: int, source: Card = null) -> Array[String]:
 	var discard_uids: Array[String] = []
@@ -7539,7 +7554,8 @@ func _single_creature_removal_discount(source: Card, removed: Array) -> int:
 			and game_manager != null and game_manager.is_temporarily_controlled(target):
 		return hold_value
 	var this_turn := game_manager.current_player == bot_player
-	if game_manager.attack_restrictions.has(bot_player) or (this_turn and game_manager.turn_number <= 1):
+	if (game_manager.attack_restrictions.has(bot_player) and not _has_attack_prevention_immune_creature(bot_player)) \
+			or (this_turn and game_manager.turn_number <= 1):
 		return hold_value
 	var mana := bot_player.mana
 	if not this_turn:
@@ -7554,10 +7570,13 @@ func _single_creature_removal_discount(source: Card, removed: Array) -> int:
 		if attacker.get_controller() != bot_player or attacker.current_zone not in bot_player.frontline_zones or attacker.is_petrified() \
 				or not attacker.is_in_attacking_stance():
 			continue
+		var ignores_attack_prevention := attacker.cannot_be_prevented_from_attacking()
+		if game_manager.attack_restrictions.has(bot_player) and not ignores_attack_prevention:
+			continue
 		if this_turn and not _can_attack_after_priority(attacker):
 			continue
 		if not this_turn and (attacker.is_paralyzed() or _status_persists_to_next_turn(attacker, "sleep") \
-				or _status_persists_to_next_turn(attacker, "cannot_attack")):
+				or (not ignores_attack_prevention and _status_persists_to_next_turn(attacker, "cannot_attack"))):
 			continue
 		var cost := game_manager.get_creature_action_mana_cost(attacker, "attack")
 		var credit := combat_credit - cost * mana_rate
@@ -7600,6 +7619,14 @@ func _has_clean_removal_attack(attacker: Card, target: Card, summon_zone: Zone =
 		)
 	return false
 
+func _has_attack_prevention_immune_creature(player: Player, removed: Array = []) -> bool:
+	if player == null:
+		return false
+	for creature in _get_board_creatures(player):
+		if creature != null and creature not in removed and creature.cannot_be_prevented_from_attacking():
+			return true
+	return false
+
 func _can_attack_after_priority(attacker: Card, after_stance_change: bool = false) -> bool:
 	# Some plans score a separate stance change before the attack.
 	if not attacker.is_in_attacking_stance():
@@ -7608,9 +7635,11 @@ func _can_attack_after_priority(attacker: Card, after_stance_change: bool = fals
 			return false
 		if attacker is GidimEnsi and not attacker.abilities_suppressed_by_effects():
 			return false
+	var ignores_attack_prevention := attacker.cannot_be_prevented_from_attacking()
 	return game_manager.turn_number > 1 and attacker.can_take_major_creature_action() \
 		and not attacker.summoned_after_first_attack_this_turn and not game_manager.is_first_turn_attack_blocked_by_weather(attacker) \
-		and not attacker.is_sleeping and not attacker.is_paralyzed() and not attacker.has_status_effect("cannot_attack")
+		and not attacker.is_sleeping and not attacker.is_paralyzed() \
+		and (ignores_attack_prevention or not attacker.has_status_effect("cannot_attack"))
 
 func _current_turn_removal_safety(removed: Array) -> int:
 	var before := _forecast_incoming_follower_loss({}, true)
@@ -7696,7 +7725,8 @@ func _expects_saving_grace_board_blocker(ward_cost: int) -> bool:
 	return false
 
 func _warding_stone_safety_gain(danger: int, followers: int, removed: Array = []) -> int:
-	if not bot_player.followers_enabled or game_manager.attack_restrictions.has(opponent):
+	if not bot_player.followers_enabled \
+			or (game_manager.attack_restrictions.has(opponent) and not _has_attack_prevention_immune_creature(opponent, removed)):
 		return 0
 	var safe_followers := followers - _forecast_incoming_follower_loss({
 		"removed": removed, "followers": followers, "block_attacks": true,
@@ -7752,8 +7782,9 @@ func _projected_opponent_summon(card: Card, lane: Zone, removed: Array) -> Card:
 
 
 func _projected_opponent_combat_setups(removed: Array, budget: int, draw_budget: int, uncertain_recruits: Dictionary) -> Dictionary:
+	var reserve_only := game_manager.creature_summons_require_reserve(removed)
 	var lanes := opponent.frontline_zones.filter(func(lane: Zone) -> bool:
-		return lane.cards.all(func(card: Card) -> bool: return card in removed)
+		return not reserve_only and lane.cards.all(func(card: Card) -> bool: return card in removed)
 	)
 	var attackers: Array[Card] = []
 	var plans := {[]: budget}
@@ -7845,12 +7876,13 @@ func _forecast_opponent_turn(change: Dictionary, this_turn: bool, recruits: Dict
 		return Vector2i(mini(followers, upkeep_loss), 0)
 	if game_manager.current_player == bot_player:
 		for creature in _get_board_creatures(bot_player):
-			if creature is RedCap and not creature.abilities_suppressed() and not creature._resolved_attack_this_turn \
+			if creature is RedCap and not creature.abilities_suppressed() and not creature._attacked_this_turn \
 					and creature not in change.get("committed_attackers", []) \
 					and CardStrategy.can_remove_from_board(self, creature, creature, true, false):
 				removed.append(creature)
 	var restriction: Dictionary = game_manager.attack_restrictions.get(opponent, {})
-	if not restriction.is_empty() and restriction.get("source") not in removed:
+	if not restriction.is_empty() and restriction.get("source") not in removed \
+			and not _has_attack_prevention_immune_creature(opponent, removed):
 		return Vector2i(mini(followers, upkeep_loss), 0)
 	var prevention: Dictionary = game_manager.turn_follower_loss_preventions.get(bot_player, {})
 	if int(prevention.get("expires_turn", -1)) >= game_manager.turn_number + (0 if this_turn else 1) \
@@ -7939,7 +7971,7 @@ func _forecast_opponent_turn(change: Dictionary, this_turn: bool, recruits: Dict
 		# below, and the affordability check there gates the assumption.
 		var assumes_stance_flip := false
 		if not attacker_aggressive and not this_turn and attack_zone != null \
-				and attack_zone.zone_type == Zone.ZoneType.FRONTLINE \
+				and attacker.can_attack_from_zone(attack_zone) \
 				and attacker.get_max_minor_creature_actions_per_turn() >= 1:
 			attacker_aggressive = true
 			assumes_stance_flip = true
@@ -7947,10 +7979,13 @@ func _forecast_opponent_turn(change: Dictionary, this_turn: bool, recruits: Dict
 			attacker_aggressive = not defensive
 		if attacker in removed or attacker == change.get("disable_attacker") or not CardStrategy.visible(self, attacker) \
 				or (attacker.get_controller() != opponent and not game_manager.is_temporarily_controlled(attacker)) \
-				or attack_zone == null or attack_zone.zone_type != Zone.ZoneType.FRONTLINE \
+				or not attacker.can_attack_from_zone(attack_zone) \
 				or not attacker_aggressive \
 				or attacker.is_petrified() or _status_persists_to_next_turn(attacker, "sleep", removed) \
-				or _status_persists_to_next_turn(attacker, "cannot_attack", removed):
+				or (not attacker.cannot_be_prevented_from_attacking() and _status_persists_to_next_turn(attacker, "cannot_attack", removed)):
+			continue
+		if not restriction.is_empty() and restriction.get("source") not in removed \
+				and not attacker.cannot_be_prevented_from_attacking():
 			continue
 		if this_turn and not _can_attack_after_priority(attacker):
 			continue
@@ -7962,6 +7997,8 @@ func _forecast_opponent_turn(change: Dictionary, this_turn: bool, recruits: Dict
 		var speed := attacker.get_effective_speed()
 		var intercepted_outcomes := {}
 		for target in targets:
+			if not attacker.can_attack_from_zone(attack_zone, target):
+				continue
 			var target_form: Variant = shifted_form if target == shifting else target
 			if attacker is ActiveGodCard and attacker in setup_attackers and _has_prepared_answer_to_champions_call(
 				attacker, target_form as Card, mana_left, removed
@@ -8239,6 +8276,8 @@ func _projected_upkeep_follower_loss(removed: Array, projected_followers: int) -
 	return mini(maxi(0, projected_followers), total)
 
 func _status_persists_to_next_turn(card: Card, status_name: String, removed: Array = [], turn_offset: int = 1) -> bool:
+	if status_name == "cannot_attack" and card.cannot_be_prevented_from_attacking():
+		return false
 	for status in card._get_effective_statuses():
 		if status.get("name") == status_name and CardStrategy.status_duration(game_manager, card, status) > turn_offset:
 			var source := status.get("source_card") as Card
@@ -8336,6 +8375,9 @@ func _get_attack_candidates(attacker: Card, partner: Card, projected_summon: boo
 	var structures := game_manager._get_active_structures()
 	var opposing_creatures := _get_board_creatures(opponent)
 	for target in targets:
+		if attacker_form.current_zone != null and attacker_form.current_zone.is_board_zone() \
+				and not attacker_form.can_attack_from_current_position(target):
+			continue
 		if target is Card:
 			if not projected_summon and (attacker_form.current_zone == null or not attacker_form.current_zone.is_board_zone() \
 					or target.current_zone == null or not target.current_zone.is_board_zone()):
@@ -9252,7 +9294,8 @@ func _score_interception(action: CardAction, ward: NamburbiApotropaeon, ward_cos
 func _plan_creature_position() -> Dictionary:
 	if game_manager == null or match_manager == null or bot_player == null:
 		return {}
-	if game_manager.turn_number <= 1 or game_manager.attack_restrictions.has(bot_player):
+	if game_manager.turn_number <= 1 \
+			or (game_manager.attack_restrictions.has(bot_player) and not _has_attack_prevention_immune_creature(bot_player)):
 		return {}
 	var best := {}
 	for card in _get_board_creatures(bot_player):
@@ -9321,7 +9364,8 @@ func _score_art_of_war_stance(creature: Card, attacks: Array[Dictionary], danger
 	if creature.get_controller() == bot_player:
 		var score := _stance_casualty_savings(creature, mode) \
 			+ _follower_safety_gain(danger, {"stance": creature, "defensive": defensive}, bot_player.mana)
-		if creature.current_zone.zone_type == Zone.ZoneType.FRONTLINE and not game_manager.attack_restrictions.has(bot_player):
+		if creature.current_zone.zone_type == Zone.ZoneType.FRONTLINE \
+				and (not game_manager.attack_restrictions.has(bot_player) or creature.cannot_be_prevented_from_attacking()):
 			var attacker := _preview_board_creature(creature, creature.current_zone)
 			attacker.creature_mode = Card.CreatureMode.AGGRESSIVE
 			if _can_attack_after_priority(attacker) and game_manager.can_pay_creature_action_mana_cost(creature, "attack"):
@@ -9371,21 +9415,22 @@ func _score_creature_move(card: Card, zone: Zone, action_mana_cost: int = -1) ->
 	var from_frontline: bool = card.current_zone != null and card.current_zone in bot_player.frontline_zones
 	var to_frontline := zone in bot_player.frontline_zones
 	var score := 0
-	# Attack option the move adds or removes. Reserve creatures cannot attack,
-	# so advancing an aggressive creature gains its full attack value; leaving
-	# the frontline gives that option up and also forgoes next turn's
-	# one-minor-action flip back to aggression, which only a real safety gain
-	# below can pay for.
+	# Price the attack options gained or lost by moving rows. Ranged creatures
+	# keep their creature and structure attack options when they move to Reserve.
+	var ignores_attack_prevention := card.cannot_be_prevented_from_attacking()
 	var attack_eligible := card.can_take_major_creature_action() and game_manager.turn_number > 1 \
-		and not card.summoned_after_first_attack_this_turn and not card.has_status_effect("cannot_attack")
+		and not card.summoned_after_first_attack_this_turn \
+		and (ignores_attack_prevention or (not card.has_status_effect("cannot_attack") \
+			and not game_manager.attack_restrictions.has(bot_player) \
+			and not game_manager.is_first_turn_attack_blocked_by_weather(card)))
 	# Immediate attacks only work from an aggressive stance: the move spends
 	# the creature's minor action, so a defensive creature cannot flip into
 	# combat this turn.
-	if attack_eligible and to_frontline and card.creature_mode == Card.CreatureMode.AGGRESSIVE:
+	if attack_eligible and card.can_attack_from_zone(zone) and card.creature_mode == Card.CreatureMode.AGGRESSIVE:
 		score += _score_attack_value_from_zone(card, zone)
-	if attack_eligible and from_frontline and card.creature_mode == Card.CreatureMode.AGGRESSIVE:
+	if attack_eligible and card.can_attack_from_current_position() and card.creature_mode == Card.CreatureMode.AGGRESSIVE:
 		score -= _score_attack_value_from_zone(card, card.current_zone)
-	if from_frontline and not to_frontline:
+	if from_frontline and not to_frontline and not card.has_ranged():
 		score -= card.get_effective_strength() * RESERVE_PLACEMENT_STR_VALUE
 	# Compare coverage against other interceptors from both rows.
 	if card.creature_mode == Card.CreatureMode.DEFENSIVE and from_frontline != to_frontline:
@@ -9982,7 +10027,7 @@ func _submit_cast_charm(charm: CharmCard, target: Card = null, prepared: bool = 
 	})
 
 func _submit_attack(attacker: Card, target) -> bool:
-	if attacker == null or target == null:
+	if attacker == null or target == null or not attacker.can_attack_from_current_position(target):
 		return false
 	var target_id := ""
 	if target is Player:
@@ -10315,7 +10360,7 @@ func _can_attack_creature(attacker: Card, target: Card) -> bool:
 		and target != null \
 		and game_manager != null \
 		and attacker.current_zone != null \
-		and attacker.current_zone.is_board_zone() \
+		and attacker.can_attack_from_current_position(target) \
 		and target.current_zone != null \
 		and target.current_zone.is_board_zone() \
 		and game_manager.can_cards_engage_each_other(attacker, target)
@@ -10648,8 +10693,8 @@ func _get_best_habrok_breakout_removal(attackers: Array[Card], opposing_creature
 			if not (target is HabrokParagonOfHawks):
 				continue
 			var habrok := target as HabrokParagonOfHawks
-			# Only a lone Habrok at the end of the bot's turn actually breaks out.
-			if not habrok.can_trigger_breakout(game_manager, bot_player):
+			# Only a lone Habrok on its controller's upkeep actually breaks out.
+			if not habrok.can_trigger_breakout(game_manager, opponent):
 				continue
 			if not _can_attack_creature(attacker, target):
 				continue
@@ -10701,7 +10746,7 @@ func _has_gidim_ensi_removal_before_followers(attackers: Array[Card]) -> bool:
 func _can_attack_followers_safely(attacker: Card) -> bool:
 	if attacker == null or opponent == null or game_manager == null or match_manager == null:
 		return false
-	if game_manager.is_followers_attack_blocked_by_active_structure(attacker, opponent, []):
+	if not attacker.can_attack_from_current_position(opponent) or game_manager.is_followers_attack_blocked_by_active_structure(attacker, opponent, []):
 		return false
 	return _get_planned_interceptors(attacker, opponent).is_empty()
 
@@ -10733,9 +10778,12 @@ func _forecast_stat_combat_gain(recipient: Card, before: Dictionary, after: Dict
 	var defending_player := bot_player if attacking_player == opponent else opponent
 	var restriction: Dictionary = game_manager.attack_restrictions.get(attacking_player, {})
 	var turns_ended := 1 if turn_offset == 2 else 0
-	if int(restriction.get("turns", 0)) > turns_ended:
-		return 0
 	var attackers := _get_attack_ready_creatures() if turn_offset == 0 else _get_board_creatures(attacking_player)
+	var restriction_still_active := int(restriction.get("turns", 0)) > turns_ended
+	if restriction_still_active and not attackers.any(func(card: Card) -> bool:
+		return card != null and card.cannot_be_prevented_from_attacking()
+	):
+		return 0
 	var interceptors := _get_board_creatures(defending_player)
 	var targets: Array = [defending_player]
 	for defender in game_manager.get_field_cards(defending_player):
@@ -10750,13 +10798,16 @@ func _forecast_stat_combat_gain(recipient: Card, before: Dictionary, after: Dict
 	var worst_before := 0
 	var worst_after := 0
 	for attacker in attackers:
-		if attacker.current_zone not in attacking_player.frontline_zones or not CardStrategy.visible(self, attacker):
+		var ignores_attack_prevention := attacker.cannot_be_prevented_from_attacking()
+		if not attacker.can_attack_from_current_position() or not CardStrategy.visible(self, attacker):
+			continue
+		if restriction_still_active and not ignores_attack_prevention:
 			continue
 		if turn_offset == 0 and _has_committed_attack(attacker):
 			continue
 		if turn_offset > 0 and (not attacker.is_in_attacking_stance() \
 				or _status_persists_to_next_turn(attacker, "sleep", [], turn_offset) \
-				or _status_persists_to_next_turn(attacker, "cannot_attack", [], turn_offset)):
+				or (not ignores_attack_prevention and _status_persists_to_next_turn(attacker, "cannot_attack", [], turn_offset))):
 			continue
 		if game_manager.get_creature_action_mana_cost(attacker, "attack") > budget:
 			continue
@@ -10774,6 +10825,8 @@ func _forecast_stat_combat_gain(recipient: Card, before: Dictionary, after: Dict
 		var best_after := 0
 		var allies := [action.united_front_partner] if action.united_front_partner != null else []
 		for target in targets:
+			if not attacker.can_attack_from_current_position(target):
+				continue
 			action.target = target
 			if target is Card and not _can_attack_creature(attacker, target):
 				continue
@@ -10825,7 +10878,7 @@ func _score_stat_attack_line(action: CardAction, stats: Dictionary, interceptors
 	return score
 
 func _can_attack_followers_after_modifiers(attacker: Card, stats: Dictionary) -> bool:
-	if game_manager.is_followers_attack_blocked_by_active_structure(attacker, opponent, []):
+	if not attacker.can_attack_from_current_position(opponent) or game_manager.is_followers_attack_blocked_by_active_structure(attacker, opponent, []):
 		return false
 	if attacker.prevents_interception():
 		return true
@@ -10856,7 +10909,7 @@ func _can_win_followers_after_modifiers(stats: Dictionary) -> bool:
 	return total_damage >= opponent.followers + opponent.guard
 
 func _score_followers_attack(attacker: Card) -> int:
-	if attacker == null or opponent == null or match_manager == null:
+	if attacker == null or opponent == null or match_manager == null or not attacker.can_attack_from_current_position(opponent):
 		return -1000000
 	var action := CardAction.new()
 	action.type = CardAction.Type.ATTACK
@@ -10873,8 +10926,10 @@ func _get_best_mode_switch_candidate() -> Card:
 	var opposing_creatures := _get_board_creatures(opponent)
 	var best_creature: Card = null
 	var best_score := -1
-	for zone in bot_player.frontline_zones:
+	for zone in bot_player.frontline_zones + bot_player.reserve_zones:
 		for creature in zone.cards:
+			if not creature.can_attack_from_current_position():
+				continue
 			var score := _get_mode_switch_score(creature, opposing_creatures)
 			if score > best_score:
 				best_score = score
@@ -10902,9 +10957,11 @@ func _get_mode_switch_score(creature: Card, opposing_creatures: Array[Card]) -> 
 		return -1
 	if creature is GidimEnsi and not creature.abilities_suppressed_by_effects():
 		return -1
-	if creature.is_sleeping or creature.has_status_effect("cannot_attack") or not creature.can_take_minor_creature_action_spending_minor():
+	var ignores_attack_prevention := creature.cannot_be_prevented_from_attacking()
+	if creature.is_sleeping or (not ignores_attack_prevention and creature.has_status_effect("cannot_attack")) or not creature.can_take_minor_creature_action_spending_minor():
 		return -1
-	if game_manager.turn_number <= 1 or game_manager.attack_restrictions.has(bot_player) or creature.summoned_after_first_attack_this_turn or game_manager.is_first_turn_attack_blocked_by_weather(creature):
+	if game_manager.turn_number <= 1 or (game_manager.attack_restrictions.has(bot_player) and not ignores_attack_prevention) \
+			or creature.summoned_after_first_attack_this_turn or game_manager.is_first_turn_attack_blocked_by_weather(creature):
 		return -1
 	if not game_manager.can_pay_creature_action_mana_cost(creature, "change stance"):
 		return -1
@@ -10934,7 +10991,7 @@ func _get_mode_switch_score(creature: Card, opposing_creatures: Array[Card]) -> 
 		return 300000 + score if score > 0 else -1
 	if creature is Askelladen and _get_best_askelladen_target_for(creature as Askelladen, opposing_creatures) != null:
 		return 1000000 + creature.get_effective_strength() * 100
-	if opposing_creatures.is_empty():
+	if opposing_creatures.is_empty() and creature.can_attack_from_current_position(opponent):
 		return 500000 + _score_followers_attack(creature)
 	var best_attack_score := -1000000
 	for target in opposing_creatures:
@@ -11517,16 +11574,18 @@ func _get_attack_ready_creatures(projected_mana: int = -1) -> Array[Card]:
 	var ready_creatures: Array[Card] = []
 	if bot_player == null or game_manager == null:
 		return ready_creatures
-	if game_manager.attack_restrictions.has(bot_player):
-		return ready_creatures
+	var attack_restricted := game_manager.attack_restrictions.has(bot_player)
 	var mana := bot_player.mana if projected_mana < 0 else projected_mana
-	for zone in bot_player.frontline_zones:
+	for zone in bot_player.frontline_zones + bot_player.reserve_zones:
 		for card in zone.cards:
 			if card == null or card.card_type != Card.CardType.CREATURE or card.get_controller() != bot_player:
 				continue
-			if not card.is_in_attacking_stance():
+			if not card.is_in_attacking_stance() or not card.can_attack_from_current_position():
 				continue
-			if card.is_sleeping or not card.get_status_effect("cannot_attack").is_empty():
+			var ignores_attack_prevention := card.cannot_be_prevented_from_attacking()
+			if attack_restricted and not ignores_attack_prevention:
+				continue
+			if card.is_sleeping or (not ignores_attack_prevention and not card.get_status_effect("cannot_attack").is_empty()):
 				continue
 			if card.summoned_after_first_attack_this_turn:
 				continue
@@ -11543,7 +11602,7 @@ func _get_attack_ready_creatures(projected_mana: int = -1) -> Array[Card]:
 func _get_first_open_summon_zone(player: Player, occupied_zone: Zone = null) -> Zone:
 	if player == null:
 		return null
-	var frontline_zone := _get_central_open_zone(player.frontline_zones, occupied_zone)
+	var frontline_zone := _get_central_open_zone(player.get_creature_summon_frontline_zones(), occupied_zone)
 	if frontline_zone != null:
 		return frontline_zone
 	return _get_central_open_zone(player.reserve_zones, occupied_zone)
@@ -11557,7 +11616,7 @@ func _get_open_summon_lane_candidates(player: Player, max_per_row: int = 3) -> A
 	var candidates: Array[Zone] = []
 	if player == null:
 		return candidates
-	for rows in [player.frontline_zones, player.reserve_zones]:
+	for rows in [player.get_creature_summon_frontline_zones(), player.reserve_zones]:
 		var taken := 0
 		for zone in _get_center_out_open_zones(rows):
 			candidates.append(zone)
@@ -11942,23 +12001,24 @@ func _score_wheel_of_fire_target(wheel: WheelOfFire, target: Card, action: CardA
 		if _wheel_grind_arrives_before_target_acts(target, action):
 			# No action window remains before our upkeep advance, so the two
 			# grind steps together are removal delayed by a turn boundary: the
-			# "may move forward again" discount does not apply, only the upkeep
-			# payment does. The movement score already carries the first 3/5 of
+			# "may move forward again" discount does not apply. The movement score already carries the first 3/5 of
 			# the kill, so this completes it instead of the discounted third.
 			@warning_ignore("integer_division")
-			score += maxi(0, _get_wheel_of_fire_target_value(target) * 2 / 5 - WheelOfFire.ADVANCE_COST * _mana_rate())
+			score += maxi(0, _get_wheel_of_fire_target_value(target) * 2 / 5)
 		else:
-			# Discount future removal by a turn and its upkeep payment. The creature
+			# Discount future removal by a turn. The creature
 			# may move forward again, so this is worth less than removal now.
 			@warning_ignore("integer_division")
-			score += maxi(0, _get_wheel_of_fire_target_value(target) / 3 - WheelOfFire.ADVANCE_COST * _mana_rate())
-	if game_manager.current_player == bot_player:
+			score += maxi(0, _get_wheel_of_fire_target_value(target) / 3)
+	if target.current_zone.zone_type == Zone.ZoneType.RESERVE:
+		# Binding a reserve creature does not remove it until a later upkeep.
+		@warning_ignore("integer_division")
+		score = score / 2
+	if game_manager.current_player == bot_player and target.current_zone.zone_type == Zone.ZoneType.FRONTLINE:
 		score += _wheel_follower_safety_gain(wheel, target, bot_player.mana - CardStrategy.activation_cost(self, wheel))
-	var defender := _get_attack_defender_card(action)
 	if action != null and action.type == CardAction.Type.ATTACK:
 		# A frontline defender pushed to reserve remains a combat target.
-		if target in [action.attacker, action.united_front_partner] \
-				or (target == defender and target.current_zone.zone_type == Zone.ZoneType.RESERVE):
+		if target.current_zone.zone_type == Zone.ZoneType.FRONTLINE and target in [action.attacker, action.united_front_partner]:
 			if _combat_trick_already_defends_attack(action, target):
 				return CardStrategy.BAD
 			score += _combat_response_removal_gain(action, [target])
@@ -12017,7 +12077,7 @@ func _score_wheel_of_fire_interceptor_removal(target: Card) -> int:
 		return 0
 	var best_score := 0
 	for attacker in _get_attack_ready_creatures():
-		if game_manager.is_followers_attack_blocked_by_active_structure(attacker, opponent, []):
+		if not attacker.can_attack_from_current_position(opponent) or game_manager.is_followers_attack_blocked_by_active_structure(attacker, opponent, []):
 			continue
 		var interceptors := match_manager._get_possible_interceptors(attacker, opponent)
 		if target in interceptors:
@@ -12043,6 +12103,8 @@ func _should_pay_wheel_of_fire_upkeep(wheel: WheelOfFire) -> bool:
 	if wheel == null or not wheel.can_offer_turn_start_advance(game_manager):
 		return false
 	var score := _score_wheel_of_fire_movement(wheel, wheel.attached_target)
+	if wheel.is_target_in_reserves():
+		return score > 0
 	score += _wheel_follower_safety_gain(wheel, wheel.attached_target, bot_player.mana - WheelOfFire.ADVANCE_COST)
 	score -= WheelOfFire.ADVANCE_COST * _mana_rate()
 	score -= _get_wheel_of_fire_mana_opportunity_cost(WheelOfFire.ADVANCE_COST)
@@ -12782,9 +12844,14 @@ func _add_combat_casualty(
 
 func _forecast_again_walker_return_cost(walker: AgainWalker, killer: Card) -> int:
 	var owner := walker.card_owner
-	if owner == null or walker.is_token or walker.is_enslaved() or walker.is_petrified():
+	if owner == null or walker.is_token or walker.is_again_suppressed():
 		return 0
-	var cost := AgainWalker.RESURRECTION_COST + game_manager.get_creature_summon_mana_cost(owner, walker, null, true)
+	if killer != null:
+		for source in game_manager.get_field_cards(killer.get_controller(), false):
+			if source is MinotaurFootsoldier and CardStrategy.visible(self, source) \
+					and source._can_apply_stun(killer, walker) and not game_manager.is_immune_to_source(walker, source):
+				return 0
+	var cost := walker.get_resurrection_mana_cost(game_manager)
 	if owner.mana < cost or game_manager._should_class_rend(killer, walker):
 		return 0
 	for source in game_manager._get_graveyard_replacement_sources(walker):
@@ -13689,11 +13756,8 @@ func _score_creature_play_in_zone(
 		@warning_ignore("integer_division")
 		score += CardStrategy.wake_gain(self, card, true) / 2
 	if card is RedCap:
-		if game_manager.turn_number <= 1 or game_manager.has_resolved_attack_this_turn or zone not in bot_player.frontline_zones or game_manager.attack_restrictions.has(bot_player):
+		if game_manager.turn_number <= 1 or game_manager.has_resolved_attack_this_turn or zone not in bot_player.frontline_zones:
 			return -1000000
-		for field_card in game_manager.get_field_cards():
-			if field_card is HeavySnow and not field_card.is_face_down and not field_card.abilities_suppressed():
-				return -1000000
 	return score
 
 # Marginal Breakout cost of a summon while the opponent holds a lone Habrok:

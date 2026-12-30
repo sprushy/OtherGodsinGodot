@@ -12,9 +12,9 @@ func _init() -> void:
 	mana_cost = UNLOCK_COST
 	culture = "Neutral"
 	level = 0
-	card_types = ["Power", "Defense", "Followers"]
+	card_types = ["Defense", "Followers"]
 	targets = false
-	ability_text = "[b]Unlock[/b] (%d)\n[b]Activate[/b]: On your turn, spend mana to gain %d Guard per mana spent. Guard absorbs Follower damage first. Any excess damage goes to your Followers." % [UNLOCK_COST, GUARD_PER_MANA]
+	ability_text = "[b]Unlock[/b] %d\nX mana: Gain %d Guard per mana. Guard absorbs Follower damage first. Any excess damage goes to your Followers." % [UNLOCK_COST, GUARD_PER_MANA]
 	art_path = ART_PATH
 
 func can_activate(game_manager: GameManager) -> bool:

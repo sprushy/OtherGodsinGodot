@@ -40,11 +40,13 @@ func activate(game_manager: GameManager, target: Card = null) -> void:
 		print("Anointing Statue: Cannot activate.")
 		return
 	cleanse_uses_this_turn += 1
-	_remove_all_effects(target)
+	_remove_all_effects(target, game_manager)
 	print("Anointing Statue: Removed all status changes from " + target.card_name + ".")
 
 func on_turn_upkeep(_game_manager: GameManager) -> void:
 	cleanse_uses_this_turn = 0
 
-func _remove_all_effects(target: Card) -> void:
+func _remove_all_effects(target: Card, game_manager: GameManager) -> void:
 	target.clear_all_effects()
+	if target.is_muted:
+		target.mute_for_turns(0, game_manager)

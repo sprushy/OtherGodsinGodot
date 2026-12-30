@@ -5,13 +5,13 @@ func _init() -> void:
 	super._init()
 	linked_god_name = "Cernunnos"
 	card_name = "Cernunnos, Active God"
-	card_types = ["Active God", "Divine Manifestation", "God", "Nature", "Sex", "Hunt"]
+	card_types = ["Divine Manifestation"]
 	mana_cost = 11
 	strength = 15
 	resilience = 40
 	speed = 2
 	culture = "Triskelion"
-	ability_text = "[b]Reclaimed by Nature[/b] ([b]Impact[/b]): Destroy all Structures and Equipment on the field. You may [b]Acquire[/b] 2 Plants, Animals, or Hybrids whose combined levels do not exceed the total levels of the cards destroyed this way."
+	ability_text = "[b]Reclaimed by Nature[/b] ([b]Impact[/b]): Destroy all Structures and Equipment, then [b]Acquire[/b] up to 2 Plants, Animals, or Hybrids from your deck with equal or less total levels."
 	art_path = "res://images/card_art/gods/CernunnosActive.png"
 	name_at_bottom = true
 
@@ -43,7 +43,7 @@ func resolve_reclaimed_by_nature(game_manager: GameManager) -> void:
 
 func _request_acquire_choice(game_manager: GameManager, controller: Player, level_budget: int) -> void:
 	game_manager.note_player_feedback("Reclaimed by Nature has a level budget of %d." % level_budget)
-	if level_budget < 2 or not game_manager.can_player_add_to_hand_now(controller):
+	if controller == null or not game_manager.can_player_add_to_hand_now(controller):
 		return
 	var candidates: Array[Card] = []
 	for card in controller.deck_zone.cards:
@@ -51,7 +51,7 @@ func _request_acquire_choice(game_manager: GameManager, controller: Player, leve
 			candidates.append(card)
 	var target_uids: Array[String] = []
 	for card in candidates:
-		if not get_acquire_partners(candidates, card, level_budget).is_empty():
+		if card.get_effective_level() <= level_budget:
 			target_uids.append(card.uid)
 	if not target_uids.is_empty():
 		game_manager.decision_requested.emit(controller, "reclaimed_by_nature", {

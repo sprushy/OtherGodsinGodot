@@ -34,7 +34,6 @@ const KNOWN_COMMAND_TYPES := [
 	"tonal_extraction_choice",
 	"unlock_power",
 	"activate_divine_caprice",
-	"shroud_reposition",
 	"cast_charm",
 	"fifa_graveyard_buyback",
 	"play_hex_response",
@@ -52,7 +51,6 @@ const KNOWN_COMMAND_TYPES := [
 	"breidablik_turn_start_choice",
 	"activate_card_ability",
 	"mopsus_reveal_hand_card",
-	"en_hedu_anna_exaltation",
 	"blessed_knights_choice",
 	"wolf_adolescent_maturation_choice",
 	"tezcatlipoca_active_titlacauan_choice",
@@ -70,6 +68,7 @@ const KNOWN_COMMAND_TYPES := [
 	"huginn_perish_prime_choice",
 	"muninn_perish_prime_choice",
 	"fenrir_devour_choice",
+	"nidhoggr_ravening_choice",
 	"harii_jarl_impact_choice",
 	"durinn_secondborn_choice",
 	"kur_jara_tree_of_life_choice",
@@ -89,6 +88,7 @@ const KNOWN_COMMAND_TYPES := [
 	"byggvir_reveal_choice",
 	"apollyons_demiurge_choice",
 	"celestial_mischief_choice",
+	"dellingr_radiate_reveal_choice",
 	"habrok_breakout_choice",
 	"humbaba_augury_choice",
 	"nusku_well_of_fire_choice",
@@ -135,8 +135,6 @@ static func get_required_player(command: Dictionary, game_manager: GameManager, 
 			return _controller_from_uid(command, game_manager, "source_uid")
 		"activate_power", "unlock_power", "activate_divine_caprice", "apply_advanced_building_techniques":
 			return _controller_from_uid(command, game_manager, "power_uid")
-		"shroud_reposition":
-			return game_manager.current_player
 		"tonal_extraction_choice", "reclaimed_by_nature_choice", "odin_unkindness_choice":
 			return _controller_from_uid(command, game_manager, "source_uid")
 		"cast_charm", "play_charm_response":
@@ -148,7 +146,7 @@ static func get_required_player(command: Dictionary, game_manager: GameManager, 
 			return _card_controller(game_manager.get_card_by_uid(hati_uid))
 		"skoll_upkeep_summon":
 			return _controller_from_uid(command, game_manager, "skoll_uid")
-		"activate_card_ability", "mopsus_reveal_hand_card", "en_hedu_anna_exaltation", "blessed_knights_choice", "wolf_adolescent_maturation_choice", "wheel_of_fire_turn_start_choice", "breidablik_turn_start_choice", "tezcatlipoca_active_titlacauan_choice", "nusku_active_core_flame_choice", "mummu_entropy_choice", "first_sage_adapa_choice", "third_sage_enmedugga_choice", "fourth_sage_enmegalamma_choice", "sixth_sage_an_enlilda_choice", "seventh_sage_utuabzu_choice", "lailoken_reveal_choice", "masmassu_priest_reveal_choice", "rally_the_troops_choice", "terror_impact_choice", "huginn_perish_prime_choice", "muninn_perish_prime_choice", "fenrir_devour_choice", "harii_jarl_impact_choice", "durinn_secondborn_choice", "kur_jara_tree_of_life_choice", "hunting_tactics_choice", "foolish_optimism_choice", "gugalanna_celestial_charge_choice", "freyja_active_open_sessrumnir_choice", "tiamat_active_summon_choice", "giant_master_architect_choice", "pai_long_autumn_king_choice", "nergal_lion_choice", "gala_tura_destroyed_choice", "gawain_healing_hands_choice", "tatzelwurm_dragon_heart_choice", "byggvir_reveal_choice", "apollyons_demiurge_choice", "celestial_mischief_choice", "habrok_breakout_choice":
+		"activate_card_ability", "mopsus_reveal_hand_card", "blessed_knights_choice", "wolf_adolescent_maturation_choice", "wheel_of_fire_turn_start_choice", "breidablik_turn_start_choice", "tezcatlipoca_active_titlacauan_choice", "nusku_active_core_flame_choice", "mummu_entropy_choice", "first_sage_adapa_choice", "third_sage_enmedugga_choice", "fourth_sage_enmegalamma_choice", "sixth_sage_an_enlilda_choice", "seventh_sage_utuabzu_choice", "lailoken_reveal_choice", "masmassu_priest_reveal_choice", "rally_the_troops_choice", "terror_impact_choice", "huginn_perish_prime_choice", "muninn_perish_prime_choice", "fenrir_devour_choice", "nidhoggr_ravening_choice", "harii_jarl_impact_choice", "durinn_secondborn_choice", "kur_jara_tree_of_life_choice", "hunting_tactics_choice", "foolish_optimism_choice", "gugalanna_celestial_charge_choice", "freyja_active_open_sessrumnir_choice", "tiamat_active_summon_choice", "giant_master_architect_choice", "pai_long_autumn_king_choice", "nergal_lion_choice", "gala_tura_destroyed_choice", "gawain_healing_hands_choice", "tatzelwurm_dragon_heart_choice", "byggvir_reveal_choice", "apollyons_demiurge_choice", "celestial_mischief_choice", "dellingr_radiate_reveal_choice", "habrok_breakout_choice":
 			return _controller_from_uid(command, game_manager, "source_uid")
 		"humbaba_augury_choice":
 			var humbaba := _card_from_uid(command, game_manager, "source_uid") as HumbabaTheTerrible
@@ -277,6 +275,8 @@ static func get_ui_interaction_type(command_type: String) -> String:
 			return "muninn_perish_prime"
 		"fenrir_devour_choice":
 			return "fenrir_devour_impact"
+		"nidhoggr_ravening_choice":
+			return "nidhoggr_ravening"
 		"harii_jarl_impact_choice":
 			return "harii_jarl_impact"
 		"durinn_secondborn_choice":
@@ -321,6 +321,8 @@ static func get_ui_interaction_type(command_type: String) -> String:
 			return "doorway_choice"
 		"resurrection_choice":
 			return "resurrection"
+		"fifa_graveyard_buyback":
+			return "fifa_buyback"
 		"habrok_breakout_choice":
 			return "habrok_breakout"
 		"hati_moon_hunt":
@@ -329,6 +331,8 @@ static func get_ui_interaction_type(command_type: String) -> String:
 			return "nusku_well_of_fire"
 		"apollyons_demiurge_choice":
 			return "apollyons_demiurge"
+		"dellingr_radiate_reveal_choice":
+			return "dellingr_radiate_reveal"
 		"celestial_mischief_choice":
 			return "celestial_mischief"
 		"wolf_adolescent_maturation_choice":
@@ -342,15 +346,15 @@ static func requires_resolved_upkeep(command: Dictionary) -> bool:
 	if command_type == "activate_power" and str(command.get("mode", "")) == "return_priest":
 		return false
 	match command_type:
-		"upkeep_choice", "tiamat_upkeep_choice", "skoll_upkeep_summon", "priority_pass", "set_priority_preferences", "intercept_decision", "combat_retreat_decision", "compelled_attack_choice", "play_hex_response", "play_charm_response", "play_priority_ability", "forfeit", "forfeit_match", "offer_draw", "respond_draw_offer", "humbaba_augury_choice", "return_to_hand_choice", "doorway_choice", "reorder_hand":
+		"upkeep_choice", "tiamat_upkeep_choice", "skoll_upkeep_summon", "priority_pass", "set_priority_preferences", "intercept_decision", "combat_retreat_decision", "compelled_attack_choice", "play_hex_response", "play_charm_response", "play_priority_ability", "forfeit", "forfeit_match", "offer_draw", "respond_draw_offer", "humbaba_augury_choice", "dellingr_radiate_reveal_choice", "return_to_hand_choice", "doorway_choice", "reorder_hand":
 			return false
 	return true
 
 static func requires_clear_stack_window(command_type: String) -> bool:
 	match command_type:
-		"select_attacker", "request_attack", "play_card", "prepare_card", "play_creature", "sacrifice_summon_payment", "creature_move", "equip_action", "change_mode", "end_turn", "fifa_graveyard_buyback":
+		"select_attacker", "request_attack", "play_card", "prepare_card", "play_creature", "sacrifice_summon_payment", "creature_move", "equip_action", "change_mode", "end_turn":
 			return true
-		"cast_spell", "activate_prepared_hex", "god_ability", "activate_power", "unlock_power", "activate_divine_caprice", "shroud_reposition", "cast_charm", "activate_card_ability", "mopsus_reveal_hand_card", "en_hedu_anna_exaltation":
+		"cast_spell", "activate_prepared_hex", "god_ability", "activate_power", "unlock_power", "activate_divine_caprice", "cast_charm", "activate_card_ability", "mopsus_reveal_hand_card":
 			return true
 	return false
 

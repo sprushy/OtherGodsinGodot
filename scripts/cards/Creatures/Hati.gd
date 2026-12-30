@@ -14,7 +14,7 @@ func _init() -> void:
 	speed = 2
 	resilience = 27
 	strength = 27
-	ability_text = "[b]Moon Hunt[/b]: At the end of your turn, you may sacrifice 1 creature to summon Hati; if you have already normal summoned, also pay %d mana." % MOON_HUNT_EXTRA_MANA
+	ability_text = "[b]Moon Hunt[/b]: At the end of your turn, summon Hati for 1S. If you have already normal summoned, also pay %d mana." % MOON_HUNT_EXTRA_MANA
 	culture = "Norse"
 	artist = "Unknown"
 	art_path = ART_PATH
@@ -125,6 +125,8 @@ func is_valid_moon_hunt_destination(target_zone: Zone, sacrificed_card: Card = n
 		return false
 	if target_zone.zone_type not in [Zone.ZoneType.FRONTLINE, Zone.ZoneType.RESERVE]:
 		return false
+	if target_zone.zone_type == Zone.ZoneType.FRONTLINE and target_zone not in card_owner.get_creature_summon_frontline_zones():
+		return false
 	if target_zone.cards.is_empty():
 		return true
 	return sacrificed_card != null \
@@ -143,7 +145,7 @@ func _get_open_summon_zones() -> Array[Zone]:
 	var open_zones: Array[Zone] = []
 	if card_owner == null:
 		return open_zones
-	for zone in card_owner.frontline_zones + card_owner.reserve_zones:
+	for zone in card_owner.get_creature_summon_frontline_zones() + card_owner.reserve_zones:
 		if zone.cards.is_empty():
 			open_zones.append(zone)
 		elif zone.cards.size() == 1 and is_valid_moon_hunt_sacrifice(zone.cards[0]):

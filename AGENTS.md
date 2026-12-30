@@ -4,9 +4,9 @@ Read this first on a fresh thread, then inspect the files relevant to the user's
 
 ## Project Shape
 
-- Engine target is Godot 4.7 stable. The CI/export runtime marker is stored in `.godot-version` and loaded by `.github/workflows/windows-release.yml`; debug/editor runs should use the same Godot version as the deployed server to avoid scene RPC checksum mismatches.
+- Engine target is Godot 4.8 stable. The CI/export runtime marker is stored in `.godot-version` and loaded by `.github/workflows/windows-release.yml`; debug/editor runs should use the same Godot version as the deployed server to avoid scene RPC checksum mismatches.
 - Main configured scene is `res://scenes/main_3d.tscn`, which runs `scripts/three_d/Main3D.gd`.
-- `Main3D.gd` embeds `res://scenes/mainfork.tscn` into a viewport/flat 2D canvas. Server-mode launches bypass the 3D shell and load the original scene directly.
+- `Main3D.gd` embeds `res://scenes/mainfork.tscn` into a flat 2D canvas. Server-mode launches bypass that and load the original scene directly.
 - `scripts/Other/MainMenu.gd` owns the menu, embedded game selection, deck builder entry, practice Thor mode, update prompts, smoke modes, and lobby UI flow.
 - `scripts/Other/CombatMockGame.gd` is the main match UI/controller bridge. It is large and still owns a lot of presentation, prompt, and client-side interaction code.
 - Rules documentation lives in `docs/new-player-rules.md`. Lobby architecture notes live in `docs/server-lobby-matchmaking-plan.md`. Manual lobby QA notes live in `docs/lobby-manual-smoke-test.md`.
@@ -26,7 +26,7 @@ The full authoritative rules are `docs/new-player-rules.md`. Read that doc befor
 - Interception: face-up Defensive intercepts regardless of Speed; any other interceptor must be at least as fast as the attack unless an ability ignores Speed. "Cannot be attacked" does not stop interception because intercepting is not attacking. Aggressive interceptors need a deeper protected target than Defensive: Frontline Aggressive covers Followers/God, Frontline Defensive covers Reserve/Followers/God, Reserve Defensive covers Followers/God, and Reserve Aggressive needs Reach. Sleeping or cannot-intercept creatures cannot intercept.
 - Stack and Priority: spells, abilities, attacks, and reactive Charms go on the stack and resolve Last-In-First-Out. The opponent gets Priority after a stack action; when both pass consecutively the top resolves. Responses need Speed 2 or higher and must be equal to or faster than the action they answer.
 - Card types: Power (starts face-down, pay to unlock), Spell (most go to the Graveyard after resolving; Auras stay on the field), Hex (prepared face-down trap, triggers automatically), Charm (reactive; some prepared on board, some played from hand in priority windows), Equipment (attaches to creatures; unequipped pieces sit on the board), Structure (has RES, can be attacked).
-- Keywords: Void sends to the Abyss. Immortal cannot be destroyed. Sleep means no actions or intercepts. Paralyze means no move, stance change, attack, or intercept. Mute suppresses abilities; muted Powers cannot be unlocked or activated. Impact triggers entering from hand; Universal Impact entering from any zone. Prime/Shelve put a card on top/bottom of its owner's deck, staying visible only if it was already public. Mill puts top deck cards into the Graveyard. Dodge prevents attacks from lower-Speed creatures. Reach intercepts regardless of position. Incorporeal only engages or is engaged by Spirits or Mages and is immune to Sleep and Poison. Friendly means your cards including this one; Allied means your other cards. Perish triggers on any field-to-Graveyard move including sacrifice, while Destroyed triggers do not fire on sacrifice. Slain means destroyed in combat and sent to the Graveyard (see the Slain notes under Cards And Catalog).
+- Keywords: Void sends to the Abyss. Immortal cannot be destroyed. Sleep means no actions or intercepts. Paralyze means no move, stance change, attack, or intercept. Mute suppresses abilities; muted Powers cannot be unlocked or activated. Impact triggers entering from hand; Prime/Shelve put a card on top/bottom of its owner's deck, staying visible only if it was already public. Mill puts top deck cards into the Graveyard. Dodge prevents attacks from lower-Speed creatures. Reach intercepts regardless of position. Incorporeal only engages or is engaged by Spirits or Mages and is immune to Sleep and Poison. Friendly means your cards including this one; Allied means your other cards. Perish triggers on any field-to-Graveyard move including sacrifice, while Destroyed triggers do not fire on sacrifice. Slain means destroyed in combat and sent to the Graveyard (see the Slain notes under Cards And Catalog).
 - Subtype inheritance: Porcine counts as Animal, Raven counts as Avian/Animal/Aerial, and Knight and Archer count as Warrior.
 
 ## Core Gameplay Architecture
@@ -92,6 +92,8 @@ Useful `-Role` values include:
 - `card_test_turn2`
 - `card_test_occult_singularity`
 - `card_test_draug_revenant`
+
+The legacy 2D board is quarantined (`quarantine/legacy-board`) and never mounts unless `OTHERGODS_LEGACY_BOARD=1` is set, so every role runs the way a live Forest match presents it. Headless builds no 3D world, so this covers the match controller without the legacy board rather than Forest rendering; add `-ForestBoard` to also create the Forest surface and HUD. Each match records `board_presentation:<game>:forest_unmounted` in the trace; `legacy` there means the opt-in was set. `card_test_power_gate` asserts the quarantined legacy gate art, so it skips unless the opt-in is set.
 
 Lobby/manual smoke:
 

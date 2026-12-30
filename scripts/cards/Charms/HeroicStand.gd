@@ -8,7 +8,7 @@ func _init() -> void:
 	super._init()
 	card_name = "Heroic Stand"
 	culture = "Triskelion"
-	card_types = ["Charm", "Resource Gain", "Mana"]
+	card_types = ["Resource Gain", "Mana"]
 	level = 2
 	mana_cost = 0
 	speed = 2

@@ -119,7 +119,7 @@ func _update_tooltip() -> void:
 
 func set_primed_top_card(card: Card, hide_identity: bool) -> void:
 	var next_name := card.get_display_name_for_control(self) if card != null and not hide_identity else ""
-	var next_art := UITextureCacheScript.get_texture(card.art_path) if card != null and not hide_identity else null
+	var next_art := UITextureCacheScript.get_texture(card.get_display_art_path()) if card != null and not hide_identity else null
 	if next_name == _top_card_name and next_art == _top_card_art and hide_identity == _top_card_hidden:
 		return
 	_top_card_name = next_name

@@ -1,6 +1,15 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
+#include "res://assets/forest_card_test/duel/other_gods_card/speed_socket_spill.gdshaderinc"
+
+uniform float speed_spill_card_width = 0.054;
+varying vec2 speed_spill_position;
+
+void vertex() {
+	speed_spill_position = VERTEX.xy / max(speed_spill_card_width, 0.00001);
+}
+
 // Gilded rim and bevels of the Other Gods 3D card.
 // UV.x runs along the perimeter (0..1); UV.y runs across the edge profile from
 // the front face (0.0), across the side wall, to the back face (1.0).
@@ -37,6 +46,11 @@ void fragment() {
 
 	ALBEDO = rim + dissolve_glow;
 	EMISSION = rim * emission_energy + dissolve_glow * 1.5;
+	// Light reaches the left bevel and shoulder, falling off before the back.
+	if (speed_spill_rank > 0 && dissolve <= 0.0) {
+		float bounce = speed_socket_spill(speed_spill_position) * (1.0 - smoothstep(0.35, 0.85, UV.y));
+		EMISSION += speed_spill_tint.rgb * bounce * (0.38 + rim * 0.36);
+	}
 	ROUGHNESS = roughness + 0.12 * (streak - 0.5);
 	METALLIC = metallic;
 

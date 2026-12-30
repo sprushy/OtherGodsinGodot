@@ -15,6 +15,15 @@ const ART_CHAMFER := 16.0
 const STATS_RECT := Rect2(40.0, 733.0, 432.0, 69.0)
 const ATK_CAPSULE := Rect2(54.0, 742.0, 162.0, 51.0)
 const DEF_CAPSULE := Rect2(296.0, 742.0, 162.0, 51.0)
+const PARCHMENT_TEXTURE := preload("res://assets/forest_card_test/duel/other_gods_card/preview/Parchment.png")
+const BANNER_PANEL_INSET := 0.037
+const BANNER_TOP := 0.029
+const BANNER_HEIGHT := 0.065
+const BANNER_HEADER_INSET := 0.057
+const BANNER_HEADER_TOP := 0.030
+const BANNER_HEADER_HEIGHT := 0.063
+const BANNER_INK := Color(0.066, 0.038, 0.023)
+const BANNER_SHADOW := Color(0.17, 0.10, 0.04, 0.19)
 const PREVIEW_ATK_CAPSULE := Rect2(48.0, 742.0, 162.0, 51.0)
 const PREVIEW_DEF_CAPSULE := Rect2(302.0, 742.0, 162.0, 51.0)
 const LEVEL_CENTER := Vector2(256.0, 767.0)
@@ -37,6 +46,7 @@ var stat_previews: Dictionary = {}
 var art_texture: Texture2D
 var art_region := Rect2(0.0, 111.0, 992.0, 1364.0)
 var art_only := false
+var name_banner := false
 var accent := Color(0.42, 0.70, 0.98)
 var ink := Color(0.045, 0.060, 0.085)
 var level := 4
@@ -44,6 +54,7 @@ var attack := 1800
 var defense := 900
 
 var _title_font: FontVariation
+var _banner_font: SystemFont
 var _small_font: FontVariation
 var _type_font: FontVariation
 var _value_font: FontVariation
@@ -71,6 +82,7 @@ func configure(config: Dictionary) -> void:
 	art_texture = config.get("art_texture", art_texture)
 	art_region = config.get("art_region", art_region)
 	art_only = bool(config.get("art_only", art_only))
+	name_banner = bool(config.get("name_banner", name_banner))
 	accent = config.get("accent", accent)
 	ink = config.get("ink", ink)
 	level = int(config.get("level", level))
@@ -144,6 +156,68 @@ func _draw_art_only(full: Rect2) -> void:
 	draw_rect(full, ink)
 	if art_texture != null:
 		draw_texture_rect_region(art_texture, full, art_cover_region(art_region))
+	if name_banner:
+		_draw_name_banner()
+
+
+## Mirrors the hover pop-up's NameAndManaPanel parchment strip and title label.
+func _draw_name_banner() -> void:
+	_ensure_banner_font()
+	var paper := StyleBoxTexture.new()
+	paper.texture = PARCHMENT_TEXTURE
+	paper.modulate_color = Color(1.0, 1.0, 1.0, 0.79)
+	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		paper.set_texture_margin(side, 12.0)
+	var panel_rect := Rect2(
+		CANVAS_SIZE.x * BANNER_PANEL_INSET,
+		CANVAS_SIZE.y * BANNER_TOP,
+		CANVAS_SIZE.x * (1.0 - 2.0 * BANNER_PANEL_INSET),
+		CANVAS_SIZE.y * BANNER_HEIGHT
+	)
+	draw_style_box(paper, panel_rect)
+	if card_name.is_empty():
+		return
+	var header_rect := Rect2(
+		CANVAS_SIZE.x * BANNER_HEADER_INSET,
+		CANVAS_SIZE.y * BANNER_HEADER_TOP,
+		CANVAS_SIZE.x * (1.0 - 2.0 * BANNER_HEADER_INSET),
+		CANVAS_SIZE.y * BANNER_HEADER_HEIGHT
+	)
+	var scale_factor := CANVAS_SIZE.y / 576.0
+	var font_size := maxi(12, roundi(28.0 * scale_factor))
+	var max_width := header_rect.size.x - 16.0
+	while font_size > 1 and _banner_font.get_string_size(card_name, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > max_width:
+		font_size -= 1
+	var ascent := _banner_font.get_ascent(font_size)
+	var descent := _banner_font.get_descent(font_size)
+	var baseline := header_rect.position.y + (header_rect.size.y + ascent - descent) * 0.5
+	var origin_x := header_rect.position.x
+	draw_string(
+		_banner_font,
+		Vector2(origin_x + 1.0, baseline + 1.0),
+		card_name,
+		HORIZONTAL_ALIGNMENT_CENTER,
+		header_rect.size.x,
+		font_size,
+		BANNER_SHADOW
+	)
+	draw_string(
+		_banner_font,
+		Vector2(origin_x, baseline),
+		card_name,
+		HORIZONTAL_ALIGNMENT_CENTER,
+		header_rect.size.x,
+		font_size,
+		BANNER_INK
+	)
+
+
+func _ensure_banner_font() -> void:
+	if _banner_font != null:
+		return
+	_banner_font = SystemFont.new()
+	_banner_font.font_names = PackedStringArray(["Times New Roman", "Liberation Serif", "Noto Serif"])
+	_banner_font.font_weight = 700
 
 
 ## Crops the artwork to [param target_aspect] (card-face golden ratio by
@@ -189,7 +263,7 @@ func _draw_title_plaque() -> void:
 	# Inner top highlight.
 	draw_line(TITLE_RECT.position + Vector2(18, 6), TITLE_RECT.position + Vector2(TITLE_RECT.size.x - 18, 6), Color(1, 1, 1, 0.07), 1.4, true)
 	var title_area := Rect2(TITLE_RECT.position.x, TITLE_RECT.position.y + 2.0, TITLE_RECT.size.x, 54.0)
-	var title_size := _fit_font_size(_title_font, card_name, title_area.size.x - 28.0, 42, 22)
+	var title_size := _fit_font_size(_title_font, card_name, title_area.size.x - 28.0, 42, 1)
 	_draw_text(_title_font, card_name, title_area, title_size, Color(accent.lightened(0.10), 0.9), HORIZONTAL_ALIGNMENT_CENTER, Vector2(0, 2.5), SHADOW)
 	_draw_text(_title_font, card_name, title_area, title_size, IVORY, HORIZONTAL_ALIGNMENT_CENTER)
 	var type_area := Rect2(TITLE_RECT.position.x + 14.0, TITLE_RECT.position.y + 57.0, TITLE_RECT.size.x - 28.0, 24.0)
@@ -369,8 +443,8 @@ func _draw_type_run_lines(rect: Rect2) -> void:
 		if wrapped.is_empty() or wrapped.size() > TYPE_RUN_MAX_LINES:
 			continue
 		var line_slot := font.get_height(candidate_size)
-		var line_step := line_slot + TYPE_RUN_LINE_SEP
-		if line_step * float(wrapped.size()) - TYPE_RUN_LINE_SEP > rect.size.y:
+		var candidate_line_step := line_slot + TYPE_RUN_LINE_SEP
+		if candidate_line_step * float(wrapped.size()) - TYPE_RUN_LINE_SEP > rect.size.y:
 			continue
 		chosen_size = candidate_size
 		chosen_lines = wrapped
@@ -510,13 +584,13 @@ func _draw_level_medallion() -> void:
 func _fit_font_size(font: Font, text: String, max_width: float, base_size: int, min_size: int) -> int:
 	if text.is_empty() or max_width <= 0.0:
 		return base_size
-	var size := base_size
-	while size > min_size:
-		var measured := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var candidate_size := base_size
+	while candidate_size > min_size:
+		var measured := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, candidate_size).x
 		if measured <= max_width:
 			break
-		size -= 1
-	return size
+		candidate_size -= 1
+	return candidate_size
 
 
 func _rounded(rect: Rect2, fill: Color, border: Color, border_width: float, radius: float) -> void:
@@ -550,14 +624,14 @@ func _draw_diamond(center: Vector2, radius: float, color: Color) -> void:
 	]), color)
 
 
-func _draw_text(font: Font, text: String, rect: Rect2, size: int, color: Color,
+func _draw_text(font: Font, text: String, rect: Rect2, font_size: int, color: Color,
 		alignment: HorizontalAlignment = HORIZONTAL_ALIGNMENT_CENTER, offset: Vector2 = Vector2.ZERO, shadow: Color = Color(0, 0, 0, 0)) -> void:
 	if text.is_empty():
 		return
-	var ascent := font.get_ascent(size)
-	var descent := font.get_descent(size)
+	var ascent := font.get_ascent(font_size)
+	var descent := font.get_descent(font_size)
 	var baseline := rect.position.y + (rect.size.y + ascent - descent) * 0.5 + offset.y
 	var x := rect.position.x + offset.x
 	if shadow.a > 0.0:
-		draw_string(font, Vector2(x, baseline + 2.0), text, alignment, rect.size.x, size, shadow)
-	draw_string(font, Vector2(x, baseline), text, alignment, rect.size.x, size, color)
+		draw_string(font, Vector2(x, baseline + 2.0), text, alignment, rect.size.x, font_size, shadow)
+	draw_string(font, Vector2(x, baseline), text, alignment, rect.size.x, font_size, color)

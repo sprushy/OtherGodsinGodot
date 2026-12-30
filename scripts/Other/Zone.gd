@@ -10,7 +10,8 @@ enum ZoneType {
 	FRONTLINE,
 	RESERVE,
 	GOD_SLOT,
-	POWER_SLOT
+	POWER_SLOT,
+	HARBOR
 }
 
 enum DeckPlacement { UNKNOWN, SHELVED, PRIMED, REVEALED }
@@ -178,7 +179,7 @@ func get_card_count() -> int:
 	return cards.size()
 
 func is_board_zone() -> bool:
-	return zone_type in [ZoneType.FRONTLINE, ZoneType.RESERVE]
+	return zone_type in [ZoneType.FRONTLINE, ZoneType.RESERVE, ZoneType.HARBOR]
 
 func is_in_play_zone() -> bool:
 	return is_board_zone() or zone_type in [ZoneType.GOD_SLOT, ZoneType.POWER_SLOT]
@@ -195,3 +196,22 @@ func get_equipment() -> Array[Card]:
 		if card.card_type == Card.CardType.EQUIPMENT and card.equipped_on == null:
 			equip_list.append(card)
 	return equip_list
+
+# Scouts inspect cards privately without changing deck order or public knowledge.
+func scout_top_cards(count: int) -> Array[Card]:
+	var result: Array[Card] = []
+	if zone_type != ZoneType.DECK:
+		return result
+	for index in range(mini(maxi(count, 0), cards.size())):
+		var card := cards[index] as Card
+		if card != null:
+			result.append(card)
+	return result
+
+static func create_harbor(card: Card, owner: Player) -> Zone:
+	var harbor := Zone.new()
+	harbor.zone_type = ZoneType.HARBOR
+	harbor.zone_owner = owner
+	harbor.cards.append(card)
+	card.current_zone = harbor
+	return harbor

@@ -11,7 +11,7 @@ func _init() -> void:
 	level = 2
 	mana_cost = 0
 	resilience_modifier = 5
-	ability_text = "The equipped creature gains +5 RES. While it is in combat, its STR is treated as equal to its RES."
+	ability_text = "The equipped creature gains +5 Res. While it is in combat, its Str is treated as equal to its Res."
 	flavor_text = ""
 	artist = "User provided art"
 	art_path = ART_PATH

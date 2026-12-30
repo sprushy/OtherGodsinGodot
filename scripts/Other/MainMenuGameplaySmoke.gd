@@ -41,6 +41,20 @@ func run(role: String, smoke_config: Dictionary) -> void:
 			await _run_card_test_power_gate_smoke()
 		"card_test_draug_revenant":
 			await _run_card_test_draug_revenant_smoke()
+	# The smoke shutdown is deferred, so the embedded matches still exist here.
+	_trace_board_presentation()
+
+## A run launched with the legacy board unmounted (CombatMockGame's
+## FOREST_HEADLESS_SMOKE_ENV) is meant to cover the match controller without
+## that board. Record what each match presented so a run that silently fell
+## back to the legacy board is visible in the trace.
+func _trace_board_presentation() -> void:
+	for node_name in _menu._get_embedded_game_node_names():
+		var game: Node = _menu.get_node_or_null("GameContainer/" + node_name)
+		if game == null or not is_instance_valid(game) or game.get("match_manager") == null:
+			continue
+		var presented := "forest_unmounted" if bool(game.get("_legacy_board_detached")) else "legacy"
+		_menu._write_smoke_trace("board_presentation:%s:%s" % [node_name, presented])
 
 func _run_card_network_smoke(role: String) -> void:
 	var is_host := role.ends_with("_host")
@@ -1787,6 +1801,11 @@ func _run_card_test_power_gate_smoke() -> void:
 		return
 	_menu.show_game()
 	await card_test.start_game()
+	if bool(card_test.get("_legacy_board_detached")):
+		# This role asserts the quarantined legacy board's gate art.
+		_menu._write_smoke_trace("card_test_power_gate:skipped_legacy_board_quarantined")
+		_menu._finish_smoke_if_enabled("PASS:card_test_power_gate skipped (legacy board quarantined; set OTHERGODS_LEGACY_BOARD=1 to run it)")
+		return
 	card_test.load_power_gate_test_scenario()
 	await get_tree().process_frame
 	await get_tree().process_frame

@@ -23,6 +23,7 @@ const ART_SIZE := BackdropScript.ART_SIZE
 const MENU_CENTER_X := 1255.0
 const WORDMARK_SCALE := 530.0 / 1866.0
 const OPTION_HEIGHT := 96.0
+const OPTION_ART_SCALE := 0.97
 const MENU_EDGE_MARGIN := 24.0
 const EMBLEM_FLOAT_HEIGHT := 8.0
 const EMBLEM_FLOAT_PERIOD := 9.0
@@ -124,7 +125,8 @@ func _add_option(option: StringName, label: String, texture: Texture2D, center_y
 	_menu.add_child(button)
 	button.size = texture.get_size() * (OPTION_HEIGHT / texture.get_height())
 	button.position = Vector2(MENU_CENTER_X, center_y) - button.size * 0.5
-	_add_art(button, texture, button.size)
+	var option_art := _add_art(button, texture, button.size * OPTION_ART_SCALE)
+	option_art.position = (button.size - option_art.size) * 0.5
 	button.pressed.connect(_on_option_pressed.bind(button, option))
 	_buttons.append(button)
 	_ink_bounds[button] = Rect2(button.position, button.size)

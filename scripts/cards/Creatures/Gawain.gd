@@ -25,7 +25,7 @@ func _init() -> void:
 	resilience = 7
 	strength = 10
 	targets = true
-	ability_text = "Sun Blessing ([b]Passive[/b]): During your turn, Gawain's base STR and RES are tripled until your first attack resolves or your turn ends.\nHealing Hands (%d mana): Remove a negative effect from a friendly creature." % HEALING_HANDS_COST
+	ability_text = "[b]Sun Blessing[/b] ([b]Passive[/b]): During your turn, Gawain's base Str and Res are tripled until your first attack resolves.\n[b]Healing Hands[/b] %d mana: Remove an effect from a [b]Friendly[/b] creature." % HEALING_HANDS_COST
 	flavor_text = ""
 	culture = "Triskelion"
 	artist = "Riccardo Zoppello"
@@ -92,7 +92,7 @@ func can_activate(game_manager: GameManager) -> bool:
 		return false
 	if current_zone == null or not current_zone.is_board_zone():
 		return false
-	if abilities_suppressed() or is_activation_locked(game_manager):
+	if non_passive_abilities_suppressed() or is_activation_locked(game_manager):
 		return false
 	if is_sleeping:
 		return false
@@ -119,18 +119,15 @@ func get_valid_targets(game_manager: GameManager) -> Array[Card]:
 			valid_targets.append(card)
 	return valid_targets
 
-# Returns statuses on `target` that Healing Hands can remove.
 func get_removable_statuses(target: Card) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	if target == null:
 		return result
 	for status in target.active_statuses:
-		var name: String = status.get("name", "")
-		if name in _NON_REMOVABLE_STATUSES:
-			continue
-		if status.get("source_card", null) == null:
-			continue
-		result.append(status)
+		if str(status.get("name", "")) not in _NON_REMOVABLE_STATUSES and not status.get("continuous_weather_sleep", false):
+			result.append({"kind": "status", "entry": status})
+	for buff in target.active_buffs:
+		result.append({"kind": "buff", "entry": buff})
 	return result
 
 func activate(game_manager: GameManager, target: Card = null) -> void:
@@ -139,7 +136,7 @@ func activate(game_manager: GameManager, target: Card = null) -> void:
 	if target == null or target not in get_valid_targets(game_manager):
 		if game_manager != null:
 			game_manager.note_player_feedback(
-				"%s: choose a friendly creature with a negative effect." % card_name
+				"%s: choose a friendly creature with an effect." % card_name
 			)
 		return
 	if game_manager.is_immune_to_source(target, self):
@@ -157,51 +154,53 @@ func activate(game_manager: GameManager, target: Card = null) -> void:
 			game_manager.note_player_feedback("%s: not enough mana for Healing Hands." % card_name)
 		return
 
-	# Always ask the player to confirm which effect to remove.
+	if removable.size() == 1:
+		game_manager.note_player_feedback(resolve_healing_hands(game_manager, target, removable[0]))
+		return
+
+	# Ask the player which effect to remove.
 	game_manager.decision_requested.emit(get_controller(), "gawain_healing_hands", {
 		"source_uid": uid,
 		"target_uid": target.uid,
 		"statuses": serialize_healing_hands_statuses(target),
 	})
 
-func resolve_healing_hands(game_manager: GameManager, target: Card, status: Dictionary) -> String:
-	if game_manager == null or target == null or status.is_empty():
+func resolve_healing_hands(game_manager: GameManager, target: Card, effect: Dictionary) -> String:
+	if game_manager == null or target == null or effect.is_empty():
 		return card_name + " cannot remove an effect right now."
-	_resolve_healing_hands(game_manager, target, status)
-	return "%s removed %s from %s." % [
-		card_name,
-		status.get("source", status.get("name", "effect")),
-		target.card_name
-	]
-
-func _resolve_healing_hands(game_manager: GameManager, target: Card, status: Dictionary) -> void:
-	var source_card: Card = status.get("source_card", null) as Card
-	var status_name: String = status.get("name", "")
-	if source_card != null:
-		target.remove_status_effects_from_source_card(source_card, status_name)
-	else:
-		target.remove_status_effects_by_name(status_name)
-
-	if game_manager != null:
-		var viewer := game_manager.get_feedback_viewer()
-		game_manager.note_player_feedback(
-			"%s removed %s from %s via Healing Hands." % [
-				card_name,
-				status.get("source", status_name),
-				target.get_target_log_display_name(viewer)
-			]
-		)
+	var entry := effect.get("entry", {}) as Dictionary
+	var entries: Array = target.active_statuses if effect.get("kind") == "status" else target.active_buffs
+	var index := entries.find(entry)
+	if index < 0:
+		return card_name + " cannot remove an effect right now."
+	if effect.get("kind") == "status":
+		target._restore_removed_status_side_effects([entry])
+	entries.remove_at(index)
+	target._sync_status_flags()
+	target._emit_visual_state_changed()
+	return "%s removed %s from %s." % [card_name, entry.get("source", entry.get("name", "effect")), target.card_name]
 
 func serialize_healing_hands_statuses(target: Card) -> Array[Dictionary]:
 	var serialized: Array[Dictionary] = []
 	var removable := get_removable_statuses(target)
 	for idx in range(removable.size()):
-		var status: Dictionary = removable[idx]
+		var entry := removable[idx].get("entry", {}) as Dictionary
 		serialized.append({
 			"index": idx,
-			"label": str(status.get("source", status.get("name", "effect"))),
+			"label": _healing_hands_effect_label(entry, str(removable[idx].get("kind", "effect"))),
 		})
 	return serialized
+
+func _healing_hands_effect_label(entry: Dictionary, kind: String) -> String:
+	var source := str(entry.get("source", entry.get("name", "Effect")))
+	if kind == "status":
+		return "%s - %s" % [source, str(entry.get("display_name", entry.get("name", "status"))).capitalize()]
+	var changes: Array[String] = []
+	for stat in ["str", "res", "spd", "lvl"]:
+		var amount := int(entry.get(stat, 0))
+		if amount != 0:
+			changes.append("%+d %s" % [amount, stat.capitalize()])
+	return "%s (%s)" % [source, ", ".join(changes) if not changes.is_empty() else kind]
 
 func resolve_healing_hands_by_index(game_manager: GameManager, target: Card, status_index: int) -> String:
 	var removable := get_removable_statuses(target)

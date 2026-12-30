@@ -15,8 +15,8 @@ func _init() -> void:
 	level = 0
 	mana_cost = UNLOCK_COST
 	speed = BASE_RESPONSE_SPEED
-	card_types = ["Power", "Ward", "Followers"]
-	ability_text = "[b]Ward[/b]: If you control no creatures or magical cards, when your opponent attacks your followers, you may flip this face-up. You lose no followers this turn. ([b]Spd[/b] %d, or pay %d additional mana for [b]Spd[/b] %d.)" % [BASE_RESPONSE_SPEED, FAST_RESPONSE_EXTRA_COST, FAST_RESPONSE_SPEED]
+	card_types = ["Ward", "Followers"]
+	ability_text = "[b]Ward[/b]: When your opponent attacks, if you have no creatures or Magical cards on the field, you may [b]Unlock[/b]. You lose no followers this turn. ([b]Spd[/b] %d, or pay %d additional mana for [b]Spd[/b] %d.)" % [BASE_RESPONSE_SPEED, FAST_RESPONSE_EXTRA_COST, FAST_RESPONSE_SPEED]
 	artist = "Riccardo Zoppello"
 	art_path = ART_PATH
 
@@ -31,13 +31,13 @@ func can_unlock(_game_manager: GameManager) -> bool:
 	return false
 
 func get_unlock_failure_reason(_game_manager: GameManager) -> String:
-	return card_name + " can only flip face-up in response to an attack on your followers."
+	return card_name + " can only unlock in response to an opponent's attack."
 
 func can_activate(_game_manager: GameManager) -> bool:
 	return false
 
 func get_activation_failure_reason(_game_manager: GameManager) -> String:
-	return card_name + " only responds while face-down to attacks on your followers."
+	return card_name + " only responds while face-down to an opponent's attack."
 
 func can_respond_to_priority_action(action: CardAction, game_manager: GameManager) -> bool:
 	return _can_respond_to_attack_action(action, game_manager, true)
@@ -93,23 +93,18 @@ func _can_respond_to_attack_action(action: CardAction, game_manager: GameManager
 		return false
 	if action.type != CardAction.Type.ATTACK or action.attacker == null:
 		return false
-	if action.target != card_owner:
-		return false
 	if action.attacker.get_controller() == card_owner:
 		return false
-	if not _has_empty_field_condition():
+	if not _has_empty_field_condition(game_manager):
 		return false
 	return _can_pay_response_cost_for_action(action, game_manager)
 
-func _has_empty_field_condition() -> bool:
+func _has_empty_field_condition(game_manager: GameManager) -> bool:
 	if card_owner == null:
 		return false
-	for zone in card_owner.frontline_zones + card_owner.reserve_zones:
-		for card in zone.cards:
-			if card == null:
-				continue
-			if card.is_creature_card() or card.is_magical_card():
-				return false
+	for card in game_manager.get_field_cards(card_owner):
+		if card.is_creature_card() or card.is_magical_card():
+			return false
 	return true
 
 func _get_relevant_attack_action(game_manager: GameManager) -> CardAction:

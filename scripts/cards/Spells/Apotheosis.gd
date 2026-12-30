@@ -17,7 +17,7 @@ func _init() -> void:
 	flavor_text = ""
 	artist = "User provided"
 	art_path = ART_PATH
-	ability_text = "Give a Friendly creature +1 LVL, +4 STR, +4 RES, and +1 SPD. If it has natural LVL 6 and reaches level 7 or higher, it can [b]Ascend[/b]."
+	ability_text = "Give a Friendly creature +1 Lvl, +4 Str, +4 Res, and +1 Spd. If its original Lvl is 6 and it reaches 7 or higher, it may [b]Ascend[/b]."
 
 func get_valid_targets(game_manager: GameManager) -> Array[Card]:
 	var valid_targets: Array[Card] = []
@@ -62,7 +62,7 @@ func _is_natural_level_six_creature(creature: Card) -> bool:
 	if creature == null:
 		return false
 	var key: String = creature.get_script().resource_path.get_file().get_basename()
-	return key in ["EnkiLordOfEridu", "Fenrir", "PaiLongAutumnKing"]
+	return key in ["EnkiLordOfEridu", "Fenrir", "PaiLongAutumnKing", "Nidhoggr", "JormungandrTheWorldSerpent"]
 
 func resolve_from_command(game_manager: GameManager, command: Dictionary) -> void:
 	if game_manager == null:

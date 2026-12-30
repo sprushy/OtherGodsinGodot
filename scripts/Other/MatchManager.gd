@@ -133,6 +133,8 @@ var _combat_reveal_before_retreat: bool = false
 var _combat_reveal_wait_generation: int = 0
 var _board_leaving_activation_linger_pending: bool = false
 var _pending_end_turn_player: Player = null
+var _resolving_paid_resurrections: bool = false
+var _end_turn_priority_window_closed: bool = false
 var _declined_moon_hunt_uids: Array[String] = []
 var _active_command_sender_info: Dictionary = {}
 var _active_command_type: String = ""
@@ -222,6 +224,8 @@ func reset_runtime_state() -> void:
 	_combat_reveal_wait_generation = 0
 	_board_leaving_activation_linger_pending = false
 	_pending_end_turn_player = null
+	_resolving_paid_resurrections = false
+	_end_turn_priority_window_closed = false
 	_declined_moon_hunt_uids.clear()
 	_active_command_sender_info.clear()
 	_active_command_type = ""
@@ -509,6 +513,9 @@ func _on_game_manager_decision_requested(player: Player, type: String, data: Dic
 			interaction_data,
 			completion_command_type
 		)
+		return
+	if type == "fifa_buyback":
+		_present_pre_priority_choice_interaction(player, type, interaction_data)
 		return
 	_emit_ui_interaction_for_player(player, type, interaction_data)
 
@@ -1157,6 +1164,8 @@ func _get_default_completion_command_for_interaction(interaction_type: String) -
 			return "terror_impact_choice"
 		"fenrir_devour_impact":
 			return "fenrir_devour_choice"
+		"nidhoggr_ravening":
+			return "nidhoggr_ravening_choice"
 		"harii_jarl_impact":
 			return "harii_jarl_impact_choice"
 		"durinn_secondborn_impact":
@@ -1607,7 +1616,7 @@ func _on_game_manager_card_summoned(
 		_get_action_debug_summary(summon_priority_action),
 		_active_command_type,
 	])
-	if _active_command_advances_summon_priority():
+	if _active_command_advances_summon_priority() or _resolving_paid_resurrections:
 		_log_authoritative_flow_state("card_summoned:active_command_will_advance command=%s" % _active_command_type)
 		return
 	_advance_authoritative_priority_for_pending_card_events(card)
@@ -2072,6 +2081,8 @@ func _is_state_refresh_ui_interaction(interaction_type: String, interaction_data
 		or interaction_type.strip_edges() == "muninn_perish_prime" \
 		or interaction_type.strip_edges() == "nusku_well_of_fire" \
 		or interaction_type.strip_edges() == "gala_tura_destroyed" \
+		or interaction_type.strip_edges() == "nidhoggr_ravening" \
+		or interaction_type.strip_edges() == "nidhoggr_ravening_impact" \
 		or interaction_type.strip_edges() == "reclaimed_by_nature" \
 		or interaction_type.strip_edges() == "odin_unkindness" \
 		or bool(interaction_data.get("_queue_priority_after_choice", false))
@@ -2288,6 +2299,8 @@ func _get_pending_authoritative_graveyard_prompt_command_type() -> String:
 		return "doorway_choice"
 	if game_manager.has_pending_return_to_hand_choice():
 		return "return_to_hand_choice"
+	if game_manager.has_pending_resurrection_choice():
+		return "resurrection_choice"
 	return ""
 
 func _find_pending_deferred_authoritative_action(command_types: Array[String]) -> CardAction:
@@ -2356,7 +2369,7 @@ func _complete_deferred_prompt_action_or_note(command_type: String, source_card:
 		game_manager.note_player_feedback(feedback_text)
 
 func _continue_pending_authoritative_graveyard_prompt_action() -> void:
-	var action := _find_pending_deferred_authoritative_action(["doorway_choice", "return_to_hand_choice"])
+	var action := _find_pending_deferred_authoritative_action(["doorway_choice", "return_to_hand_choice", "resurrection_choice"])
 	if action == null:
 		return
 	var pending_command_type := _get_pending_authoritative_graveyard_prompt_command_type()
@@ -2385,7 +2398,7 @@ func _resolve_ability(action: CardAction) -> void:
 			var target: Card = action.target if action.target is Card else null
 			if target == null:
 				target = action.interceptor
-			if target != null and game_manager._is_hex_immune(target, hex):
+			if target != null and game_manager._is_hex_immune(target, hex) and not (hex is PermanentHexCard):
 				hex.on_immune_activate(game_manager, action.attacker, target)
 				var guardian_reason := _get_guardian_target_block_reason(hex, target)
 				last_resolution_text = guardian_reason if guardian_reason != "" else hex.card_name + " fizzled against a target immune to Hexes."
@@ -2456,8 +2469,8 @@ func _resolve_attack(action: CardAction) -> void:
 
 	game_manager.current_phase = GameManager.GamePhase.COMBAT
 	var actual_target = action.interceptor if action.interceptor != null else action.target
-	var attacker_can_continue := _can_continue_declared_attack(action.attacker)
-	var partner_can_continue := _can_continue_declared_attack(action.united_front_partner)
+	var attacker_can_continue := _can_continue_declared_attack(action.attacker, action.target)
+	var partner_can_continue := _can_continue_declared_attack(action.united_front_partner, action.target)
 
 	# A declared attack that fizzles because its attacker was flipped face-down or
 	# pushed off the frontline still counts as that creature having attempted an
@@ -2486,7 +2499,7 @@ func _resolve_attack(action: CardAction) -> void:
 	if not attacker_can_continue and not partner_can_continue:
 		if actual_target is Card:
 			game_manager._clear_combat_engagement_state(actual_target)
-		last_resolution_text = _get_declared_attack_fizzle_reason(action.attacker, action.source_player)
+		last_resolution_text = _get_declared_attack_fizzle_reason(action.attacker, action.source_player, action.target)
 		return
 
 	if _pause_compelled_attack_for_target_choice(action):
@@ -2518,7 +2531,7 @@ func _continue_attack_resolution(
 	if not attacker_can_continue and not partner_can_continue:
 		if actual_target is Card:
 			game_manager._clear_combat_engagement_state(actual_target)
-		last_resolution_text = _get_declared_attack_fizzle_reason(action.attacker, action.source_player)
+		last_resolution_text = _get_declared_attack_fizzle_reason(action.attacker, action.source_player, action.target)
 		return
 
 	if actual_target is Card and actual_target.current_zone != null and actual_target.current_zone.is_board_zone():
@@ -2856,12 +2869,12 @@ func _resolve_creature_combat_now(
 			completion_callback.call()
 		return
 	var attacker_on_board := attacker != null \
-		and _can_continue_declared_attack(attacker)
+		and _can_continue_declared_attack(attacker, action.target)
 	var partner_on_board := partner != null \
-		and _can_continue_declared_attack(partner)
+		and _can_continue_declared_attack(partner, action.target)
 	if not has_committed_snapshot and not attacker_on_board and not partner_on_board:
 		game_manager._clear_combat_engagement_state(target)
-		last_resolution_text = "The attack fizzles - no attacker remains on the frontline."
+		last_resolution_text = "The attack fizzles - no attacker remains in a position to attack its target."
 		if completion_callback.is_valid():
 			completion_callback.call()
 		return
@@ -2877,22 +2890,18 @@ func _resolve_creature_combat_now(
 			game_manager.record_interception(action.interceptor)
 		game_manager.resolve_combat_with_continuation(attacker, target, wrapped_finish, action.interceptor != null)
 
-func _is_attacker_still_on_frontline(attacker: Card) -> bool:
-	return attacker != null \
-		and attacker.current_zone != null \
-		and attacker.current_zone.zone_type == Zone.ZoneType.FRONTLINE
+func _can_continue_declared_attack(attacker: Card, target: Variant = null) -> bool:
+	return attacker != null and attacker.is_creature_card() \
+		and attacker.can_attack_from_current_position(target) and attacker.is_in_attacking_stance()
 
-func _can_continue_declared_attack(attacker: Card) -> bool:
-	return _is_attacker_still_on_frontline(attacker) and attacker.is_in_attacking_stance()
-
-func _get_declared_attack_fizzle_reason(attacker: Card, attacking_player: Player) -> String:
+func _get_declared_attack_fizzle_reason(attacker: Card, attacking_player: Player, target: Variant = null) -> String:
 	if attacker == null or not is_instance_valid(attacker):
 		return "The attack fizzles because its attacker is no longer available."
 	var attacker_name := attacker.get_public_combat_log_display_name()
 	if attacking_player != null and attacker.get_controller() != attacking_player:
 		return "%s's attack fizzles because it is no longer under the attacking player's control." % attacker_name
-	if not _is_attacker_still_on_frontline(attacker):
-		return "%s's attack fizzles because it is no longer on the frontline." % attacker_name
+	if not attacker.can_attack_from_current_position(target):
+		return "%s's attack fizzles because it can no longer attack its target from this row." % attacker_name
 	if attacker.creature_mode != Card.CreatureMode.AGGRESSIVE:
 		return "%s's attack fizzles because it is no longer in aggressive stance." % attacker_name
 	return "%s's attack fizzles because it can no longer continue attacking." % attacker_name
@@ -2907,7 +2916,7 @@ func _get_retreat_candidates(attacker: Card, defender: Card, _turn_player: Playe
 			continue
 		var other: Card = defender if card == attacker else attacker
 		var ask := card as Askelladen
-		if ask.is_face_down or ask.abilities_suppressed():
+		if ask.abilities_suppressed_by_effects():
 			continue
 		if game_manager.is_immune_to_source(other, ask):
 			continue
@@ -2924,7 +2933,7 @@ func _get_guardian_blocked_retreat_candidate_uids(attacker: Card, defender: Card
 			continue
 		var other: Card = defender if card == attacker else attacker
 		var ask := card as Askelladen
-		if ask.is_face_down or ask.abilities_suppressed():
+		if ask.abilities_suppressed_by_effects():
 			continue
 		if game_manager.is_immune_to_source(other, ask, false):
 			continue
@@ -3065,7 +3074,7 @@ func is_targeting_active() -> bool:
 func _get_active_attackers(action: CardAction) -> Array[Card]:
 	var active: Array[Card] = []
 	for c in [action.attacker, action.united_front_partner]:
-		if _can_continue_declared_attack(c):
+		if _can_continue_declared_attack(c, action.target):
 			active.append(c)
 	return active
 
@@ -4582,19 +4591,19 @@ func _can_begin_attack(card: Card) -> bool:
 	if _has_unresolved_stack_action_window():
 		return false
 		
+	var ignores_attack_prevention := card.cannot_be_prevented_from_attacking()
 	return (
 		card.card_type == Card.CardType.CREATURE
 		and card.get_controller() == game_manager.current_player
 		and not card.summoned_after_first_attack_this_turn
-		and not game_manager.is_first_turn_attack_blocked_by_weather(card)
+		and (ignores_attack_prevention or not game_manager.is_first_turn_attack_blocked_by_weather(card))
 		and card.can_take_major_creature_action()
 		and not card.is_sleeping
 		and not card.is_paralyzed()
-		and not card.has_status_effect("cannot_attack")
+		and (ignores_attack_prevention or not card.has_status_effect("cannot_attack"))
 		and game_manager.turn_number > 1
-		and card.current_zone != null
-		and card.current_zone.zone_type == Zone.ZoneType.FRONTLINE
-		and not game_manager.attack_restrictions.has(card.get_controller())
+		and card.can_attack_from_current_position()
+		and (ignores_attack_prevention or not game_manager.attack_restrictions.has(card.get_controller()))
 	and game_manager.can_pay_creature_action_mana_cost(card, "attack")
 	)
 
@@ -4620,10 +4629,11 @@ func get_attack_invalid_reason(card: Card) -> String:
 		return "Choose a target for %s before attacking." % get_targeting_name()
 	if _has_unresolved_stack_action_window():
 		return "Resolve the pending stack action before attacking."
-	var restriction_reason := get_player_attack_restriction_reason(card.get_controller())
+	var ignores_attack_prevention := card.cannot_be_prevented_from_attacking()
+	var restriction_reason := "" if ignores_attack_prevention else get_player_attack_restriction_reason(card.get_controller())
 	if restriction_reason != "":
 		return restriction_reason
-	if game_manager.is_first_turn_attack_blocked_by_weather(card):
+	if not ignores_attack_prevention and game_manager.is_first_turn_attack_blocked_by_weather(card):
 		return card.card_name + " cannot attack on the turn it enters play while Heavy Snow is active."
 	if card.summoned_after_first_attack_this_turn:
 		return card.card_name + " cannot attack because it was summoned after your first attack resolved this turn."
@@ -4635,7 +4645,7 @@ func get_attack_invalid_reason(card: Card) -> String:
 		return card.card_name + " is Sleeping and cannot act."
 	if card.is_paralyzed():
 		return card.card_name + " is Paralyzed and cannot act."
-	if card.has_status_effect("cannot_attack"):
+	if not ignores_attack_prevention and card.has_status_effect("cannot_attack"):
 		var status = card.get_status_effect("cannot_attack")
 		var source = status.get("source", "an effect")
 		return card.card_name + " cannot attack because of " + source + "."
@@ -4649,8 +4659,8 @@ func get_attack_invalid_reason(card: Card) -> String:
 		return card.card_name + " is face down and cannot attack."
 	if card.creature_mode != Card.CreatureMode.AGGRESSIVE:
 		return card.card_name + " is in defensive stance and cannot attack."
-	if card.current_zone == null or card.current_zone.zone_type != Zone.ZoneType.FRONTLINE:
-		return card.card_name + " cannot attack from the back row."
+	if not card.can_attack_from_current_position():
+		return card.card_name + " cannot attack from the Reserve line without Ranged."
 	if not game_manager.can_pay_creature_action_mana_cost(card, "attack"):
 		return card.card_name + " cannot attack because its controller cannot pay the action cost."
 	
@@ -4708,6 +4718,11 @@ func request_attack(attacker, target) -> bool:
 		_emit_attack_invalid_feedback(get_attack_invalid_reason(attacker_card))
 		return false
 		
+	# Ranged permits attacks on creatures and structures from the Reserve line only.
+	if not attacker_card.can_attack_from_current_position(target_obj):
+		move_failed.emit(attacker_card.card_name + " can only attack creatures and structures from the Reserve line.")
+		return false
+
 	# Check if target is valid for engagement
 	if target_obj is Card:
 		if not game_manager.can_cards_engage_each_other(attacker_card, target_obj):
@@ -5505,7 +5520,7 @@ func _validate_intercepted_equipment_action(actor: Card, equipment: Card, action
 func _process_command_impl(command: Dictionary) -> bool:
 	var acting_player := _get_command_actor(_active_command_sender_info)
 	var command_type := str(command.get("type", ""))
-	if command_type in ["activate_card_ability", "play_priority_ability", "mopsus_reveal_hand_card", "en_hedu_anna_exaltation"]:
+	if command_type in ["activate_card_ability", "play_priority_ability", "mopsus_reveal_hand_card"]:
 		var source_card := game_manager.get_card_by_uid(str(command.get("source_uid", "")))
 		var block_reason := game_manager.get_creature_ability_activation_block_reason(source_card)
 		if not block_reason.is_empty():
@@ -5753,19 +5768,19 @@ func _process_command_impl(command: Dictionary) -> bool:
 			var tiamat_card_uid := str(command.get("card_uid", "")).strip_edges()
 			var tiamat_card := game_manager.get_card_by_uid(tiamat_card_uid)
 			if tiamat_card == null:
-				move_failed.emit("Matriarch Rule: card not found.")
+				move_failed.emit("Brood creature not found.")
 				return false
 			if not TiamatScript.resolve_matriarch_rule(game_manager, tiamat_card):
-				move_failed.emit("Matriarch Rule is not available for that card.")
+				move_failed.emit("That Brood creature is not available.")
 				return false
-			command["public_log_message"] = "Matriarch Rule added %s to %s's hand." % [
+			command["public_log_message"] = "Mother of Demons added %s to %s's hand." % [
 				tiamat_card.card_name,
 				game_manager.current_player.player_name
 			]
 			game_manager.player_chooses_upkeep_only()
 			move_validated.emit(command)
 			var tiamat_feedback := _build_upkeep_resolution_feedback(
-				"Matriarch Rule returned %s to hand." % tiamat_card.card_name
+				"Mother of Demons returned %s to hand." % tiamat_card.card_name
 			)
 			_begin_or_continue_authoritative_turn_start_sequence(tiamat_feedback)
 			return true
@@ -6030,6 +6045,9 @@ func _process_command_impl(command: Dictionary) -> bool:
 			if spell == null or not (spell is SpellCard):
 				move_failed.emit("cast_spell: spell not found or not a SpellCard")
 				return false
+			if spell.is_activation_locked(game_manager):
+				move_failed.emit(spell.card_name + " cannot be activated right now.")
+				return false
 			var public_details := {}
 			if spell is Metamorphosis:
 				var typing_key = command.get("creature_typing", "")
@@ -6197,6 +6215,12 @@ func _process_command_impl(command: Dictionary) -> bool:
 			if not hex.can_activate_prepared(game_manager, acting_player):
 				move_failed.emit(_get_move_activation_failure_reason(hex, true, acting_player))
 				return false
+			if hex is Banishment:
+				var grave_target := game_manager.get_card_by_uid(str(command.get("target_uid", "")))
+				if grave_target == null or grave_target.card_owner == null \
+						or grave_target.current_zone != grave_target.card_owner.graveyard_zone:
+					move_failed.emit("Banishment needs a card in the chosen Graveyard.")
+					return false
 			if not game_manager.activate_prepared_card(hex, acting_player):
 				move_failed.emit(_get_move_cost_payment_failure_reason(hex, true, acting_player))
 				return false
@@ -6238,6 +6262,14 @@ func _process_command_impl(command: Dictionary) -> bool:
 					move_failed.emit(failure_reason)
 					return false
 				god_resolution_text = "%s uses %s." % [god_card.card_name, command["ability"]]
+			if god_card is PaiLongAutumnKing:
+				var weather_failure := (god_card as PaiLongAutumnKing).get_weather_draw_command_failure_reason(game_manager, command)
+				if not weather_failure.is_empty():
+					move_failed.emit(weather_failure)
+					return false
+				# The chosen deck card is private and is not the public stack target.
+				target = null
+				god_resolution_text = "Pai Long uses its Weather ability."
 			var is_champions_call_command: bool = god_card is GodCard \
 				and target_uid.is_empty() and god_card.has_champions_call() and god_card.is_champions_call_command(command)
 			if is_champions_call_command and not god_card.can_use_champions_call(game_manager):
@@ -6489,6 +6521,7 @@ func _process_command_impl(command: Dictionary) -> bool:
 			var skoll_zone := resolve_zone(command)
 			if skoll_zone == null or skoll_zone.zone_owner != game_manager.current_player \
 					or skoll_zone.zone_type not in [Zone.ZoneType.FRONTLINE, Zone.ZoneType.RESERVE] \
+					or (skoll_zone.zone_type == Zone.ZoneType.FRONTLINE and game_manager.creature_summons_require_reserve()) \
 					or not skoll_zone.cards.is_empty():
 				move_failed.emit("Skoll upkeep summon: invalid zone.")
 				return false
@@ -6550,7 +6583,11 @@ func _process_command_impl(command: Dictionary) -> bool:
 			if not wheel.can_offer_turn_start_advance(game_manager):
 				move_failed.emit("Wheel of Fire cannot advance its target right now.")
 				return false
-			var feedback := wheel.resolve_turn_start_advance_choice(game_manager, bool(command.get("pay_cost", false)))
+			var void_target := bool(command.get("void_target", false))
+			if void_target and (not wheel.is_target_in_reserves() or wheel.card_owner.mana < WheelOfFire.DESTROY_COST + WheelOfFire.VOID_EXTRA_COST or not bool(command.get("pay_cost", false))):
+				move_failed.emit("Wheel of Fire cannot Void its target right now.")
+				return false
+			var feedback := wheel.resolve_turn_start_advance_choice(game_manager, bool(command.get("pay_cost", false)), void_target)
 			if feedback.strip_edges() != "":
 				game_manager.note_player_feedback(feedback)
 			move_validated.emit(command)
@@ -6683,6 +6720,14 @@ func _process_command_impl(command: Dictionary) -> bool:
 				elif aca_target != null:
 					move_failed.emit("activate_card_ability: Ancient Pyre does not use a card target from reserve")
 					return false
+			if aca_source is EnHeduAnna:
+				var exaltation := aca_source as EnHeduAnna
+				if not exaltation.can_activate(game_manager):
+					move_failed.emit(exaltation.get_activation_failure_reason(game_manager))
+					return false
+				if exaltation.get_controller().mana < EnHeduAnna.EXALTATION_COST + game_manager.get_creature_action_mana_cost(exaltation, "activate"):
+					move_failed.emit("En-hedu-anna cannot pay the Exaltation cost and additional action cost.")
+					return false
 			if aca_source.card_type == Card.CardType.CREATURE \
 					and not game_manager.can_pay_creature_action_mana_cost(aca_source, "activate"):
 				move_failed.emit(aca_source.card_name + " needs 1 mana to activate while Wheel of Fire is attached.")
@@ -6713,26 +6758,6 @@ func _process_command_impl(command: Dictionary) -> bool:
 				move_failed.emit("Mopsus Seer: invalid opponent hand card")
 				return false
 			_request_ui_refresh()
-			return true
-		"en_hedu_anna_exaltation":
-			var eha_uid: String = command.get("source_uid", "")
-			var eha_card := game_manager.get_card_by_uid(eha_uid)
-			if eha_card == null or not (eha_card is EnHeduAnna):
-				move_failed.emit("en_hedu_anna_exaltation: card not found")
-				return false
-			var eha_option: Dictionary = command.get("option", {})
-			var eha := eha_card as EnHeduAnna
-			if not eha.is_valid_exaltation_option(eha_option):
-				move_failed.emit("en_hedu_anna_exaltation: invalid Exaltation bonus")
-				return false
-			if not eha.can_activate(game_manager):
-				move_failed.emit(eha.get_activation_failure_reason(game_manager))
-				return false
-			_queue_authoritative_magical_action(
-				CardAction.Type.ABILITY, eha, null, eha.activate.bind(game_manager, eha_option)
-			)
-			move_validated.emit(command)
-			_advance_authoritative_priority()
 			return true
 		"first_sage_adapa_choice":
 			var source_uid: String = command.get("source_uid", "")
@@ -7328,8 +7353,8 @@ func _process_command_impl(command: Dictionary) -> bool:
 				move_failed.emit("Reclaimed by Nature has no matching choice.")
 				return false
 			var chosen_uids = command.get("chosen_uids", [])
-			if not (chosen_uids is Array) or chosen_uids.size() not in [0, 2]:
-				move_failed.emit("Choose two cards for Reclaimed by Nature or skip.")
+			if not (chosen_uids is Array) or chosen_uids.size() > 2:
+				move_failed.emit("Choose up to two cards for Reclaimed by Nature or skip.")
 				return false
 			var chosen_cards: Array[Card] = []
 			var combined_level := 0
@@ -7337,19 +7362,19 @@ func _process_command_impl(command: Dictionary) -> bool:
 				var chosen := game_manager.get_card_by_uid(str(chosen_uid))
 				if str(chosen_uid) not in data.get("target_uids", []) or chosen in chosen_cards \
 						or not CernunnosActive.is_acquire_candidate(chosen, player):
-					move_failed.emit("Reclaimed by Nature requires two different eligible deck cards.")
+					move_failed.emit("Reclaimed by Nature requires distinct eligible deck cards.")
 					return false
 				combined_level += chosen.get_effective_level()
 				chosen_cards.append(chosen)
 			if not chosen_cards.is_empty() and (combined_level > int(data.get("level_budget", 0)) \
 					or not game_manager.can_player_add_to_hand_now(player)):
-				move_failed.emit("Reclaimed by Nature cannot acquire that pair.")
+				move_failed.emit("Reclaimed by Nature cannot acquire those cards.")
 				return false
 			for chosen in chosen_cards:
 				player.move_card(chosen, player.hand_zone)
-			player.deck_zone.shuffle_deck()
-			game_manager.note_player_feedback("Reclaimed by Nature added two cards to hand." if not chosen_cards.is_empty() \
-				else "Reclaimed by Nature added no cards to hand.")
+			if not chosen_cards.is_empty():
+				player.deck_zone.shuffle_deck()
+			game_manager.note_player_feedback("Reclaimed by Nature acquired %d card(s)." % chosen_cards.size())
 			move_validated.emit(command)
 			return true
 		"odin_unkindness_choice":
@@ -7487,6 +7512,32 @@ func _process_command_impl(command: Dictionary) -> bool:
 					move_failed.emit("gala_tura_destroyed_choice: too many creatures selected")
 					return false
 			game_manager.note_player_feedback(card.resolve_destroyed_trigger(game_manager, chosen_cards))
+			move_validated.emit(command)
+			return true
+		"nidhoggr_ravening_choice":
+			var nidhoggr_uid: String = command.get("source_uid", "")
+			var nidhoggr := game_manager.get_card_by_uid(nidhoggr_uid) as Nidhoggr
+			if nidhoggr == null:
+				move_failed.emit("nidhoggr_ravening_choice: card not found")
+				return false
+			var chosen_ravening_targets := nidhoggr.get_selected_ravening_targets(game_manager, command)
+			var raw_ravening_choices: Array = command.get("chosen_uids", [])
+			if chosen_ravening_targets.size() != raw_ravening_choices.size():
+				if _resolving_priority_choice_command:
+					game_manager.note_player_feedback(nidhoggr.card_name + " impact fizzles because its selection is no longer valid.")
+					move_validated.emit(command)
+					return true
+				move_failed.emit("nidhoggr_ravening_choice: invalid creature target")
+				return false
+			if chosen_ravening_targets.size() > Nidhoggr.RAVENING_MAX_CREATURES:
+				move_failed.emit("nidhoggr_ravening_choice: too many creatures selected")
+				return false
+			if _queue_choice_command_as_priority_event(command, nidhoggr):
+				move_validated.emit(command)
+				return true
+			var ravening_feedback := nidhoggr.resolve_ravening(game_manager, chosen_ravening_targets)
+			game_manager.note_player_feedback(ravening_feedback)
+			command["public_log_message"] = ravening_feedback
 			move_validated.emit(command)
 			return true
 		"gawain_healing_hands_choice":
@@ -7699,6 +7750,28 @@ func _process_command_impl(command: Dictionary) -> bool:
 			game_manager.note_player_feedback(feedback)
 			move_validated.emit(command)
 			return true
+		"dellingr_radiate_reveal_choice":
+			var prompt := _get_pending_ui_interaction_by_id(_active_command_pending_prompt_id)
+			var data: Dictionary = prompt.get("data", {})
+			var source_uid := str(command.get("source_uid", ""))
+			var dellingr := game_manager.get_card_by_uid(source_uid) as DellingrActive
+			var chosen = command.get("target_uids", [])
+			if dellingr == null or source_uid != str(data.get("source_uid", "")) or not (chosen is Array):
+				move_failed.emit("Radiate: invalid Reveal choice")
+				return false
+			var allowed: Array = data.get("target_uids", [])
+			var unique_choices: Array[String] = []
+			for choice in chosen:
+				var chosen_uid := str(choice)
+				if chosen_uid not in allowed or chosen_uid in unique_choices:
+					move_failed.emit("Radiate: invalid Reveal target")
+					return false
+				unique_choices.append(chosen_uid)
+			# Use the offered order so responses resolve consistently.
+			var ordered_choices: Array = allowed.filter(func(target_uid): return target_uid in unique_choices)
+			dellingr.resolve_radiate_reveal_choices(game_manager, ordered_choices)
+			move_validated.emit(command)
+			return true
 		"celestial_mischief_choice":
 			var source_uid: String = command.get("source_uid", "")
 			var spell := game_manager.get_card_by_uid(source_uid) as CelestialMischief
@@ -7844,62 +7917,19 @@ func _process_command_impl(command: Dictionary) -> bool:
 			move_validated.emit(command)
 			return true
 		"wolf_master_summon":
-			var wm_fenrir_uid: String = command.get("fenrir_uid", "")
-			var wm_fenrir_card := game_manager.get_card_by_uid(wm_fenrir_uid)
-			if wm_fenrir_card == null or not (wm_fenrir_card is Fenrir):
-				move_failed.emit("wolf_master_summon: Fenrir not found")
-				return false
-			var wm_fenrir := wm_fenrir_card as Fenrir
-			if not wm_fenrir.can_use_hand_ability(game_manager):
+			var fenrir := game_manager.get_card_by_uid(str(command.get("fenrir_uid", ""))) as Fenrir
+			if fenrir == null or not fenrir.can_use_hand_ability(game_manager):
 				move_failed.emit("Wolf Master cannot be used right now.")
 				return false
-			var wm_lupine_uid: String = command.get("lupine_uid", "")
-			var wm_lupine := game_manager.get_card_by_uid(wm_lupine_uid)
-			if wm_lupine not in wm_fenrir.get_valid_wolf_master_summons_after_shuffle(game_manager):
-				move_failed.emit("Wolf Master: that Lupine is no longer a valid summon choice.")
+			var lupine := game_manager.get_card_by_uid(str(command.get("lupine_uid", "")))
+			if lupine not in fenrir.get_valid_wolf_master_lupines(game_manager):
+				move_failed.emit("Wolf Master: invalid Lupine.")
 				return false
-			var wm_zone := resolve_zone(command)
-			if wm_zone == null or wm_zone.zone_owner != game_manager.current_player \
-					or wm_zone.zone_type not in [Zone.ZoneType.FRONTLINE, Zone.ZoneType.RESERVE] \
-					or not wm_zone.cards.is_empty():
-				move_failed.emit("wolf_master_summon: invalid zone")
-				return false
-			var wm_sacrifices: Array[Card] = []
-			if command.has("sacrifice_uids"):
-				var wm_sacrifice_uids: Variant = command["sacrifice_uids"]
-				if not wm_sacrifice_uids is Array or wm_sacrifice_uids.size() != wm_lupine.sacrifice_cost:
-					move_failed.emit("%s requires exactly %d summon sacrifice(s)." % [wm_lupine.card_name, wm_lupine.sacrifice_cost])
-					return false
-				wm_sacrifices = _resolve_cards_by_uids(wm_sacrifice_uids)
-				if wm_sacrifices.size() != wm_lupine.sacrifice_cost or not _cards_have_unique_uids(wm_sacrifices):
-					move_failed.emit("%s requires exactly %d unique summon sacrifice(s)." % [wm_lupine.card_name, wm_lupine.sacrifice_cost])
-					return false
-				for sacrifice in wm_sacrifices:
-					if not _can_use_creature_for_summon_sacrifice(sacrifice, acting_player):
-						move_failed.emit("Selected summon sacrifice is invalid for " + wm_lupine.card_name + ".")
-						return false
-			var wm_mode_str: String = command.get("mode", "aggressive")
-			var wm_mode: Card.CreatureMode = Card.CreatureMode.DEFENSIVE
-			if wm_mode_str == "aggressive":
-				wm_mode = Card.CreatureMode.AGGRESSIVE
-			var wm_stealth := wm_mode_str == "stealth"
-			if not wm_fenrir.perform_wolf_master_shuffle():
-				move_failed.emit("Wolf Master shuffle failed.")
-				return false
-			if not wm_sacrifices.is_empty():
-				wm_lupine.set_pending_chosen_sacrifices(wm_sacrifices)
-			var wm_summoned := game_manager.summon_creature_by_effect(
-				game_manager.current_player, wm_lupine, wm_zone,
-				wm_mode, wm_stealth, wm_stealth,
-				wm_fenrir_card, true, true
-			)
-			if not wm_sacrifices.is_empty():
-				wm_lupine.clear_pending_chosen_sacrifices()
-			if not wm_summoned:
-				move_failed.emit("Wolf Master: summon failed for " + wm_lupine.card_name)
+			fenrir.card_owner.move_card(lupine, fenrir.card_owner.hand_zone)
+			if lupine.current_zone != fenrir.card_owner.hand_zone or not fenrir.perform_wolf_master_shuffle():
+				move_failed.emit("Wolf Master could not complete the exchange.")
 				return false
 			move_validated.emit(command)
-			_advance_authoritative_priority_for_pending_card_events(wm_lupine)
 			return true
 		"activate_divine_caprice":
 			var dc_uid: String = command.get("power_uid", "")
@@ -7927,41 +7957,6 @@ func _process_command_impl(command: Dictionary) -> bool:
 				dc_plan,
 				func() -> void:
 					dc.activate(game_manager, dc_plan)
-			)
-			_advance_authoritative_priority()
-			move_validated.emit(command)
-			return true
-		"shroud_reposition":
-			var sr_player := acting_player
-			if sr_player == null:
-				move_failed.emit("shroud_reposition: no acting player")
-				return false
-			var stealth_count := 0
-			for zone in sr_player.frontline_zones + sr_player.reserve_zones:
-				for c in zone.cards:
-					if c is Card and (c as Card).card_type == Card.CardType.CREATURE and (c as Card).is_stealth:
-						stealth_count += 1
-			if stealth_count <= 1:
-				move_failed.emit("shroud_reposition: need multiple stealth creatures")
-				return false
-			var sr_dc := DivineCaprice.new()
-			sr_dc.card_owner = sr_player
-			var raw_sr_plan: Array = command.get("plan", [])
-			var sr_plan: Array = []
-			for step in raw_sr_plan:
-				var src_zone := resolve_zone(step.get("source_zone", {}))
-				var tgt_zone := resolve_zone(step.get("target_zone", {}))
-				if src_zone != null and tgt_zone != null and sr_dc.can_reposition_between(src_zone, tgt_zone):
-					sr_plan.append({"source_zone": src_zone, "target_zone": tgt_zone})
-			if sr_plan.is_empty():
-				move_failed.emit("shroud_reposition: plan is empty or all zones invalid")
-				return false
-			_queue_authoritative_magical_action(
-				CardAction.Type.ABILITY,
-				sr_dc,
-				sr_plan,
-				func() -> void:
-					sr_dc.apply_reposition_plan(sr_plan)
 			)
 			_advance_authoritative_priority()
 			move_validated.emit(command)
@@ -8034,10 +8029,14 @@ func _process_command_impl(command: Dictionary) -> bool:
 			return _process_combat_retreat_decision(command)
 		"fifa_graveyard_buyback":
 			var fifa := game_manager.get_card_by_uid(str(command.get("card_uid", ""))) as FifaTheMagicalArrow
-			if fifa == null or not fifa.can_activate_from_graveyard(game_manager):
-				move_failed.emit("Fifa the Magical Arrow cannot return from the graveyard right now.")
+			if fifa == null:
+				move_failed.emit("Fifa the Magical Arrow was not found.")
 				return false
-			command["public_log_message"] = fifa.activate_from_graveyard(game_manager)
+			if bool(command.get("confirm", false)) and fifa.can_activate_from_graveyard(game_manager):
+				command["public_log_message"] = fifa.activate_from_graveyard(game_manager)
+			else:
+				fifa.decline_buyback()
+				command["public_log_message"] = "Fifa remains in the Grave."
 			move_validated.emit(command)
 			return true
 		"play_charm_response":
@@ -8198,53 +8197,11 @@ func _process_command_impl(command: Dictionary) -> bool:
 			var card_uid: String = command.get("card_uid", "")
 			var confirmed: bool = command.get("confirm", false)
 			var card := game_manager.get_card_by_uid(card_uid)
-			if card == null:
-				move_failed.emit("resurrection_choice: card not found")
-				return false
-			if card not in game_manager.pending_resurrections:
+			if card == null or not game_manager.resolve_pending_resurrection_choice(card, confirmed):
 				move_failed.emit("resurrection_choice: no matching resurrection prompt is pending")
 				return false
-			
-			if confirmed:
-				var player := card.card_owner
-				if player == null or player.graveyard_zone == null or card.current_zone != player.graveyard_zone:
-					game_manager.pending_resurrections.erase(card)
-					move_failed.emit("resurrection_choice: card is no longer in its graveyard")
-					return false
-				if player.mana < AgainWalker.RESURRECTION_COST:
-					move_failed.emit("resurrection_choice: not enough mana")
-					return false
-				var resurrection_zone := _get_resurrection_zone_for_card(card)
-				if resurrection_zone == null:
-					game_manager.note_player_feedback("%s cannot resurrect: no empty reserve zone." % card.card_name)
-					game_manager.pending_resurrections.erase(card)
-					move_validated.emit(command)
-					return true
-
-				player.spend_mana(AgainWalker.RESURRECTION_COST)
-				var placed := game_manager.summon_creature_by_effect(
-					player,
-					card,
-					resurrection_zone,
-					Card.CreatureMode.AGGRESSIVE,
-					false,
-					false,
-					null,
-					false,
-					false,
-					false
-				)
-				if not placed:
-					player.gain_mana(AgainWalker.RESURRECTION_COST)
-					game_manager.note_player_feedback("%s could not resurrect." % card.card_name)
-					game_manager.pending_resurrections.erase(card)
-					move_validated.emit(command)
-					return true
-			
-			# Remove from pending list regardless of choice (or if failed)
-			game_manager.pending_resurrections.erase(card)
 			move_validated.emit(command)
-			_advance_authoritative_priority_for_pending_card_events(card)
+			_continue_pending_authoritative_graveyard_prompt_action()
 			return true
 		"return_to_hand_choice":
 			var card_uid := str(command.get("card_uid", "")).strip_edges()
@@ -8460,7 +8417,7 @@ func _resolve_askelladen_retreat_priority_action(ask_card: Askelladen, attack_ac
 ## creatures whose Exorcism-style effect negation blocks being shelved. Only
 ## effects from other cards are negated ("except its own"), so Askelladen is
 ## never blocked from retreating itself.
-func _split_retreat_targets(ask_card: Askelladen, retreat_targets: Array[Card]) -> Dictionary:
+func _split_retreat_targets(_ask_card: Askelladen, retreat_targets: Array[Card]) -> Dictionary:
 	var shelved: Array[Card] = []
 	var negated: Array[Card] = []
 	for retreat_target in retreat_targets:
@@ -8514,23 +8471,37 @@ func _continue_pending_end_turn() -> bool:
 		return false
 	if game_manager.is_game_over or game_manager.current_player != end_turn_player:
 		_pending_end_turn_player = null
+		_end_turn_priority_window_closed = false
 		return false
-	if not _pending_ui_interactions.is_empty() or not _queued_ui_interactions.is_empty() \
+	if _resolving_paid_resurrections or not _pending_ui_interactions.is_empty() or not _queued_ui_interactions.is_empty() \
 			or _has_unresolved_stack_action_window():
 		return true
-	for card in end_turn_player.hand_zone.cards:
-		var hati := card as Hati
-		if hati != null and hati.uid not in _declined_moon_hunt_uids \
-				and hati.can_use_moon_hunt_summon(game_manager):
-			_emit_ui_interaction_for_player(end_turn_player, "hati_moon_hunt", {"source_uid": hati.uid})
-			return true
-	if _offer_habrok_breakout(end_turn_player) or _check_for_next_resurrection():
+	if not _end_turn_priority_window_closed:
+		for card in end_turn_player.hand_zone.cards:
+			var hati := card as Hati
+			if hati != null and hati.uid not in _declined_moon_hunt_uids \
+					and hati.can_use_moon_hunt_summon(game_manager):
+				_emit_ui_interaction_for_player(end_turn_player, "hati_moon_hunt", {"source_uid": hati.uid})
+				return true
+	if _resolve_paid_resurrections():
+		return true
+	if _end_turn_priority_window_closed:
+		_pending_end_turn_player = null
+		_end_turn_priority_window_closed = false
+		game_manager.end_turn()
+		if not game_manager.is_game_over and game_manager.has_resolved_turn_upkeep():
+			_begin_or_continue_authoritative_turn_start_sequence()
 		return true
 	var end_turn_opponent := game_manager.get_opponent(end_turn_player)
 	_pending_end_turn_player = null
 	_queue_authoritative_priority_event(
 		"end_turn",
 		func() -> void:
+			# A response in this window can also Slay an Again-Walker.
+			if not game_manager.pending_resurrections.is_empty():
+				_pending_end_turn_player = end_turn_player
+				_end_turn_priority_window_closed = true
+				return
 			game_manager.end_turn()
 			if not game_manager.is_game_over and game_manager.has_resolved_turn_upkeep():
 				_begin_or_continue_authoritative_turn_start_sequence(),
@@ -8540,42 +8511,26 @@ func _continue_pending_end_turn() -> bool:
 	)
 	return true
 
-func _offer_habrok_breakout(ending_player: Player) -> bool:
-	var opponent := game_manager.get_opponent(ending_player)
-	if opponent == null:
-		return false
-	for zone in opponent.frontline_zones + opponent.reserve_zones:
-		for card in zone.cards:
-			var habrok := card as HabrokParagonOfHawks
-			if habrok == null or not habrok.can_trigger_breakout(game_manager, ending_player):
-				continue
-			var target_uids: Array[String] = []
-			for target in habrok.get_breakout_targets(game_manager):
-				target_uids.append(str(target.uid))
-			_emit_ui_interaction_for_player(opponent, "habrok_breakout", {
-				"source_uid": habrok.uid,
-				"target_uids": target_uids,
-				"prompt_text": habrok.get_breakout_prompt_text(game_manager, opponent),
-			})
+func _resolve_paid_resurrections() -> bool:
+	while not game_manager.pending_resurrections.is_empty():
+		var card: Card = game_manager.pending_resurrections.pop_front()
+		if card == null or card.card_owner == null or card.current_zone != card.card_owner.graveyard_zone:
+			continue
+		var resurrection_zone := _get_resurrection_zone_for_card(card)
+		if resurrection_zone == null:
+			game_manager.note_player_feedback("%s cannot resurrect: no empty reserve zone." % card.card_name)
+			continue
+		_resolving_paid_resurrections = true
+		var placed := game_manager.summon_creature_by_effect(
+			card.card_owner, card, resurrection_zone, Card.CreatureMode.AGGRESSIVE,
+			false, false, null, false, false, false, true, 0
+		)
+		_resolving_paid_resurrections = false
+		if not placed:
+			game_manager.note_player_feedback("%s could not resurrect." % card.card_name)
+		if _has_unresolved_stack_action_window() or not _pending_ui_interactions.is_empty() or not _queued_ui_interactions.is_empty():
+			_advance_authoritative_priority_for_pending_card_events(card)
 			return true
-	return false
-
-func _check_for_next_resurrection() -> bool:
-	# Only relevant if we have pending resurrections
-	if game_manager.pending_resurrections.is_empty():
-		return false
-		
-	var candidates: Array[Card] = []
-	for card in game_manager.pending_resurrections:
-		if card.card_owner.mana >= AgainWalker.RESURRECTION_COST \
-				and card.current_zone == card.card_owner.graveyard_zone \
-				and _get_resurrection_zone_for_card(card) != null:
-			candidates.append(card)
-			
-	if not candidates.is_empty():
-		var next_card := candidates[0]
-		_emit_ui_interaction_for_player(next_card.card_owner, "resurrection", {"card_uid": next_card.uid})
-		return true
 	return false
 
 func _get_resurrection_zone_for_card(card: Card) -> Zone:

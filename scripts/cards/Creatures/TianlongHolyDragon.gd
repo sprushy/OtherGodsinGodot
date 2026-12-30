@@ -14,7 +14,7 @@ func _init() -> void:
 	speed = 2
 	resilience = 25
 	strength = 28
-	ability_text = "[b]Heaven's Guard[/b] ([b]Passive[/b]): For your god or your higher-level Dragons, Tianlong has [b]Reach[/b] and can intercept regardless of speed."
+	ability_text = "[b]Heaven's Guard[/b] ([b]Passive[/b]): Tianlong has [b]Reach[/b] and can intercept regardless of speed for your followers and Dragons."
 	flavor_text = ""
 	culture = "Tian"
 	artist = "Ricardo Zoppello"
@@ -22,14 +22,10 @@ func _init() -> void:
 	art_variants = [ART_PATH, ALT_ART_PATH]
 
 func can_intercept_regardless_of_speed(protected_target) -> bool:
-	return has_reach(protected_target) or super.can_intercept_regardless_of_speed(protected_target)
+	return (_heavens_guard_is_active() and (_protects_controller_god(protected_target) or _protects_friendly_dragon(protected_target))) or super.can_intercept_regardless_of_speed(protected_target)
 
 func has_reach(protected_target) -> bool:
-	if not _heavens_guard_is_active():
-		return false
-	if _protects_controller_god(protected_target):
-		return true
-	return _protects_higher_level_dragon(protected_target)
+	return _heavens_guard_is_active() or super.has_reach(protected_target)
 
 func _heavens_guard_is_active() -> bool:
 	return current_zone != null \
@@ -48,7 +44,7 @@ func _protects_controller_god(protected_target) -> bool:
 	var target_card := protected_target as Card
 	return target_card != null and target_card.is_god and target_card.get_controller() == controller
 
-func _protects_higher_level_dragon(protected_target) -> bool:
+func _protects_friendly_dragon(protected_target) -> bool:
 	var target_card := protected_target as Card
 	if target_card == null:
 		return false
@@ -56,4 +52,4 @@ func _protects_higher_level_dragon(protected_target) -> bool:
 		return false
 	if target_card.is_god or target_card.card_type != Card.CardType.CREATURE:
 		return false
-	return target_card.has_type("Dragon") and target_card.get_effective_level() > get_effective_level()
+	return target_card.has_type("Dragon")

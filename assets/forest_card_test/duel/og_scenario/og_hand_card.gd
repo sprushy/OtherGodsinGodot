@@ -9,12 +9,14 @@ signal drag_ended(uid: int, screen_pos: Vector2)
 signal right_clicked(uid: int, screen_pos: Vector2)
 signal hover_changed(uid: int, entered: bool)
 
-const FACE := preload("res://assets/forest_card_test/duel/other_gods_card/other_gods_card_face.gd")
+const CARD := preload("res://assets/forest_card_test/duel/other_gods_card/other_gods_card.gd")
+const FOREST_CARD_PREVIEW := preload("res://assets/forest_card_test/duel/card_preview_overlay.gd")
+const FOREST_CARD_PREVIEW_SHADER := preload("res://assets/forest_card_test/duel/card_preview.gdshader")
 const GOLDEN := 1.61803398875
-const FACE_WIDTH := 108.0
+const FACE_WIDTH := 170.0
 const FACE_HEIGHT := FACE_WIDTH * GOLDEN
 const CARD_SIZE := Vector2(FACE_WIDTH + 6.0, FACE_HEIGHT + 6.0)
-const FACE_SCALE := Vector2(FACE_WIDTH / 512.0, FACE_HEIGHT / 828.0)
+const FACE_RESOLUTION := Vector2i(512, 828)
 const DRAG_THRESHOLD := 7.0
 
 # Exact Other Gods VisualCard spring constants.
@@ -31,14 +33,12 @@ const HOVER_ROTATION_FACTOR := 0.35
 const HOVER_Z_BUMP := 50
 const HOVER_SCALE := Vector2(1.06, 1.06)
 
-const BORDER_IDLE := Color(0.50, 0.60, 0.54, 0.45)
-const BORDER_HOVER := Color(0.55, 0.94, 0.84, 0.98)
-const BORDER_SELECTED := Color(1.0, 0.78, 0.42, 1.0)
-
 var uid := -1
 var def_id := ""
 
-var _face: Control
+var _face: TextureRect
+var _viewport: SubViewport
+var _preview_overlay: Control
 var _hovered := false
 var _selected := false
 var _dragging := false
@@ -68,44 +68,44 @@ func _init() -> void:
 	set_process(false)
 
 
-func setup(p_uid: int, p_def_id: String, config: Dictionary) -> void:
+func setup(p_uid: int, p_def_id: String, config: Dictionary, details: Resource = null) -> void:
 	uid = p_uid
 	def_id = p_def_id
 	mouse_entered.connect(_on_mouse_entered)
 	mouse_exited.connect(_on_mouse_exited)
-	_face = FACE.new()
+	var card: Node3D = CARD.new()
+	CARD.configure_from_face(card, CARD.hud_face_config(config))
+	card.set_face_mode(CARD.FaceMode.LIT_BEVEL)
+	_viewport = CARD.create_hud_viewport(card, FACE_RESOLUTION)
+	add_child(_viewport)
+	_face = TextureRect.new()
 	_face.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_face.size = Vector2(512.0, 828.0)
-	_face.scale = FACE_SCALE
+	_face.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_face.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_face.texture = _viewport.get_texture()
 	_face.position = Vector2((CARD_SIZE.x - FACE_WIDTH) * 0.5, (CARD_SIZE.y - FACE_HEIGHT) * 0.5)
-	_face.configure(config)
+	_face.size = Vector2(FACE_WIDTH, FACE_HEIGHT)
+	var shader_mat := ShaderMaterial.new()
+	shader_mat.shader = FOREST_CARD_PREVIEW_SHADER
+	_face.material = shader_mat
 	add_child(_face)
+	if details != null:
+		_preview_overlay = FOREST_CARD_PREVIEW.new()
+		_preview_overlay.badge_scale = FACE_WIDTH / 296.0
+		_preview_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_face.add_child(_preview_overlay)
+		_preview_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_preview_overlay.show_details(details)
+		_preview_overlay.set_preview_controls_visible(false)
+		_preview_overlay.torch_updated.connect(func(uv: Vector2, strength: float):
+			shader_mat.set_shader_parameter("torch_uv", uv)
+			shader_mat.set_shader_parameter("torch_strength", strength))
+	CARD.refresh_hud_view(_viewport)
 
 
-func _draw() -> void:
-	var pad := (CARD_SIZE - Vector2(FACE_WIDTH, FACE_HEIGHT)) * 0.5
-	var shadow_box := StyleBoxFlat.new()
-	shadow_box.bg_color = Color(0.045, 0.062, 0.052, 0.78)
-	shadow_box.set_corner_radius_all(8)
-	shadow_box.shadow_color = Color(0.0, 0.0, 0.0, 0.58)
-	shadow_box.shadow_size = 8
-	shadow_box.shadow_offset = Vector2(0, 4)
-	draw_style_box(shadow_box, Rect2(pad - Vector2(2, 2), Vector2(FACE_WIDTH, FACE_HEIGHT) + Vector2(4, 4)))
-
-	var border := BORDER_IDLE
-	var width := 1.4
-	if _selected:
-		border = BORDER_SELECTED
-		width = 2.8
-	elif _hovered and _interactive:
-		border = BORDER_HOVER
-		width = 2.4
-	var frame := StyleBoxFlat.new()
-	frame.bg_color = Color(0, 0, 0, 0)
-	frame.border_color = border
-	frame.set_border_width_all(int(ceilf(width)))
-	frame.set_corner_radius_all(8)
-	draw_style_box(frame, Rect2(pad - Vector2(2, 2), Vector2(FACE_WIDTH, FACE_HEIGHT) + Vector2(4, 4)))
+func update_details(details: Resource) -> void:
+	if is_instance_valid(_preview_overlay):
+		_preview_overlay.show_details(details)
 
 
 # --- OG fan motion API ------------------------------------------------------
@@ -215,7 +215,6 @@ func set_selected(selected: bool) -> void:
 		z_index = _base_z_index + (HOVER_Z_BUMP if (_hover_lifted or _selected) else 0)
 		_motion_active = true
 		set_process(true)
-	queue_redraw()
 
 
 func set_interactive(interactive: bool) -> void:
@@ -230,7 +229,6 @@ func set_interactive(interactive: bool) -> void:
 			set_motion_hover_lift(false)
 			hover_changed.emit(uid, false)
 	_update_modulate()
-	queue_redraw()
 
 
 func set_dragging(dragging: bool) -> void:
@@ -240,7 +238,6 @@ func set_dragging(dragging: bool) -> void:
 	if dragging and _target_valid:
 		_apply_motion_target()
 	_update_modulate()
-	queue_redraw()
 
 
 func set_draw_alpha(alpha: float) -> void:
@@ -262,7 +259,6 @@ func _on_mouse_entered() -> void:
 		return
 	_hovered = true
 	set_motion_hover_lift(true)
-	queue_redraw()
 	hover_changed.emit(uid, true)
 
 
@@ -271,10 +267,13 @@ func _on_mouse_exited() -> void:
 		return
 	_hovered = false
 	set_motion_hover_lift(false)
-	queue_redraw()
 	hover_changed.emit(uid, false)
 
 
+# Drag positions come from the event itself. Inside a SubViewport,
+# Viewport.get_mouse_position() is derived from the hardware cursor through the
+# window/embedder transform rather than from delivered input, so it can
+# disagree with the press and motion the control actually received.
 func _gui_input(event: InputEvent) -> void:
 	if not _interactive:
 		return
@@ -284,24 +283,24 @@ func _gui_input(event: InputEvent) -> void:
 			if button.pressed:
 				_pressed = true
 				_dragging = false
-				_press_screen = get_viewport().get_mouse_position()
+				_press_screen = button.global_position
 				accept_event()
 			elif _pressed:
 				_pressed = false
-				var pos := get_viewport().get_mouse_position()
 				if _dragging:
 					_dragging = false
 					_update_modulate()
-					drag_ended.emit(uid, pos)
+					drag_ended.emit(uid, button.global_position)
 				else:
 					clicked.emit(uid)
 				accept_event()
 		elif button.button_index == MOUSE_BUTTON_RIGHT and button.pressed:
-			right_clicked.emit(uid, get_viewport().get_mouse_position())
+			right_clicked.emit(uid, button.global_position)
 			accept_event()
 	elif event is InputEventMouseMotion:
+		var motion := event as InputEventMouseMotion
 		if _pressed:
-			var pos := get_viewport().get_mouse_position()
+			var pos := motion.global_position
 			if not _dragging and pos.distance_to(_press_screen) >= DRAG_THRESHOLD:
 				_dragging = true
 				if _target_valid:

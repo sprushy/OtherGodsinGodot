@@ -1485,7 +1485,6 @@ func _ensure_bot_session(tournament: Tournament, entrant: Dictionary) -> String:
 	var new_session_id := str(lobby._create_server_bot_session()).strip_edges()
 	if new_session_id.is_empty():
 		return ""
-	var submission: Dictionary = entrant.get("deck", {})
 	var display_name := tournament.display_name_for_entrant(str(entrant.get("entrant_id", "")))
 	var session: Dictionary = lobby.sessions_by_id.get(new_session_id, {})
 	session["player_name"] = display_name
@@ -1504,7 +1503,7 @@ func _recreate_bot_sessions(tournament: Tournament) -> void:
 			_ensure_bot_session(tournament, entrant)
 
 
-func _cleanup_entrant_bot_session(tournament: Tournament, entrant: Dictionary) -> void:
+func _cleanup_entrant_bot_session(_tournament: Tournament, entrant: Dictionary) -> void:
 	if str(entrant.get("kind", "")) != "bot":
 		return
 	var session_id := str(entrant.get("lobby_session_id", "")).strip_edges()
@@ -1706,8 +1705,8 @@ func _ensure_unique_seeds(tournament: Tournament) -> void:
 	for entrant in tournament.entrants:
 		seeds.append(int(entrant.get("seed", 0)))
 	var valid := true
-	for seed in seeds:
-		if seed <= 0 or seeds.count(seed) > 1:
+	for entrant_seed in seeds:
+		if entrant_seed <= 0 or seeds.count(entrant_seed) > 1:
 			valid = false
 			break
 	if not valid:
@@ -1738,7 +1737,7 @@ func _first_entrant_missing_deck(tournament: Tournament) -> String:
 	return ""
 
 
-func _deck_for_entrant(tournament: Tournament, entrant: Dictionary, session_id: String) -> Dictionary:
+func _deck_for_entrant(tournament: Tournament, entrant: Dictionary, _session_id: String) -> Dictionary:
 	var submission: Dictionary = entrant.get("deck", {})
 	if _submission_is_valid(submission):
 		return submission
@@ -1915,7 +1914,7 @@ func _refresh_tournament_availability() -> bool:
 	return has_active_tournament != was_active
 
 
-func _close_match_room(tournament: Tournament, bracket_match: Dictionary) -> void:
+func _close_match_room(_tournament: Tournament, bracket_match: Dictionary) -> void:
 	var room_id := str(bracket_match.get("lobby_room_id", "")).strip_edges()
 	if room_id.is_empty():
 		return
@@ -1932,7 +1931,7 @@ func _tournament_room_ids(tournament: Tournament) -> Array[String]:
 	return result
 
 
-func _abort_tournament_match(tournament: Tournament, bracket_match: Dictionary, reason: String) -> void:
+func _abort_tournament_match(_tournament: Tournament, bracket_match: Dictionary, reason: String) -> void:
 	var match_id := str(bracket_match.get("server_match_id", "")).strip_edges()
 	if match_id.is_empty() and lobby.match_supervisor != null:
 		var room_id := str(bracket_match.get("lobby_room_id", ""))

@@ -149,9 +149,9 @@ func _make_shader_rect(shader: Shader) -> ColorRect:
 	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rect.color = Color.WHITE
 	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var material := ShaderMaterial.new()
-	material.shader = shader
-	rect.material = material
+	var rect_material := ShaderMaterial.new()
+	rect_material.shader = shader
+	rect.material = rect_material
 	add_child(rect)
 	return rect
 
@@ -365,18 +365,18 @@ func _draw_layer_emissive(canvas: CanvasItem, layer: Dictionary, t: float, light
 func _layer_rect(layer: Dictionary, pose: Dictionary) -> Rect2:
 	var w := size.x
 	var h := size.y
-	var scale := float(pose.scale)
+	var pose_scale := float(pose.scale)
 	var lx := float(layer.get("x", 0.0))
 	var ly := float(layer.get("y", 0.0))
-	var x := (_center.x + (lx - _center.x) * scale + float(pose.dx)) * w
-	var y := (_center.y + (ly - _center.y) * scale + float(pose.dy)) * h
-	return Rect2(x, y, float(layer.get("w", 1.0)) * w * scale, float(layer.get("h", 1.0)) * h * scale)
+	var x := (_center.x + (lx - _center.x) * pose_scale + float(pose.dx)) * w
+	var y := (_center.y + (ly - _center.y) * pose_scale + float(pose.dy)) * h
+	return Rect2(x, y, float(layer.get("w", 1.0)) * w * pose_scale, float(layer.get("h", 1.0)) * h * pose_scale)
 
 
 func _pose(layer_name: String, t: float) -> Dictionary:
 	var dx := 0.0
 	var dy := 0.0
-	var scale := 1.0
+	var pose_scale := 1.0
 	var alpha := 1.0
 	var crack := _ease(CRACK, CRACK_END, t)
 	var p := _ease(3.55, 4.87, t)
@@ -395,9 +395,9 @@ func _pose(layer_name: String, t: float) -> Dictionary:
 		dx = -z2 if side == "w" else (z2 if side == "e" else 0.0)
 		dy = -z2 if side == "n" else (z2 if side == "s" else 0.0)
 	if layer_name == "lock":
-		scale = 1.0 - m * 0.28
+		pose_scale = 1.0 - m * 0.28
 		alpha = 1.0 - _smooth(3.28, 3.60, t)
-	return {"dx": dx, "dy": dy, "scale": scale, "alpha": alpha}
+	return {"dx": dx, "dy": dy, "scale": pose_scale, "alpha": alpha}
 
 
 func _smooth(a: float, b: float, t: float) -> float:

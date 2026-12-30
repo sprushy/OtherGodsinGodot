@@ -79,8 +79,8 @@ static func reconstruct(tree: SceneTree, patch_path: String, output_path: String
 	var output := FileAccess.open(output_path, FileAccess.WRITE)
 	if output == null:
 		return false
-	var hash := HashingContext.new()
-	if hash.start(HashingContext.HASH_SHA256) != OK:
+	var hash_context := HashingContext.new()
+	if hash_context.start(HashingContext.HASH_SHA256) != OK:
 		return false
 	var source: FileAccess
 	var current_path := ""
@@ -111,11 +111,11 @@ static func reconstruct(tree: SceneTree, patch_path: String, output_path: String
 		while length > 0:
 			var count := mini(length, BLOCK)
 			var bytes := zip.read_file(str(operation[0])) if literal else source.get_buffer(count)
-			if bytes.size() != count or hash.update(bytes) != OK or not output.store_buffer(bytes):
+			if bytes.size() != count or hash_context.update(bytes) != OK or not output.store_buffer(bytes):
 				return false
 			length -= count
 			if Time.get_ticks_msec() - last_frame >= 20:
 				await tree.process_frame
 				last_frame = Time.get_ticks_msec()
 	output.flush()
-	return output.get_error() == OK and output.get_position() == expected_size and hash.finish().hex_encode() == expected_sha256
+	return output.get_error() == OK and output.get_position() == expected_size and hash_context.finish().hex_encode() == expected_sha256
