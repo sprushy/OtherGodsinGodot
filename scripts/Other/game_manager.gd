@@ -3730,10 +3730,15 @@ func apply_attack_restriction(player: Player, turns: int, source: Card = null) -
 		source.call("refresh_attack_restriction_art", self)
 	print(player.player_name + " cannot attack for " + str(turns) + " turns!")
 
-func remove_attack_restriction(player: Player) -> void:
-	if attack_restrictions.has(player):
-		attack_restrictions.erase(player)
-		print(player.player_name + " attack restriction removed!")
+func remove_attack_restriction(player: Player, source: Card = null) -> void:
+	if not attack_restrictions.has(player):
+		return
+	if source != null:
+		var active_source: Card = attack_restrictions[player].get("source", null)
+		if active_source != null and active_source != source:
+			return
+	attack_restrictions.erase(player)
+	print(player.player_name + " attack restriction removed!")
 
 func _advance_attack_restriction_turn(player: Player) -> void:
 	if player == null or not attack_restrictions.has(player):

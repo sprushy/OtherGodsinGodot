@@ -25,8 +25,9 @@ func get_attack_restriction_turns_remaining(game_manager: GameManager = null) ->
 		return 0
 	return maxi(0, int(restriction.get("turns", 0)))
 
-func get_turn_countdown_badge_text(_game_manager: GameManager = null) -> String:
-	return ""
+func get_turn_countdown_badge_text(game_manager: GameManager = null) -> String:
+	var turns_remaining := get_attack_restriction_turns_remaining(game_manager)
+	return "%dT" % turns_remaining if turns_remaining > 0 else ""
 
 func get_turn_countdown_badge_hover_text(game_manager: GameManager = null) -> String:
 	var turns_remaining := get_attack_restriction_turns_remaining(game_manager)
@@ -45,9 +46,12 @@ func get_hover_detail_lines(viewer: Player = null) -> Array[String]:
 	return lines
 
 func refresh_attack_restriction_art(game_manager: GameManager = null) -> void:
+	var turns_remaining := get_attack_restriction_turns_remaining(game_manager)
 	var next_art_path := DEFAULT_ART_PATH
-	if get_attack_restriction_turns_remaining(game_manager) == 1:
+	if turns_remaining == 1:
 		next_art_path = ONE_TURN_EXPIRED_ART_PATH
+	elif turns_remaining <= 0 and current_zone != null and current_zone.is_board_zone():
+		next_art_path = exhausted_art_path if exhausted_art_path != "" else DEFAULT_ART_PATH
 	if art_path == next_art_path:
 		return
 	art_path = next_art_path
@@ -89,6 +93,6 @@ func on_removed(game_manager: GameManager) -> void:
 	var restricted_player: Player = _get_restricted_player(game_manager)
 	
 	# Immediately clear the restriction counter for that player.
-	game_manager.remove_attack_restriction(restricted_player)
+	game_manager.remove_attack_restriction(restricted_player, self)
 	switch_to_exhausted_art()
 	print("Warding Stone removed! " + restricted_player.player_name + "'s attack restriction lifted.")
